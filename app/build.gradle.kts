@@ -24,7 +24,6 @@ android {
 
         ndk {
             abiFilters.clear()
-            abiFilters += listOf("arm64-v8a")
         }
 
         externalNativeBuild {
@@ -44,7 +43,25 @@ android {
     }
 
     buildTypes {
+        debug {
+            ndk {
+                abiFilters += listOf("arm64-v8a", "x86_64")
+            }
+            externalNativeBuild {
+                cmake {
+                    arguments += listOf("-DDAILYTOOL_DYNAMIC_BACKENDS=ON")
+                }
+            }
+        }
         release {
+            ndk {
+                abiFilters += listOf("arm64-v8a")
+            }
+            externalNativeBuild {
+                cmake {
+                    arguments += listOf("-DDAILYTOOL_DYNAMIC_BACKENDS=OFF")
+                }
+            }
             isMinifyEnabled = false
             proguardFiles(
                 getDefaultProguardFile("proguard-android-optimize.txt"),
@@ -63,6 +80,14 @@ android {
         resources {
             excludes += "/META-INF/{AL2.0,LGPL2.1}"
         }
+    }
+}
+
+androidComponents {
+    onVariants { variant ->
+        // Dynamic GGML backends (dlopen from nativeLibraryDir) are debug-only; release links statically
+        // so .so files stay compressed inside the APK without double-storing on disk.
+        variant.packaging.jniLibs.useLegacyPackaging.set(variant.buildType != "release")
     }
 }
 

@@ -86,4 +86,6 @@ val State.isModelLoaded: Boolean
         this is State.ProcessingUserPrompt ||
         this is State.Generating
 
-class UnsupportedArchitectureException : Exception()
+class UnsupportedArchitectureException(
+    message: String = "Failed to load model: unsupported architecture or missing compute backend"
+) : Exception(message)

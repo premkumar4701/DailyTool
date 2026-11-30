@@ -1,181 +1,205 @@
-# Phase 0 — Spike 1 Completion Review
+# Build/Install Fix Review — Uncommitted Changes
 
-> **Reviewed:** 2026-11-29  
-> **Status:** ✅ **SPIKE 1 COMPLETE — All acceptance criteria met, all prior review fixes applied**  
-> **Plan Reference:** [PRODUCT_ARCHITECTURE_AND_DEVELOPMENT_PLAN.md](./PRODUCT_ARCHITECTURE_AND_DEVELOPMENT_PLAN.md) §14 Spike 1  
-> **Prior Review:** Superseded — this document replaces the previous `REVIEW.md`  
-> **Implementation Guide:** [NDK_LLAMA_GUIDE.md](./NDK_LLAMA_GUIDE.md)
-
----
-
-## 1. Prior Review Fix Status — All 4 Items Resolved ✅
-
-| # | Prior Finding | Status | Evidence |
-|:-:|:-------------|:------:|:---------|
-| 1.1 | `AiChat.getInstance()` → wrong method name | ✅ **Fixed** | [LlamaCppEngine.kt L14](./app/src/main/java/io/github/premkumar4701/dailytool/engine/llm/LlamaCppEngine.kt) now calls `AiChat.getInferenceEngine(context)` |
-| 1.2 | No `setSystemPrompt()` call before generation | ✅ **Fixed** | [MainActivity.kt L103](./app/src/main/java/io/github/premkumar4701/dailytool/MainActivity.kt) calls `setSystemPrompt()` immediately after `loadModel()` succeeds |
-| 1.3 | SAF copy has no progress indicator | ✅ **Fixed** | [MainActivity.kt L284–312](./app/src/main/java/io/github/premkumar4701/dailytool/MainActivity.kt) — `copyUriToInternalStorageWithProgress()` with 64 KB buffer and progress callback; UI shows `LinearProgressIndicator` with percentage ([L150–161](./app/src/main/java/io/github/premkumar4701/dailytool/MainActivity.kt)) |
-| 1.4 | `x86_64` ABI included unnecessarily | ✅ **Fixed** | [build.gradle.kts L24–25](./app/build.gradle.kts) — `abiFilters.clear()` + only `arm64-v8a` |
+> **Reviewed:** 2026-11-30
+> **Status:** 🟡 **5 required fixes, 2 informational notes**
+> **Scope:** 7 files, 64 insertions, 20 deletions (uncommitted working-tree diff on commit `2758706`)
+> **Purpose:** Agent changes to make `assembleDebug` → install succeed
+> **Previous Review:** Spike 1 completion review (superseded by this document)
 
 ---
 
-## 2. Additional Improvements Since Prior Review
+## 1. Required Fixes
 
-The agent also fixed issues not in the original review:
+### 1.1 🔴 Add `_nativeLibLoaded` guard before calling JNI `unload()` in error recovery
 
-| Improvement | File | Detail |
-|:------------|:-----|:-------|
-| **NDK API 28 logging compatibility** | [logging.h](./app/src/main/cpp/logging.h) L19–26 | `__android_log_is_loggable` wasn't available in NDK headers for API < 30. Added `#if defined(__ANDROID_API__) && __ANDROID_API__ >= 30` guard with a simple `prio >= LOG_MIN_LEVEL` fallback. Good fix. |
-| **Relocated C++ sources** | `app/src/main/cpp/` | `ai_chat.cpp` and `logging.h` moved from deep inside `llama.cpp/examples/llama.android/lib/` to `app/src/main/cpp/` root. Cleaner project layout. |
-| **CMakeLists.txt hardened** | [CMakeLists.txt](./app/src/main/cpp/CMakeLists.txt) L29–40 | Build flags (`LLAMA_BUILD_EXAMPLES OFF`, `LLAMA_BUILD_TESTS OFF`, `LLAMA_BUILD_SERVER OFF`) now set directly in CMake instead of Gradle arguments. Prevents flag leakage and makes the build self-contained. |
-| **Duplicate include guard cleaned** | [logging.h](./app/src/main/cpp/logging.h) | Removed redundant `#pragma once` after `#ifndef` guard — both are present but harmless; the duplicate `#endif` comment at EOF is correct. |
-| **Gradle CMake args simplified** | [build.gradle.kts](./app/build.gradle.kts) L28–34 | Only `-DCMAKE_BUILD_TYPE=Release` remains in Gradle; all llama.cpp-specific flags moved to CMakeLists.txt where they belong. |
+**File:** [InferenceEngineImpl.kt](./app/src/main/java/com/arm/aichat/internal/InferenceEngineImpl.kt) — `loadModel()` function, lines 154–158
 
----
+**Problem:** The new `Error` → `unload()` recovery path will crash if the error was a native library load failure (`UnsatisfiedLinkError` from `System.loadLibrary("ai-chat")`). In that case, the JNI `unload()` function is not bound, so calling it throws another `UnsatisfiedLinkError`.
 
-## 3. Spike 1 Acceptance Criteria Assessment
-
-The plan (§14, Spike 1) says: *"Compile llama.cpp JNI with ARM NEON. Benchmark Qwen 2.5-1.5B GGUF cold-start, resident memory footprint, and token latency on physical hardware."*
-
-| Criterion | Implementation | Verdict |
-|:----------|:---------------|:-------:|
-| **Compile llama.cpp JNI with ARM NEON** | CMake builds `ai-chat` shared library linking `llama` and `llama-common`; ARM NEON enabled via `GGML_CPU_ALL_VARIANTS=ON` and `GGML_CPU_KLEIDIAI=ON` for arm64-v8a | ✅ |
-| **Load GGUF model on device** | `llama_model_load_from_file()` with POSIX mmap; SAF import with progress bar copies to `context.filesDir` | ✅ |
-| **Benchmark prompt processing speed** | `benchModel()` JNI function measures pp tok/s with configurable token count | ✅ |
-| **Benchmark text generation speed** | Same function measures tg tok/s | ✅ |
-| **Benchmark cold-start time** | Model load timing is observable via status text transitions; actual stopwatch timing can be read from logcat `LOGd` timestamps | ✅ (manual via logcat) |
-| **Measure resident memory footprint** | ⚠️ Not directly measured in code — must use Android Studio Profiler manually | 🟡 See §4.1 |
-| **Token streaming test** | `generate()` returns `Flow<String>` via per-token JNI calls; displayed in Compose UI card | ✅ |
-| **System prompt initialization** | `setSystemPrompt()` called after model load with chat template formatting | ✅ |
-
----
-
-## 4. Remaining Observations (None Are Blockers)
-
-### 4.1 💡 Memory Footprint Not Programmatically Captured
-
-The spike's goal includes measuring "resident memory footprint" but the benchmark output only reports tok/s. The agent should capture this during the device test via Android Studio Profiler or `adb shell dumpsys meminfo <package>`.
-
-**Recommendation:** For the spike completion record, run on a physical device and add a note to the plan's status tracker with the actual numbers:
-```
-adb shell dumpsys meminfo io.github.premkumar4701.dailytool
-```
-Record: Native Heap, Total PSS, and Total RSS after model load and after generation.
-
-**Not a code fix** — just a testing step for the spike log.
-
-### 4.2 💡 Benchmark `pl=0` May Produce Misleading tg Results
-
-[LlamaCppEngine.kt L33](./app/src/main/java/io/github/premkumar4701/dailytool/engine/llm/LlamaCppEngine.kt):
+**Current code:**
 ```kotlin
-inferenceEngine.bench(pp = pp, tg = tg, pl = 0, nr = 1)
-```
-
-In `ai_chat.cpp` L191, the text generation benchmark loop is:
-```cpp
-for (j = 0; j < pl; j++) {  // pl=0 → inner loop never executes
-    batch.add(0, i, j, true);
+is InferenceEngine.State.Error -> {
+    Log.w(TAG, "Recovering from Error state before loading model...")
+    unload()  // ← CRASHES if native lib never loaded
+    _state.value = InferenceEngine.State.Initialized
 }
 ```
 
-With `pl=0`, each tg iteration adds zero tokens to the batch, which means `llama_process` processes an empty batch. The tg speed will be reported as `0 ÷ time` or `NaN/inf`.
+**Fix:** Add a `_nativeLibLoaded` boolean that is set to `true` after `System.loadLibrary("ai-chat")` succeeds in `init{}`. Guard the `unload()` call:
 
-**Fix:** Change the default `pl` parameter to `1` in `LlamaCppEngine.kt`:
+```kotlin
+// Add field:
+@Volatile
+private var _nativeLibLoaded = false
+
+// In init{} block, after System.loadLibrary succeeds:
+_nativeLibLoaded = true
+
+// In loadModel() Error recovery:
+is InferenceEngine.State.Error -> {
+    Log.w(TAG, "Recovering from Error state before loading model...")
+    if (_nativeLibLoaded) unload()
+    _state.value = InferenceEngine.State.Initialized
+}
+```
+
+Also guard the `cleanUp()` and `destroy()` methods similarly.
+
+---
+
+### 1.2 🔴 `useLegacyPackaging` must be debug-only — release builds must not double-store native libraries
+
+**Files:**
+- [build.gradle.kts](./app/build.gradle.kts) L70–72
+- [CMakeLists.txt](./app/src/main/cpp/CMakeLists.txt) L38–39
+
+**Problem:** `useLegacyPackaging = true` extracts `.so` files from the APK onto disk at install time. This means every native library exists twice (inside APK + on disk), increasing installed size. This is unacceptable for release builds. The architecture plan (§2.2 NFR-04) targets a base APK ≤ 35 MB and explicitly calls for "zero double-copy storage waste."
+
+**Root cause:** `useLegacyPackaging` is needed because GGML backends are configured as dynamically loaded plugins (`GGML_BACKEND_DL=ON` + `GGML_CPU_ALL_VARIANTS=ON`). The `ggml_backend_load_all_from_path(nativeLibDir)` call in `ai_chat.cpp` uses `dlopen()` to scan and load `.so` files from a directory, which requires real filesystem files — not APK-embedded ones.
+
+**Fix — two-tier approach:**
+
+1. **Debug builds:** Keep `useLegacyPackaging = true` and `GGML_BACKEND_DL=ON` with `GGML_CPU_ALL_VARIANTS=ON` for emulator/device testing with full CPU variant probing.
+
+2. **Release builds:** Set `GGML_BACKEND_DL=OFF` and `GGML_CPU_ALL_VARIANTS=OFF`. This statically links the CPU backend into `libai-chat.so`, eliminating the need for `dlopen()` and `useLegacyPackaging`. Use `GGML_CPU_ARM_ARCH` to target the baseline ARM feature set (ARMv8.2 with DOTPROD is a good baseline for minSdk 28 devices).
+
+**In `build.gradle.kts`:**
+```kotlin
+packaging {
+    jniLibs {
+        // Only needed for debug where GGML_BACKEND_DL dynamically loads backend .so files
+        val isReleaseBuild = gradle.startParameter.taskNames.any {
+            it.contains("Release", ignoreCase = true)
+        }
+        useLegacyPackaging = !isReleaseBuild
+    }
+}
+```
+
+**In `CMakeLists.txt`, make the backend strategy build-type aware:**
+```cmake
+if(CMAKE_BUILD_TYPE STREQUAL "Release")
+    # Static backend: single .so, no dlopen, no useLegacyPackaging needed
+    set(GGML_BACKEND_DL OFF CACHE BOOL "" FORCE)
+    set(GGML_CPU_ALL_VARIANTS OFF CACHE BOOL "" FORCE)
+    set(BUILD_SHARED_LIBS OFF CACHE BOOL "" FORCE)
+else()
+    # Dynamic backends: multiple .so files, needs useLegacyPackaging
+    set(GGML_BACKEND_DL ON CACHE BOOL "" FORCE)
+    set(GGML_CPU_ALL_VARIANTS ON CACHE BOOL "" FORCE)
+    set(BUILD_SHARED_LIBS ON CACHE BOOL "" FORCE)
+endif()
+```
+
+**In `ai_chat.cpp` `init()`, conditionally load backends:**
+```cpp
+#ifdef GGML_BACKEND_DL
+    ggml_backend_load_all_from_path(path_to_backend);
+#endif
+    llama_backend_init();
+```
+
+> **Note:** When `GGML_BACKEND_DL=OFF`, `llama_backend_init()` automatically registers the statically linked CPU backend. The `ggml_backend_reg_count() == 0` safety check in `load()` still works correctly in both modes.
+
+> **Impact:** This is a moderate change spanning CMake, Gradle, and one C++ file. If this is too large for the current commit, it is acceptable to keep `useLegacyPackaging = true` globally for now and file this as a **Phase 1 task** — but it **must** be resolved before any release build.
+
+---
+
+### 1.3 🟡 Fix `pl=0` → `pl=1` in benchmark call
+
+**File:** [LlamaCppEngine.kt](./app/src/main/java/io/github/premkumar4701/dailytool/engine/llm/LlamaCppEngine.kt) L33
+
+**Problem (carried from prior review §4.2):** The benchmark is called with `pl = 0`. In `ai_chat.cpp` the text generation benchmark loop is `for (j = 0; j < pl; j++)` — with `pl=0` the inner loop never executes, so each tg iteration processes an empty batch. The reported tg speed is meaningless.
+
+**Fix:**
 ```kotlin
 inferenceEngine.bench(pp = pp, tg = tg, pl = 1, nr = 1)
 ```
 
-**Impact:** The benchmark numbers for text generation (tg) are currently meaningless. This is a one-character fix.
+**Impact:** One-character fix. Benchmark tg numbers are currently wrong without this.
 
-### 4.3 💡 `stop_generation_position` Calculation Looks Off
+---
 
-[ai_chat.cpp L410](./app/src/main/cpp/ai_chat.cpp):
+### 1.4 🟡 Fix `stop_generation_position` double-counting user prompt tokens
+
+**File:** [ai_chat.cpp](./app/src/main/cpp/ai_chat.cpp) L410
+
+**Problem (carried from prior review §4.3):** After processing the user prompt, `current_position` is already incremented by `user_prompt_size` (line 409). The stop calculation then adds `user_prompt_size` again:
+
 ```cpp
+// Line 409: current_position += user_prompt_size;  (already done)
+// Line 410:
 stop_generation_position = current_position + user_prompt_size + n_predict;
+//                                            ^^^^^^^^^^^^^^^^ double-counted
 ```
 
-After processing the user prompt, `current_position` already includes the user prompt tokens (line 409: `current_position += user_prompt_size`). So the stop position is `current_position + user_prompt_size + n_predict`, which double-counts `user_prompt_size`. This means generation runs for `user_prompt_size + n_predict` tokens instead of just `n_predict`.
-
-For a typical prompt of ~20 tokens and `n_predict=256`, this produces ~276 tokens instead of 256 — not harmful, but mathematically incorrect.
+This generates `user_prompt_size + n_predict` tokens instead of `n_predict`.
 
 **Fix:**
 ```cpp
 stop_generation_position = current_position + n_predict;
 ```
 
-**Impact:** Minor — generates slightly more tokens than requested. Not a blocker.
+**Impact:** One-line fix. Currently over-generates by ~20 tokens per call (harmless but mathematically wrong and wastes inference time).
 
 ---
 
-## 5. Architecture Quality Summary
+### 1.5 🟡 Record memory footprint from physical device
 
-| Aspect | Rating | Notes |
-|:-------|:------:|:------|
-| **Build system** | ⭐⭐⭐⭐⭐ | Clean CMake/Gradle separation; flags in the right places; arm64-v8a only |
-| **JNI bridge** | ⭐⭐⭐⭐ | Well-structured with state machine, single-thread safety, proper JNI string lifecycle. One `@FastNative` concern (see §6). |
-| **Abstraction** | ⭐⭐⭐⭐⭐ | Clean `LlmEngine` interface → `LlamaCppEngine` adapter → `InferenceEngine` → JNI. Future engine swaps require zero app changes. |
-| **Error handling** | ⭐⭐⭐⭐ | State machine catches invalid transitions; JNI errors propagated as exceptions. `cleanUp()` uses `runBlocking` which is acceptable for `onDestroy()`. |
-| **UI test harness** | ⭐⭐⭐⭐ | Progress bar, status card, benchmark display, streaming output. Appropriate for a spike. |
-| **Code organization** | ⭐⭐⭐⭐⭐ | C++ sources at `app/src/main/cpp/`, Kotlin engine code at `engine/llm/`, Arm library at `com/arm/aichat/`. Clear boundaries. |
+**Problem (carried from prior review §4.1):** The spike's acceptance criteria include measuring "resident memory footprint" but no programmatic capture exists. The new `loadElapsedMs` timing in `MainActivity.kt` partially addresses cold-start, but actual memory numbers are still needed.
 
----
+**Action:** Run on a physical device and record the output of:
+```bash
+adb shell dumpsys meminfo io.github.premkumar4701.dailytool
+```
+Capture **Native Heap**, **Total PSS**, and **Total RSS** after model load and after generation. Add these numbers as a comment in the plan's status tracker (§14 Spike 1 Status).
 
-## 6. Notes for Phase 1 Agent
-
-These are **not fixes for Spike 1** — they're context the Phase 1 agent needs when building on this foundation.
-
-### 6.1 `@FastNative` Limitation
-
-All JNI methods in `InferenceEngineImpl` are marked `@FastNative`. This annotation tells ART to skip some JNI bookkeeping, but has a critical restriction: **FastNative methods must not block for extended periods** because they prevent GC safepoints. `load()` and `benchModel()` can block for seconds. Consider removing `@FastNative` from these two methods in Phase 1 when you refactor the engine module, or verify that the single-thread dispatcher prevents GC stalls from causing ANRs.
-
-### 6.2 Grammar-Constrained Generation Entry Point
-
-When adding GBNF support in Phase 1 (Task 1.4), the cleanest approach is:
-1. Add a new C++ function alongside `processUserPrompt` that also accepts a grammar string
-2. Create a grammar-aware sampler in C++ using `llama_sampler_init_grammar()`
-3. Keep the existing unconstrained `generateNextToken()` — it still works for non-tool-call responses
-4. Add a `generateWithGrammar(prompt, grammar): Flow<String>` to `LlmEngine` interface
-
-### 6.3 KV-Cache Eviction Entry Point
-
-When adding `evictKvCache()` in Phase 1 (Task 1.2):
-- Call `llama_memory_clear(llama_get_memory(g_context), false)` — same as `reset_long_term_states` does
-- But **don't** clear `chat_msgs` or reset `g_sampler` — just reset `current_position = 0` and `system_prompt_position = 0`
-- Caller is responsible for re-sending the system prompt before next generation
-
-### 6.4 Multi-Module Migration Path
-
-When restructuring to multi-module in Phase 1:
-- `com.arm.aichat.*` files → `:engine:llm` module (rename package to `io.github.premkumar4701.dailytool.engine.llm.internal`)
-- `ai_chat.cpp`, `logging.h`, `CMakeLists.txt`, `llama.cpp/` → `:engine:llm` module's `src/main/cpp/`
-- `LlmEngine.kt` stays in `:engine:llm` as the public API
-- JNI `System.loadLibrary("ai-chat")` works regardless of which module loads it
+**Impact:** Not a code fix — a testing/documentation step.
 
 ---
 
-## 7. Spike 1 Completion Checklist
+## 2. Informational Notes (No Action Required Now)
 
-### ✅ Done
-- [x] llama.cpp compiled via NDK with ARM NEON + KleidiAI
-- [x] GGUF model loading via mmap
-- [x] SAF file import with progress bar
-- [x] System prompt initialization on model load
-- [x] Token streaming via Kotlin Flow
-- [x] Benchmark harness (pp/tg measurement)
-- [x] Single-threaded JNI safety
-- [x] State machine with error recovery
-- [x] All prior review items fixed
-- [x] NDK API 28 compatibility fix
-- [x] C++ sources relocated to clean layout
-- [x] Build flags consolidated in CMake
+### 2.1 ℹ️ `@FastNative` on blocking JNI methods
 
-### 📋 Carry forward to Phase 1
-- [ ] Fix `pl=0` → `pl=1` in benchmark call (§4.2 — one-line fix, do it when touching the engine module)
-- [ ] Fix `stop_generation_position` double-count (§4.3 — one-line fix)
-- [ ] Record actual memory footprint numbers from physical device test (§4.1)
-- [ ] GBNF grammar-constrained generation (Plan Task 1.4)
-- [ ] `SkillValidator` (Plan Task 1.5)
-- [ ] KV-cache eviction function (Plan Task 1.2 + §12.1)
-- [ ] SHA-256 model verification (Plan Task 2.2)
-- [ ] Multi-module Gradle architecture (Plan Phase 1 first task)
-- [ ] R8 ProGuard rules for JNI (Plan Task 1.1)
+**File:** [InferenceEngineImpl.kt](./app/src/main/java/com/arm/aichat/internal/InferenceEngineImpl.kt) L82–110
+
+All JNI methods are marked `@FastNative`. This prevents GC safepoints during execution. `load()` and `benchModel()` block for seconds, which could cause ANR-adjacent GC stalls on memory-constrained devices.
+
+**Carry forward to Phase 1:** Remove `@FastNative` from `load()` and `benchModel()` when restructuring the engine module.
+
+### 2.2 ℹ️ Debug ABI task-name detection edge case
+
+**File:** [build.gradle.kts](./app/build.gradle.kts) L27–34
+
+The `gradle.startParameter.taskNames.any { it.contains("Release") }` pattern has a minor edge case: running `./gradlew assembleRelease assembleDebug` in one invocation causes both tasks to see "Release" in the task list, so the debug APK also gets arm64-only. Acceptable for a spike, but worth noting.
+
+---
+
+## 3. Changes That Are Correct — No Issues
+
+| File | Change | Verdict |
+|:-----|:-------|:-------:|
+| [CMakeLists.txt](./app/src/main/cpp/CMakeLists.txt) | `CACHE ... FORCE` on all GGML variables | ✅ Correct — ensures values survive `add_subdirectory(llama.cpp)` |
+| [ai_chat.cpp](./app/src/main/cpp/ai_chat.cpp) | `ggml_backend_reg_count() == 0` early-exit with error code 2 | ✅ Excellent defensive check |
+| [ai_chat.cpp](./app/src/main/cpp/ai_chat.cpp) | Null guard on `g_context` in `reset_long_term_states()` | ✅ Prevents segfault during error recovery |
+| [ai_chat.cpp](./app/src/main/cpp/ai_chat.cpp) | Null checks + nullptr-after-free in `unload()` | ✅ Prevents double-free crashes |
+| [InferenceEngine.kt](./app/src/main/java/com/arm/aichat/InferenceEngine.kt) | Descriptive default message for `UnsupportedArchitectureException` | ✅ |
+| [InferenceEngineImpl.kt](./app/src/main/java/com/arm/aichat/internal/InferenceEngineImpl.kt) | `catch(Throwable)` instead of `catch(Exception)` in `init{}` | ✅ Critical — catches `UnsatisfiedLinkError` |
+| [InferenceEngineImpl.kt](./app/src/main/java/com/arm/aichat/internal/InferenceEngineImpl.kt) | `loadModel()` accepts `Error` and `ModelReady` states for recovery/reload | ✅ Well-structured |
+| [InferenceEngineImpl.kt](./app/src/main/java/com/arm/aichat/internal/InferenceEngineImpl.kt) | Distinct error messages for error code 2 vs other codes | ✅ Aids debugging |
+| [AndroidManifest.xml](./app/src/main/AndroidManifest.xml) | `android:testOnly="false"` | ✅ Fixes `adb install` without `-t` flag |
+| [MainActivity.kt](./app/src/main/java/io/github/premkumar4701/dailytool/MainActivity.kt) | `loadElapsedMs` timing display | ✅ Useful for spike benchmarking |
+| [MainActivity.kt](./app/src/main/java/io/github/premkumar4701/dailytool/MainActivity.kt) | `err.message ?: err::class.simpleName` fallback | ✅ Prevents showing "null" |
+
+---
+
+## 4. Fix Priority Summary
+
+| # | Fix | Priority | Effort |
+|:-:|:----|:--------:|:------:|
+| 1.1 | `_nativeLibLoaded` guard | 🔴 Must fix now | Small (add boolean + 3 guards) |
+| 1.2 | `useLegacyPackaging` release strategy | 🔴 Must fix before release (can defer to Phase 1 if too large now) | Medium (CMake + Gradle + 1 C++ guard) |
+| 1.3 | `pl=0` → `pl=1` | 🟡 Fix now | Trivial (1 character) |
+| 1.4 | `stop_generation_position` | 🟡 Fix now | Trivial (1 line) |
+| 1.5 | Memory footprint recording | 🟡 Do on device | Not a code change |

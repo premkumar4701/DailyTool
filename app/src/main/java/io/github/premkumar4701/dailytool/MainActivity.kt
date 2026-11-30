@@ -95,17 +95,19 @@ fun Spike1BenchmarkScreen(
 
             if (localPath != null) {
                 statusText = "Loading model via llama.cpp mmap..."
+                val loadStartMs = System.currentTimeMillis()
                 val loadResult = withContext(Dispatchers.IO) {
                     llmEngine.loadModel(localPath)
                 }
+                val loadElapsedMs = System.currentTimeMillis() - loadStartMs
                 loadResult.onSuccess {
                     // Set default system prompt to format chat template correctly
                     llmEngine.setSystemPrompt("You are a helpful assistant. Answer concisely.")
                     loadedModelPath = localPath
                     val fileSizeMb = File(localPath).length() / (1024 * 1024)
-                    statusText = "Model loaded successfully!\nPath: ${File(localPath).name} ($fileSizeMb MB)\nSystem prompt: Initialized"
+                    statusText = "Model loaded successfully in ${loadElapsedMs}ms!\nPath: ${File(localPath).name} ($fileSizeMb MB)\nSystem prompt: Initialized"
                 }.onFailure { err ->
-                    statusText = "Failed to load model: ${err.message}"
+                    statusText = "Failed to load model: ${err.message ?: err::class.simpleName}"
                 }
             } else {
                 statusText = "Failed to copy model file."

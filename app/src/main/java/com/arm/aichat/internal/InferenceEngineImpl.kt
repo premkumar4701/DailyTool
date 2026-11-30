@@ -115,12 +115,13 @@ internal class InferenceEngineImpl private constructor(
 
     private var _readyForSystemPrompt = false
     @Volatile
+    private var _nativeLibLoaded = false
+    @Volatile
     private var _cancelGeneration = false
 
     /**
      * Single-threaded coroutine dispatcher & scope for LLama asynchronous operations
      */
-    @OptIn(ExperimentalCoroutinesApi::class)
     private val llamaDispatcher = Dispatchers.IO.limitedParallelism(1)
     private val llamaScope = CoroutineScope(llamaDispatcher + SupervisorJob())
 
@@ -133,13 +134,14 @@ internal class InferenceEngineImpl private constructor(
                 _state.value = InferenceEngine.State.Initializing
                 Log.i(TAG, "Loading native library...")
                 System.loadLibrary("ai-chat")
+                _nativeLibLoaded = true
                 init(nativeLibDir)
                 _state.value = InferenceEngine.State.Initialized
                 Log.i(TAG, "Native library loaded! System info: \n${systemInfo()}")
 
-            } catch (e: Exception) {
+            } catch (e: Throwable) {
                 Log.e(TAG, "Failed to load native library", e)
-                throw e
+                _state.value = InferenceEngine.State.Error(e as? Exception ?: RuntimeException(e))
             }
         }
     }
@@ -149,8 +151,26 @@ internal class InferenceEngineImpl private constructor(
      */
     override suspend fun loadModel(pathToModel: String) =
         withContext(llamaDispatcher) {
-            check(_state.value is InferenceEngine.State.Initialized) {
-                "Cannot load model in ${_state.value.javaClass.simpleName}!"
+            when (val currentState = _state.value) {
+                is InferenceEngine.State.Initialized -> Unit
+                is InferenceEngine.State.Error -> {
+                    if (!_nativeLibLoaded) {
+                        throw IllegalStateException(
+                            "Cannot load model: native library failed to load",
+                            currentState.exception
+                        )
+                    }
+                    Log.w(TAG, "Recovering from Error state before loading model...")
+                    unload()
+                    _state.value = InferenceEngine.State.Initialized
+                }
+                is InferenceEngine.State.ModelReady -> {
+                    Log.i(TAG, "Unloading previous model before loading new model...")
+                    _readyForSystemPrompt = false
+                    if (_nativeLibLoaded) unload()
+                    _state.value = InferenceEngine.State.Initialized
+                }
+                else -> error("Cannot load model in ${currentState.javaClass.simpleName}!")
             }
 
             try {
@@ -165,8 +185,11 @@ internal class InferenceEngineImpl private constructor(
                 _readyForSystemPrompt = false
                 _state.value = InferenceEngine.State.LoadingModel
                 load(pathToModel).let {
-                    // TODO-han.yin: find a better way to pass other error codes
-                    if (it != 0) throw UnsupportedArchitectureException()
+                    if (it == 2) {
+                        throw UnsupportedArchitectureException("No GGML compute backends loaded from $nativeLibDir")
+                    } else if (it != 0) {
+                        throw UnsupportedArchitectureException("Native llama_model_load_from_file failed (code=$it)")
+                    }
                 }
                 prepare().let {
                     if (it != 0) throw IOException("Failed to prepare resources")
@@ -287,7 +310,7 @@ internal class InferenceEngineImpl private constructor(
                     _readyForSystemPrompt = false
                     _state.value = InferenceEngine.State.UnloadingModel
 
-                    unload()
+                    if (_nativeLibLoaded) unload()
 
                     _state.value = InferenceEngine.State.Initialized
                     Log.i(TAG, "Model unloaded!")
@@ -295,6 +318,10 @@ internal class InferenceEngineImpl private constructor(
                 }
 
                 is InferenceEngine.State.Error -> {
+                    if (!_nativeLibLoaded) {
+                        Log.w(TAG, "Cannot reset error state: native library is not loaded.")
+                        return@runBlocking
+                    }
                     Log.i(TAG, "Resetting error states...")
                     _state.value = InferenceEngine.State.Initialized
                     Log.i(TAG, "States reset!")
@@ -313,10 +340,12 @@ internal class InferenceEngineImpl private constructor(
         _cancelGeneration = true
         runBlocking(llamaDispatcher) {
             _readyForSystemPrompt = false
-            when(_state.value) {
-                is InferenceEngine.State.Uninitialized -> {}
-                is InferenceEngine.State.Initialized -> shutdown()
-                else -> { unload(); shutdown() }
+            if (_nativeLibLoaded) {
+                when (_state.value) {
+                    is InferenceEngine.State.Uninitialized -> {}
+                    is InferenceEngine.State.Initialized -> shutdown()
+                    else -> { unload(); shutdown() }
+                }
             }
         }
         llamaScope.cancel()

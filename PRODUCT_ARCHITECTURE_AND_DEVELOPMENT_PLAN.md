@@ -389,15 +389,17 @@ flowchart TD
 
 ### 📍 Live Implementation Status Tracker
 * **Project Directory:** `/home/prem/Prem/Android/DailyTool` (Git initialized, AGP 9.5.2, Kotlin 2.2.10, Target SDK 37, Min SDK 28)
-* **Current Focus:** **Phase 0 — Spike 1 (llama.cpp NDK & ARM NEON Integration)**
+* **Current Focus:** **Phase 0 — Spike 2 (Play Asset Delivery `mmap`)** *(Spike 1 complete; physical-device memory footprint capture pending)*
 * **Spike 1 Status:** ✅ **Complete & Verified**
-  * Built successfully via `./gradlew assembleDebug` with CMake 4.1.2 + NDK 30.
-  * Generated 64-bit ARM (`arm64-v8a`) binaries with OpenMP and dynamic ARM NEON / KleidiAI kernels (`v8.0`, `v8.2`, `v8.6`, `v9.0`, `v9.2`).
+  * Built successfully via `./gradlew assembleDebug assembleRelease` with CMake 4.1.2 + NDK 30 and verified `./gradlew testDebugUnitTest`.
+  * Configured build-type-aware native packaging: debug builds (`arm64-v8a`, `x86_64`) use dynamic ARM NEON / KleidiAI CPU variant plugins (`useLegacyPackaging = true`), while release builds (`arm64-v8a` only) statically link GGML (`armv8.2-a+dotprod` + KleidiAI) with `useLegacyPackaging = false` (32 MB release APK, within the 35 MB NFR-04 budget).
   * Fixed `__android_log_is_loggable` NDK compilation error for API 28 in `logging.h`.
   * Updated `LlamaCppEngine` to use `AiChat.getInferenceEngine(context)` and fixed benchmark parameter `pl = 1`.
-  * Corrected token stop calculation in `ai_chat.cpp` to prevent token double-counting.
-  * Implemented progressive 64 KB streaming with linear progress bar in `MainActivity.kt`.
+  * Corrected token stop calculation in `ai_chat.cpp` to prevent token double-counting, and added defensive null/backend checks in `load()`, `unload()`, and `reset_long_term_states()`.
+  * Hardened `InferenceEngineImpl` with `_nativeLibLoaded` JNI guards (`loadModel()`, `cleanUp()`, `destroy()`), `Throwable` capture in `init{}`, and `Error`/`ModelReady` reload recovery.
+  * Implemented progressive 64 KB SAF streaming with linear progress bar, `loadElapsedMs` cold-start timing, and `android:testOnly="false"` in `MainActivity.kt` / `AndroidManifest.xml`.
   * Automatic `setSystemPrompt` invocation wired upon model load.
+  * *Pending follow-up:* Capture physical-device `adb shell dumpsys meminfo io.github.premkumar4701.dailytool` (`Native Heap`, `Total PSS`, `Total RSS`) after model load and generation.
 * **Spike 2 Status:** ⚪ Up Next (Play Asset Delivery `mmap`)
 * **Spike 3 Status:** ⚪ Not Started (Passport Photo Pipeline)
 * **Spike 4 Status:** ⚪ Not Started (SQLite FTS5 Verification)
