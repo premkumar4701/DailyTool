@@ -109,6 +109,9 @@ internal class InferenceEngineImpl private constructor(
     @FastNative
     private external fun shutdown()
 
+    @FastNative
+    private external fun verifyPosixMmapNative(filePath: String): String
+
     private val _state =
         MutableStateFlow<InferenceEngine.State>(InferenceEngine.State.Uninitialized)
     override val state: StateFlow<InferenceEngine.State> = _state.asStateFlow()
@@ -296,6 +299,12 @@ internal class InferenceEngineImpl private constructor(
             benchModel(pp, tg, pl, nr).also {
                 _state.value = InferenceEngine.State.ModelReady
             }
+        }
+
+    override suspend fun verifyPosixMmap(filePath: String): String =
+        withContext(llamaDispatcher) {
+            check(_nativeLibLoaded) { "Cannot verify POSIX mmap: native library not loaded" }
+            verifyPosixMmapNative(filePath)
         }
 
     /**

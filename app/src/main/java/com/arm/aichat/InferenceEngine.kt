@@ -36,6 +36,11 @@ interface InferenceEngine {
     suspend fun bench(pp: Int, tg: Int, pl: Int, nr: Int = 1): String
 
     /**
+     * Verifies direct zero-copy POSIX mmap() access on the specified file path.
+     */
+    suspend fun verifyPosixMmap(filePath: String): String
+
+    /**
      * Unloads the currently loaded model.
      */
     fun cleanUp()

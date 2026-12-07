@@ -1,8 +1,16 @@
 #include <android/log.h>
 #include <jni.h>
-#include <iomanip>
+#include <cctype>
+#include <cerrno>
+#include <chrono>
 #include <cmath>
+#include <cstring>
+#include <fcntl.h>
+#include <iomanip>
+#include <sstream>
 #include <string>
+#include <sys/mman.h>
+#include <sys/stat.h>
 #include <unistd.h>
 #include <sampling.h>
 
@@ -528,4 +536,92 @@ extern "C"
 JNIEXPORT void JNICALL
 Java_com_arm_aichat_internal_InferenceEngineImpl_shutdown(JNIEnv *, jobject /*unused*/) {
     llama_backend_free();
+}
+
+extern "C"
+JNIEXPORT jstring JNICALL
+Java_com_arm_aichat_internal_InferenceEngineImpl_verifyPosixMmapNative(
+        JNIEnv *env,
+        jobject /*unused*/,
+        jstring jfile_path
+) {
+    if (jfile_path == nullptr) {
+        return env->NewStringUTF("ERR|invalid_arg|errno=22 (null path)");
+    }
+
+    const char *file_path = env->GetStringUTFChars(jfile_path, nullptr);
+    if (file_path == nullptr) {
+        return env->NewStringUTF("ERR|jni_str|errno=12 (GetStringUTFChars failed)");
+    }
+
+    std::string path_copy(file_path);
+    env->ReleaseStringUTFChars(jfile_path, file_path);
+
+    const auto start = std::chrono::steady_clock::now();
+    const int fd = open(path_copy.c_str(), O_RDONLY);
+    if (fd < 0) {
+        const int err = errno;
+        std::ostringstream oss;
+        oss << "ERR|open|errno=" << err << " (" << std::strerror(err) << ")";
+        return env->NewStringUTF(oss.str().c_str());
+    }
+
+    struct stat st {};
+    if (fstat(fd, &st) != 0) {
+        const int err = errno;
+        close(fd);
+        std::ostringstream oss;
+        oss << "ERR|fstat|errno=" << err << " (" << std::strerror(err) << ")";
+        return env->NewStringUTF(oss.str().c_str());
+    }
+
+    if (!S_ISREG(st.st_mode) || st.st_size <= 0) {
+        close(fd);
+        std::ostringstream oss;
+        oss << "ERR|stat_size|errno=22 (not a non-empty regular file, size=" << st.st_size << ")";
+        return env->NewStringUTF(oss.str().c_str());
+    }
+
+    const size_t file_size = static_cast<size_t>(st.st_size);
+    void *mapped = mmap(nullptr, file_size, PROT_READ, MAP_PRIVATE, fd, 0);
+    if (mapped == MAP_FAILED) {
+        const int err = errno;
+        close(fd);
+        std::ostringstream oss;
+        oss << "ERR|mmap|errno=" << err << " (" << std::strerror(err) << ")";
+        return env->NewStringUTF(oss.str().c_str());
+    }
+
+    const auto *bytes = static_cast<const unsigned char *>(mapped);
+    const size_t magic_len = std::min<size_t>(8, file_size);
+    std::ostringstream magic_oss;
+    for (size_t i = 0; i < magic_len; i++) {
+        const unsigned char ch = bytes[i];
+        if (std::isprint(ch)) {
+            magic_oss << static_cast<char>(ch);
+        } else {
+            magic_oss << "\\x" << std::hex << std::setw(2) << std::setfill('0') << static_cast<int>(ch);
+        }
+    }
+
+    // Touch first, middle, and last byte directly through the mmap address without copying the file.
+    volatile unsigned char probe_acc = bytes[0];
+    probe_acc = static_cast<unsigned char>(probe_acc ^ bytes[file_size / 2]);
+    probe_acc = static_cast<unsigned char>(probe_acc ^ bytes[file_size - 1]);
+    (void) probe_acc;
+
+    munmap(mapped, file_size);
+    close(fd);
+
+    const auto elapsed_us = std::chrono::duration_cast<std::chrono::microseconds>(
+            std::chrono::steady_clock::now() - start
+    ).count();
+
+    std::ostringstream res;
+    res << "OK|sizeBytes=" << file_size
+        << "|mapUs=" << elapsed_us
+        << "|magic=" << magic_oss.str()
+        << "|path=" << path_copy;
+    LOGi("verifyPosixMmap: %s", res.str().c_str());
+    return env->NewStringUTF(res.str().c_str());
 }

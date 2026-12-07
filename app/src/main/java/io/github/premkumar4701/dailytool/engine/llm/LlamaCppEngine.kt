@@ -3,6 +3,7 @@ package io.github.premkumar4701.dailytool.engine.llm
 import android.content.Context
 import com.arm.aichat.AiChat
 import com.arm.aichat.InferenceEngine
+import io.github.premkumar4701.dailytool.engine.llm.model.MmapProbeResult
 import kotlinx.coroutines.flow.Flow
 
 /**
@@ -31,6 +32,13 @@ class LlamaCppEngine(private val context: Context) : LlmEngine {
 
     override suspend fun runBenchmark(pp: Int, tg: Int): Result<String> = runCatching {
         inferenceEngine.bench(pp = pp, tg = tg, pl = 1, nr = 1)
+    }
+
+    override suspend fun verifyPosixMmap(filePath: String): Result<MmapProbeResult> = runCatching {
+        val raw = inferenceEngine.verifyPosixMmap(filePath)
+        val parsed = MmapProbeResult.parse(filePath, raw)
+        check(parsed.success) { "POSIX mmap verification failed: $raw" }
+        parsed
     }
 
     override fun unload() {
