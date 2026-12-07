@@ -389,7 +389,7 @@ flowchart TD
 
 ### 📍 Live Implementation Status Tracker
 * **Project Directory:** `/home/prem/Prem/Android/DailyTool` (Git initialized, AGP 9.5.2, Kotlin 2.2.10, Target SDK 37, Min SDK 28)
-* **Current Focus:** **Phase 0 — Spike 2 (Play Asset Delivery `mmap`)** *(Spike 1 complete; physical-device memory footprint capture pending)*
+* **Current Focus:** **Phase 0 — Spike 3 (Passport Photo Pipeline)** *(Spike 2 verified on physical hardware via `bundletool --local-testing`)*
 * **Spike 1 Status:** ✅ **Complete & Verified**
   * Built successfully via `./gradlew assembleDebug assembleRelease` with CMake 4.1.2 + NDK 30 and verified `./gradlew testDebugUnitTest`.
   * Configured build-type-aware native packaging: debug builds (`arm64-v8a`, `x86_64`) use dynamic ARM NEON / KleidiAI CPU variant plugins (`useLegacyPackaging = true`), while release builds (`arm64-v8a` only) statically link GGML (`armv8.2-a+dotprod` + KleidiAI) with `useLegacyPackaging = false` (32 MB release APK, within the 35 MB NFR-04 budget).
@@ -399,16 +399,27 @@ flowchart TD
   * Hardened `InferenceEngineImpl` with `_nativeLibLoaded` JNI guards (`loadModel()`, `cleanUp()`, `destroy()`), `Throwable` capture in `init{}`, and `Error`/`ModelReady` reload recovery.
   * Implemented progressive 64 KB SAF streaming with linear progress bar, `loadElapsedMs` cold-start timing, and `android:testOnly="false"` in `MainActivity.kt` / `AndroidManifest.xml`.
   * Automatic `setSystemPrompt` invocation wired upon model load.
-  * *Pending follow-up:* Capture physical-device `adb shell dumpsys meminfo io.github.premkumar4701.dailytool` (`Native Heap`, `Total PSS`, `Total RSS`) after model load and generation.
-* **Spike 2 Status:** ⚪ Up Next (Play Asset Delivery `mmap`)
-* **Spike 3 Status:** ⚪ Not Started (Passport Photo Pipeline)
+  * *Pending follow-up:* In-app `MemoryTelemetry` (`Total PSS`, `Native Heap`, `PrivateDirty`, `SharedClean`, `/proc/self/status` `VmRSS`/`RssAnon`/`RssFile`) is integrated in the UI and captured during Spike 2 release verification on Redmi Note 10 Lite (see Spike 2 below).
+* **Spike 2 Status:** ✅ **Complete & Verified on Physical Hardware**
+  * Added `:ai_model_pack` (`com.android.asset-pack`, `packName = "ai_models"`, `deliveryType = "fast-follow"`) with committed 4096-byte `pad_mmap_probe.bin` and gitignored drop-in `.gguf` support (`noCompress += listOf("gguf", "bin")`).
+  * Integrated `com.google.android.play:asset-delivery:2.2.2` + `asset-delivery-ktx:2.2.2` and verified merged debug/release manifests contain **no** `android.permission.INTERNET` (NFR-01 preserved).
+  * Implemented `ModelDeliveryManager` interface, `PadModelDeliveryManager`, `PadPackInspector`, `SafModelImporter`, and separated models (`PadPackInspection`, `PadDeliveryState`).
+  * Added native `verifyPosixMmapNative` (`open` + `fstat` + `mmap(PROT_READ, MAP_PRIVATE)` + `munmap`) in `ai_chat.cpp`, exposed via `InferenceEngine` / `LlmEngine` / `LlamaCppEngine` with separated `MmapProbeResult` model.
+  * Refactored `MainActivity.kt` into modular UI components under `ui/spikelab/` (`SpikeLabScreen`, `SpikeTab`, `StatusCard`, `PadStatusSection`, `MemoryTelemetryCard`) and separated `telemetry/` (`MemoryTelemetryCollector`, `MemoryTelemetry`, `ProcStatusParser`, `MemoryTelemetrySnapshot`, `ProcStatusMemory`).
+  * Verified unit tests (`./gradlew :app:testDebugUnitTest --rerun-tasks assembleDebug`: 7/7 passed across `PadPackInspectorTest`, `MmapProbeResultTest`, `ProcStatusParserTest`, `ExampleUnitTest`) and AAB builds (`./gradlew bundleDebug bundleRelease`).
+  * Verified end-to-end on physical hardware (`Redmi Note 10 Lite`, Android 13, 3598 MB RAM) via `bundletool 1.18.3` `--local-testing`:
+    * Probe-only (`bundleDebug`, `pad_mmap_probe.bin`): `Fetch Pack` resolved `STORAGE_FILES` POSIX path (`/data/data/io.github.premkumar4701.dailytool/files/assetpacks/ai_models/1/1/assets`), and `Verify POSIX mmap()` passed (`4096 bytes`, `169 us`, `Magic header: PADMMAP1`).
+    * Full `.gguf` (`bundleRelease`, `qwen2.5-1.5b-instruct-q3_k_m.gguf`, `924455968 bytes` / 881 MB): `Verify POSIX mmap()` passed (`3327 us`, `Magic header: GGUF\x03\x00\x00\x00`), `Load PAD .gguf` loaded via PAD zero-copy in `4682 ms`, and prompt generation succeeded.
+    * Live `MemoryTelemetry` on Redmi Note 10 Lite: baseline `Total PSS 81.2 MB` / `VmRSS 120.6 MB`; post-load `Total PSS 1511.7 MB` / `VmRSS 1535.5 MB` (`Anon 774.2`, `File 759.8`); post-generation `Total PSS 1533.1 MB` / `VmRSS 1535.7 MB` (`HWM 1563.6 MB`, `Anon 780.9`, `File 752.4`).
+  * *Known `bundleDebug` limitation:* On `bundleDebug` + `bundletool --local-testing`, `Verify POSIX mmap()` passed on the `.gguf` (`2583 us`), but `Load PAD .gguf` failed with `No GGML compute backends loaded from .../lib/arm64` because `bundletool` split APKs set `extractNativeLibs=false` on device while debug builds use `DAILYTOOL_DYNAMIC_BACKENDS=ON` (`ggml_backend_load_all_from_path`). Release AAB (`bundleRelease`, static GGML) is unaffected.
+* **Spike 3 Status:** ⚪ Up Next (Passport Photo Pipeline)
 * **Spike 4 Status:** ⚪ Not Started (SQLite FTS5 Verification)
 
 ---
 
 ### Phase 0: Early Technical Spikes (Weeks 1–2)
 * [x] **Spike 1 (llama.cpp on 6 GB Android):** Compile llama.cpp JNI with ARM NEON. Benchmark Qwen 2.5-1.5B GGUF cold-start, resident memory footprint, and token latency on physical hardware.
-* [ ] **Spike 2 (Play Asset Delivery `mmap`):** Verify `AssetPackManager.getPackLocation()` returns a valid POSIX path that `mmap` can read directly with zero memory copying.
+* [x] **Spike 2 (Play Asset Delivery `mmap`):** Verify `AssetPackManager.getPackLocation()` returns a valid POSIX path that `mmap` can read directly with zero memory copying.
 * [ ] **Spike 3 (End-to-End Passport Skill):** Chain MediaPipe segmentation $\rightarrow$ Canvas background replace $\rightarrow$ crop $\rightarrow$ binary-search JPEG compress. Verify latency $< 2.0$s on a 12 MP photo.
 * [ ] **Spike 4 (SQLite FTS5 Verification):** Verify `io.requery:sqlite-android` bundles FTS5 cleanly on API 26 through 35 with sub-millisecond query execution.
 
