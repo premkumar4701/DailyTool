@@ -10,6 +10,8 @@ import androidx.compose.material3.Scaffold
 import androidx.compose.ui.Modifier
 import io.github.premkumar4701.dailytool.delivery.ModelDeliveryManager
 import io.github.premkumar4701.dailytool.delivery.PadModelDeliveryManager
+import io.github.premkumar4701.dailytool.engine.image.ImageSegmenterEngine
+import io.github.premkumar4701.dailytool.engine.image.MediaPipeImageSegmenter
 import io.github.premkumar4701.dailytool.engine.llm.LlamaCppEngine
 import io.github.premkumar4701.dailytool.engine.llm.LlmEngine
 import io.github.premkumar4701.dailytool.ui.spikelab.SpikeLabScreen
@@ -19,12 +21,14 @@ class MainActivity : ComponentActivity() {
 
     private lateinit var llmEngine: LlmEngine
     private lateinit var modelDeliveryManager: ModelDeliveryManager
+    private lateinit var imageSegmenterEngine: ImageSegmenterEngine
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         enableEdgeToEdge()
         llmEngine = LlamaCppEngine(applicationContext)
         modelDeliveryManager = PadModelDeliveryManager(applicationContext)
+        imageSegmenterEngine = MediaPipeImageSegmenter(applicationContext)
 
         setContent {
             DailyToolTheme {
@@ -32,6 +36,7 @@ class MainActivity : ComponentActivity() {
                     SpikeLabScreen(
                         llmEngine = llmEngine,
                         modelDeliveryManager = modelDeliveryManager,
+                        imageSegmenterEngine = imageSegmenterEngine,
                         modifier = Modifier.padding(innerPadding)
                     )
                 }
@@ -43,5 +48,6 @@ class MainActivity : ComponentActivity() {
         super.onDestroy()
         modelDeliveryManager.unregisterListener()
         llmEngine.unload()
+        imageSegmenterEngine.close()
     }
 }

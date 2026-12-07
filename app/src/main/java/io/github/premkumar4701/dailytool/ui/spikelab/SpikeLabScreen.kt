@@ -43,12 +43,21 @@ import androidx.compose.ui.unit.sp
 import io.github.premkumar4701.dailytool.delivery.ModelDeliveryManager
 import io.github.premkumar4701.dailytool.delivery.SafModelImporter
 import io.github.premkumar4701.dailytool.delivery.model.PadDeliveryState
+import io.github.premkumar4701.dailytool.domain.skills.PassportPhotoSkill
+import io.github.premkumar4701.dailytool.domain.skills.SkillExecutionResult
+import io.github.premkumar4701.dailytool.engine.image.CanvasTransformTool
+import io.github.premkumar4701.dailytool.engine.image.ImageSegmenterEngine
+import io.github.premkumar4701.dailytool.engine.image.SyntheticPortraitGenerator
+import io.github.premkumar4701.dailytool.engine.image.model.PassportPhotoPreset
+import io.github.premkumar4701.dailytool.engine.image.model.PassportPhotoResult
+import io.github.premkumar4701.dailytool.engine.image.model.SegmentationDelegate
 import io.github.premkumar4701.dailytool.engine.llm.LlmEngine
 import io.github.premkumar4701.dailytool.telemetry.MemoryTelemetry
 import io.github.premkumar4701.dailytool.telemetry.MemoryTelemetryCollector
 import io.github.premkumar4701.dailytool.telemetry.model.MemoryTelemetrySnapshot
 import io.github.premkumar4701.dailytool.ui.spikelab.components.MemoryTelemetryCard
 import io.github.premkumar4701.dailytool.ui.spikelab.components.PadStatusSection
+import io.github.premkumar4701.dailytool.ui.spikelab.components.PassportSpikeSection
 import io.github.premkumar4701.dailytool.ui.spikelab.components.StatusCard
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.flow.catch
@@ -57,18 +66,20 @@ import kotlinx.coroutines.withContext
 import java.io.File
 
 /**
- * Interactive Phase 0 Spike Lab screen validating llama.cpp NDK inference (Spike 1)
- * and Play Asset Delivery POSIX mmap() loading (Spike 2).
+ * Interactive Phase 0 Spike Lab screen validating llama.cpp NDK inference (Spike 1),
+ * Play Asset Delivery POSIX mmap() loading (Spike 2), and Passport Photo pipeline (Spike 3).
  */
 @Composable
 fun SpikeLabScreen(
     llmEngine: LlmEngine,
     modelDeliveryManager: ModelDeliveryManager,
+    imageSegmenterEngine: ImageSegmenterEngine,
     modifier: Modifier = Modifier,
     telemetryCollector: MemoryTelemetryCollector = MemoryTelemetry
 ) {
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
+    val passportSkill = remember(imageSegmenterEngine) { PassportPhotoSkill(imageSegmenterEngine) }
 
     var activeTab by remember { mutableStateOf(SpikeTab.SPIKE_1) }
     var statusText by remember { mutableStateOf("Ready to load model (.gguf)") }
@@ -81,6 +92,13 @@ fun SpikeLabScreen(
     var isBusy by remember { mutableStateOf(false) }
     var mmapProbeSummary by remember { mutableStateOf("") }
     var memorySnapshot by remember { mutableStateOf<MemoryTelemetrySnapshot?>(null) }
+    var selectedDelegate by remember { mutableStateOf(SegmentationDelegate.CPU) }
+    var selectedTargetKb by remember { mutableStateOf(PassportPhotoPreset.US_PASSPORT.maxFileSizeKb) }
+    var passportResult by remember { mutableStateOf<PassportPhotoResult?>(null) }
+    var passportError by remember { mutableStateOf<String?>(null) }
+    var lastPickedUri by remember { mutableStateOf<Uri?>(null) }
+    var passportSourceName by remember { mutableStateOf<String?>(null) }
+    var passportExportStatus by remember { mutableStateOf<String?>(null) }
 
     val refreshMemory: () -> Unit = {
         scope.launch {
@@ -154,6 +172,61 @@ fun SpikeLabScreen(
                 isBusy = false
             }
         }
+    }
+
+    val handlePassportOutcome: (SkillExecutionResult<PassportPhotoResult>) -> Unit = { outcome ->
+        when (outcome) {
+            is SkillExecutionResult.Success -> {
+                passportResult = outcome.data
+                passportError = null
+                statusText = outcome.summary
+            }
+
+            is SkillExecutionResult.PartialFailure -> {
+                passportResult = null
+                passportError = "Partial failure (${outcome.recoveryAction}): ${outcome.reason}"
+                statusText = outcome.reason
+            }
+
+            is SkillExecutionResult.Unrecoverable -> {
+                passportResult = null
+                passportError = outcome.userMessage
+                statusText = outcome.userMessage
+            }
+        }
+    }
+
+    val runPassportOnUri: (Uri) -> Unit = { uri ->
+        scope.launch {
+            isBusy = true
+            passportError = null
+            passportExportStatus = null
+            val displayName = withContext(Dispatchers.IO) {
+                CanvasTransformTool.resolveDisplayName(context, uri)
+            }
+            lastPickedUri = uri
+            passportSourceName = displayName
+            statusText = "Running US Passport pipeline ($displayName, ${selectedDelegate.label}, <= ${selectedTargetKb} KB)..."
+            val outcome = withContext(Dispatchers.Default) {
+                passportSkill.execute(
+                    context = context,
+                    imageUri = uri,
+                    preset = PassportPhotoPreset.US_PASSPORT.copy(maxFileSizeKb = selectedTargetKb),
+                    delegate = selectedDelegate,
+                    requirePersonDetected = true
+                )
+            }
+            handlePassportOutcome(outcome)
+            refreshMemory()
+            isBusy = false
+        }
+    }
+
+    val photoPickerLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.OpenDocument()
+    ) { uri: Uri? ->
+        if (uri == null) return@rememberLauncherForActivityResult
+        runPassportOnUri(uri)
     }
 
     Column(modifier = modifier.fillMaxSize()) {
@@ -252,6 +325,69 @@ fun SpikeLabScreen(
                         }
                     )
                 }
+
+                SpikeTab.SPIKE_3 -> {
+                    PassportSpikeSection(
+                        selectedDelegate = selectedDelegate,
+                        selectedTargetKb = selectedTargetKb,
+                        isBusy = isBusy,
+                        result = passportResult,
+                        errorSummary = passportError,
+                        sourceLabel = passportSourceName,
+                        canRerunLast = lastPickedUri != null,
+                        exportStatus = passportExportStatus,
+                        onSelectDelegate = { selectedDelegate = it },
+                        onSelectTargetKb = { selectedTargetKb = it },
+                        onPickPhoto = { photoPickerLauncher.launch(arrayOf("image/*")) },
+                        onRerunLast = { lastPickedUri?.let(runPassportOnUri) },
+                        onExportResult = {
+                            val currentResult = passportResult ?: return@PassportSpikeSection
+                            scope.launch {
+                                isBusy = true
+                                val baseName = (passportSourceName ?: "passport")
+                                    .substringBeforeLast('.')
+                                    .replace(Regex("[^A-Za-z0-9._-]"), "_")
+                                val exportName = "${baseName}_600x600.jpg"
+                                val exported = withContext(Dispatchers.IO) {
+                                    CanvasTransformTool.exportJpegToPictures(
+                                        context = context,
+                                        jpegBytes = currentResult.compression.bytes,
+                                        fileName = exportName
+                                    )
+                                }
+                                exported.onSuccess { path ->
+                                    passportExportStatus = "Exported: $path"
+                                    statusText = "Exported 600x600 JPEG to $path"
+                                }.onFailure { err ->
+                                    passportExportStatus = "Export failed: ${err.message}"
+                                }
+                                isBusy = false
+                            }
+                        },
+                        onRun12MpBenchmark = {
+                            scope.launch {
+                                isBusy = true
+                                passportError = null
+                                passportExportStatus = null
+                                lastPickedUri = null
+                                passportSourceName = "spike3_benchmark_12mp.jpg (synthetic)"
+                                statusText = "Generating/running 12 MP (4000x3000) Passport benchmark..."
+                                val outcome = withContext(Dispatchers.Default) {
+                                    val fixture = SyntheticPortraitGenerator.ensure12MpTestJpeg(context)
+                                    passportSkill.executeFile(
+                                        imageFile = fixture,
+                                        preset = PassportPhotoPreset.US_PASSPORT.copy(maxFileSizeKb = selectedTargetKb),
+                                        delegate = selectedDelegate,
+                                        requirePersonDetected = false
+                                    )
+                                }
+                                handlePassportOutcome(outcome)
+                                refreshMemory()
+                                isBusy = false
+                            }
+                        }
+                    )
+                }
             }
 
             MemoryTelemetryCard(
@@ -259,59 +395,61 @@ fun SpikeLabScreen(
                 onRefresh = refreshMemory
             )
 
-            if (benchmarkResult.isNotBlank()) {
-                BenchmarkResultCard(benchmarkResult = benchmarkResult)
-            }
+            if (activeTab != SpikeTab.SPIKE_3) {
+                if (benchmarkResult.isNotBlank()) {
+                    BenchmarkResultCard(benchmarkResult = benchmarkResult)
+                }
 
-            HorizontalDivider()
+                HorizontalDivider()
 
-            Text(text = "Test Prompt Inference", fontWeight = FontWeight.Bold)
-            OutlinedTextField(
-                value = userPrompt,
-                onValueChange = { userPrompt = it },
-                label = { Text("User Prompt") },
-                modifier = Modifier.fillMaxWidth(),
-                enabled = !isBusy
-            )
-
-            Button(
-                onClick = {
-                    if (loadedModelPath == null) {
-                        Toast.makeText(context, "Please load a model first (SAF or PAD)", Toast.LENGTH_SHORT).show()
-                        return@Button
-                    }
-                    scope.launch {
-                        isBusy = true
-                        generatedText = ""
-                        llmEngine.generate(userPrompt, maxTokens = 256)
-                            .catch { err ->
-                                generatedText = "Generation error: ${err.message}"
-                                isBusy = false
-                            }
-                            .collect { token ->
-                                generatedText += token
-                            }
-                        refreshMemory()
-                        isBusy = false
-                    }
-                },
-                enabled = !isBusy && loadedModelPath != null,
-                modifier = Modifier.fillMaxWidth()
-            ) {
-                Text(if (isBusy) "Working..." else "Send Prompt to Model")
-            }
-
-            if (generatedText.isNotBlank()) {
-                Card(
+                Text(text = "Test Prompt Inference", fontWeight = FontWeight.Bold)
+                OutlinedTextField(
+                    value = userPrompt,
+                    onValueChange = { userPrompt = it },
+                    label = { Text("User Prompt") },
                     modifier = Modifier.fillMaxWidth(),
-                    colors = CardDefaults.cardColors(
-                        containerColor = MaterialTheme.colorScheme.primaryContainer
-                    )
+                    enabled = !isBusy
+                )
+
+                Button(
+                    onClick = {
+                        if (loadedModelPath == null) {
+                            Toast.makeText(context, "Please load a model first (SAF or PAD)", Toast.LENGTH_SHORT).show()
+                            return@Button
+                        }
+                        scope.launch {
+                            isBusy = true
+                            generatedText = ""
+                            llmEngine.generate(userPrompt, maxTokens = 256)
+                                .catch { err ->
+                                    generatedText = "Generation error: ${err.message}"
+                                    isBusy = false
+                                }
+                                .collect { token ->
+                                    generatedText += token
+                                }
+                            refreshMemory()
+                            isBusy = false
+                        }
+                    },
+                    enabled = !isBusy && loadedModelPath != null,
+                    modifier = Modifier.fillMaxWidth()
                 ) {
-                    Column(modifier = Modifier.padding(12.dp)) {
-                        Text(text = "Model Response:", fontWeight = FontWeight.Bold)
-                        Spacer(modifier = Modifier.height(4.dp))
-                        Text(text = generatedText)
+                    Text(if (isBusy) "Working..." else "Send Prompt to Model")
+                }
+
+                if (generatedText.isNotBlank()) {
+                    Card(
+                        modifier = Modifier.fillMaxWidth(),
+                        colors = CardDefaults.cardColors(
+                            containerColor = MaterialTheme.colorScheme.primaryContainer
+                        )
+                    ) {
+                        Column(modifier = Modifier.padding(12.dp)) {
+                            Text(text = "Model Response:", fontWeight = FontWeight.Bold)
+                            Spacer(modifier = Modifier.height(4.dp))
+                            Text(text = generatedText)
+                        }
                     }
                 }
             }
@@ -343,6 +481,19 @@ private fun SpikeHeader(activeTab: SpikeTab) {
             )
             Text(
                 text = "Verifies AssetPackManager.getPackLocation() returns a POSIX STORAGE_FILES path readable directly via zero-copy mmap().",
+                style = MaterialTheme.typography.bodyMedium,
+                color = MaterialTheme.colorScheme.onSurfaceVariant
+            )
+        }
+
+        SpikeTab.SPIKE_3 -> {
+            Text(
+                text = "Phase 0 - Spike 3: Passport Pipeline",
+                style = MaterialTheme.typography.headlineSmall,
+                fontWeight = FontWeight.Bold
+            )
+            Text(
+                text = "Benchmarks MediaPipe segmentation -> Canvas BG replace -> 1:1 crop -> bounded JPEG binary search (< 2.0s on 12 MP).",
                 style = MaterialTheme.typography.bodyMedium,
                 color = MaterialTheme.colorScheme.onSurfaceVariant
             )

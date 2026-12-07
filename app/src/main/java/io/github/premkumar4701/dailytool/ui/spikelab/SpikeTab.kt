@@ -5,5 +5,6 @@ package io.github.premkumar4701.dailytool.ui.spikelab
  */
 enum class SpikeTab(val label: String) {
     SPIKE_1("Spike 1: SAF + Bench"),
-    SPIKE_2("Spike 2: PAD mmap")
+    SPIKE_2("Spike 2: PAD mmap"),
+    SPIKE_3("Spike 3: Passport")
 }
