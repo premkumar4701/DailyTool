@@ -76,6 +76,10 @@ android {
     buildFeatures {
         compose = true
     }
+    androidResources {
+        noCompress += listOf("gguf", "bin")
+    }
+    assetPacks += listOf(":ai_model_pack")
     packaging {
         resources {
             excludes += "/META-INF/{AL2.0,LGPL2.1}"
@@ -100,6 +104,8 @@ dependencies {
     implementation(libs.androidx.compose.ui.tooling.preview)
     implementation(libs.androidx.core.ktx)
     implementation(libs.androidx.lifecycle.runtime.ktx)
+    implementation(libs.play.asset.delivery)
+    implementation(libs.play.asset.delivery.ktx)
     testImplementation(libs.junit)
     androidTestImplementation(platform(libs.androidx.compose.bom))
     androidTestImplementation(libs.androidx.compose.ui.test.junit4)

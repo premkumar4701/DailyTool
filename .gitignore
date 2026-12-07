@@ -45,6 +45,7 @@ cmake-build-*/
 # Model files & weights (DO NOT commit large weights to git)
 *.gguf
 *.bin
+!ai_model_pack/src/main/assets/pad_mmap_probe.bin
 *.tflite
 models/
 assets/models/
