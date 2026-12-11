@@ -14,7 +14,7 @@ import io.github.premkumar4701.dailytool.engine.image.ImageSegmenterEngine
 import io.github.premkumar4701.dailytool.engine.image.MediaPipeImageSegmenter
 import io.github.premkumar4701.dailytool.engine.llm.LlamaCppEngine
 import io.github.premkumar4701.dailytool.engine.llm.LlmEngine
-import io.github.premkumar4701.dailytool.ui.theme.DailyToolTheme
+import io.github.premkumar4701.dailytool.core.designsystem.theme.DailyToolTheme
 
 class MainActivity : ComponentActivity() {
 

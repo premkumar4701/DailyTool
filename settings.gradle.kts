@@ -27,4 +27,5 @@ rootProject.name = "DailyTool"
 include(":app")
 include(":ai_model_pack")
 include(":core:common")
+include(":core:designsystem")
  

@@ -1,4 +1,4 @@
-package io.github.premkumar4701.dailytool.ui.theme
+package io.github.premkumar4701.dailytool.core.designsystem.theme
 
 import androidx.compose.ui.graphics.Color
 
