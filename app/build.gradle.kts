@@ -150,6 +150,7 @@ dependencies {
     implementation(project(":core:modeldelivery"))
     implementation(project(":engine:llm"))
     implementation(project(":engine:image"))
+    implementation(project(":engine:document"))
     implementation(project(":domain:skills"))
     implementation(platform(libs.androidx.compose.bom))
     implementation(libs.androidx.activity.compose)

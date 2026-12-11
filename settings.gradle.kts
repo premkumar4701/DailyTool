@@ -32,5 +32,6 @@ include(":core:storage")
 include(":core:modeldelivery")
 include(":engine:llm")
 include(":engine:image")
+include(":engine:document")
 include(":domain:skills")
  
