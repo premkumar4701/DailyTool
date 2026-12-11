@@ -20,7 +20,7 @@ import androidx.compose.material3.CardDefaults
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedTextField
-import androidx.compose.material3.PrimaryTabRow
+import androidx.compose.material3.PrimaryScrollableTabRow
 import androidx.compose.material3.Tab
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
@@ -52,13 +52,19 @@ import io.github.premkumar4701.dailytool.engine.image.model.PassportPhotoPreset
 import io.github.premkumar4701.dailytool.engine.image.model.PassportPhotoResult
 import io.github.premkumar4701.dailytool.engine.image.model.SegmentationDelegate
 import io.github.premkumar4701.dailytool.engine.llm.LlmEngine
+import io.github.premkumar4701.dailytool.spike4.Spike4Fts5Benchmark
+import io.github.premkumar4701.dailytool.spike4.Spike4Report
+import io.github.premkumar4701.dailytool.spike5.Spike5BenchmarkRunner
+import io.github.premkumar4701.dailytool.spike5.Spike5GrammarAndPrompts
 import io.github.premkumar4701.dailytool.telemetry.MemoryTelemetry
 import io.github.premkumar4701.dailytool.telemetry.MemoryTelemetryCollector
 import io.github.premkumar4701.dailytool.telemetry.model.MemoryTelemetrySnapshot
+import io.github.premkumar4701.dailytool.ui.spikelab.components.Fts5SpikeSection
 import io.github.premkumar4701.dailytool.ui.spikelab.components.MemoryTelemetryCard
 import io.github.premkumar4701.dailytool.ui.spikelab.components.PadStatusSection
 import io.github.premkumar4701.dailytool.ui.spikelab.components.PassportSpikeSection
 import io.github.premkumar4701.dailytool.ui.spikelab.components.StatusCard
+import io.github.premkumar4701.dailytool.ui.spikelab.components.ToolCallingSpikeSection
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.flow.catch
 import kotlinx.coroutines.launch
@@ -99,6 +105,15 @@ fun SpikeLabScreen(
     var lastPickedUri by remember { mutableStateOf<Uri?>(null) }
     var passportSourceName by remember { mutableStateOf<String?>(null) }
     var passportExportStatus by remember { mutableStateOf<String?>(null) }
+    var spike4Report by remember { mutableStateOf<Spike4Report?>(null) }
+    var spike4CustomQuery by remember { mutableStateOf("\$10,000") }
+    var spike4UseNormalizedAmounts by remember { mutableStateOf(true) }
+    var spike4CustomQueryResult by remember { mutableStateOf("") }
+    var spike5EvictMode by remember { mutableStateOf("FREE_CTX") }
+    var spike5RepackEnabled by remember { mutableStateOf(true) }
+    var spike5ReportText by remember { mutableStateOf("") }
+    val q3File = remember { Spike5BenchmarkRunner.resolveModelFile(context, Spike5BenchmarkRunner.Q3_FILENAME) }
+    val q4File = remember { Spike5BenchmarkRunner.resolveModelFile(context, Spike5BenchmarkRunner.Q4_FILENAME) }
 
     val refreshMemory: () -> Unit = {
         scope.launch {
@@ -230,7 +245,7 @@ fun SpikeLabScreen(
     }
 
     Column(modifier = modifier.fillMaxSize()) {
-        PrimaryTabRow(selectedTabIndex = activeTab.ordinal) {
+        PrimaryScrollableTabRow(selectedTabIndex = activeTab.ordinal) {
             SpikeTab.entries.forEach { tab ->
                 Tab(
                     selected = activeTab == tab,
@@ -388,6 +403,227 @@ fun SpikeLabScreen(
                         }
                     )
                 }
+
+                SpikeTab.SPIKE_4 -> {
+                    Fts5SpikeSection(
+                        isBusy = isBusy,
+                        report = spike4Report,
+                        customQuery = spike4CustomQuery,
+                        useNormalizedAmounts = spike4UseNormalizedAmounts,
+                        customQueryResult = spike4CustomQueryResult,
+                        onCustomQueryChange = { spike4CustomQuery = it },
+                        onToggleNormalizedAmounts = { spike4UseNormalizedAmounts = it },
+                        onRunSuite = {
+                            scope.launch {
+                                isBusy = true
+                                statusText = "Running Spike 4 SQLite FTS5 benchmark & hard-case suite..."
+                                val outcome = withContext(Dispatchers.IO) {
+                                    runCatching { Spike4Fts5Benchmark.runFullSuite(context) }
+                                }
+                                outcome.onSuccess { report ->
+                                    spike4Report = report
+                                    statusText = "Spike 4 complete: SQLite ${report.sqliteVersion}, FTS5=${report.fts5VerifiedActive}, " +
+                                        "kw p50=${report.keywordLatency.p50Us}us, Room+requery=${report.roomFts5Result.supportedViaRequeryFactory}"
+                                }.onFailure { err ->
+                                    statusText = "Spike 4 failed: ${err::class.simpleName}: ${err.message}"
+                                }
+                                refreshMemory()
+                                isBusy = false
+                            }
+                        },
+                        onRunCustomQuery = {
+                            scope.launch {
+                                isBusy = true
+                                spike4CustomQueryResult = withContext(Dispatchers.IO) {
+                                    Spike4Fts5Benchmark.runInteractiveQuery(
+                                        context = context,
+                                        userQuery = spike4CustomQuery,
+                                        useNormalizedAmounts = spike4UseNormalizedAmounts
+                                    )
+                                }
+                                isBusy = false
+                            }
+                        }
+                    )
+                }
+
+                SpikeTab.SPIKE_5 -> {
+                    ToolCallingSpikeSection(
+                        isBusy = isBusy,
+                        selectedEvictMode = spike5EvictMode,
+                        repackEnabled = spike5RepackEnabled,
+                        q3Available = q3File.exists(),
+                        q4Available = q4File.exists(),
+                        reportText = spike5ReportText,
+                        onSelectEvictMode = { spike5EvictMode = it },
+                        onToggleRepack = { spike5RepackEnabled = it },
+                        onRunSealed5c = {
+                            scope.launch {
+                                isBusy = true
+                                statusText = "Running Spike 5c (29 Sealed x Q4_K_M & Q3_K_M, repack=OFF)..."
+                                val outcome = withContext(Dispatchers.IO) {
+                                    runCatching {
+                                        val q4Sealed = Spike5BenchmarkRunner.runToolCallingSuiteForModel(
+                                            context = context,
+                                            suiteName = "SEALED_5C",
+                                            prompts = Spike5GrammarAndPrompts.SEALED_PROMPTS,
+                                            quantLabel = "Q4_K_M",
+                                            modelPath = q4File.absolutePath,
+                                            useExtraBufts = false,
+                                            onProgress = { msg -> statusText = msg }
+                                        )
+                                        val q3Sealed = Spike5BenchmarkRunner.runToolCallingSuiteForModel(
+                                            context = context,
+                                            suiteName = "SEALED_5C",
+                                            prompts = Spike5GrammarAndPrompts.SEALED_PROMPTS,
+                                            quantLabel = "Q3_K_M",
+                                            modelPath = q3File.absolutePath,
+                                            useExtraBufts = false,
+                                            onProgress = { msg -> statusText = msg }
+                                        )
+                                        listOf(q4Sealed, q3Sealed).joinToString("\n") { it.formatSummary() }
+                                    }
+                                }
+                                outcome.onSuccess { text ->
+                                    spike5ReportText = text
+                                    statusText = "Spike 5c complete (see DAILYTOOL_SPIKE5)"
+                                }.onFailure { err ->
+                                    statusText = "Spike 5c failed: ${err::class.simpleName}: ${err.message}"
+                                }
+                                refreshMemory()
+                                isBusy = false
+                            }
+                        },
+                        onRunHeldOutAndOrig = {
+                            scope.launch {
+                                isBusy = true
+                                statusText = "Running Spike 5b (25 Held-Out + 25 Orig x Q4_K_M & Q3_K_M)..."
+                                val outcome = withContext(Dispatchers.IO) {
+                                    runCatching {
+                                        val q4Held = Spike5BenchmarkRunner.runToolCallingSuiteForModel(
+                                            context = context,
+                                            suiteName = "HELD_OUT_25",
+                                            prompts = Spike5GrammarAndPrompts.HELD_OUT_PROMPTS,
+                                            quantLabel = "Q4_K_M",
+                                            modelPath = q4File.absolutePath,
+                                            onProgress = { msg -> statusText = msg }
+                                        )
+                                        val q4Orig = Spike5BenchmarkRunner.runToolCallingSuiteForModel(
+                                            context = context,
+                                            suiteName = "ORIG_25",
+                                            prompts = Spike5GrammarAndPrompts.BENCHMARK_PROMPTS,
+                                            quantLabel = "Q4_K_M",
+                                            modelPath = q4File.absolutePath,
+                                            onProgress = { msg -> statusText = msg }
+                                        )
+                                        val q3Held = Spike5BenchmarkRunner.runToolCallingSuiteForModel(
+                                            context = context,
+                                            suiteName = "HELD_OUT_25",
+                                            prompts = Spike5GrammarAndPrompts.HELD_OUT_PROMPTS,
+                                            quantLabel = "Q3_K_M",
+                                            modelPath = q3File.absolutePath,
+                                            onProgress = { msg -> statusText = msg }
+                                        )
+                                        val q3Orig = Spike5BenchmarkRunner.runToolCallingSuiteForModel(
+                                            context = context,
+                                            suiteName = "ORIG_25",
+                                            prompts = Spike5GrammarAndPrompts.BENCHMARK_PROMPTS,
+                                            quantLabel = "Q3_K_M",
+                                            modelPath = q3File.absolutePath,
+                                            onProgress = { msg -> statusText = msg }
+                                        )
+                                        listOf(q4Held, q4Orig, q3Held, q3Orig).joinToString("\n") { it.formatSummary() }
+                                    }
+                                }
+                                outcome.onSuccess { text ->
+                                    spike5ReportText = text
+                                    statusText = "Spike 5b tool-calling suites complete (see DAILYTOOL_SPIKE5)"
+                                }.onFailure { err ->
+                                    statusText = "Spike 5b tool-calling failed: ${err::class.simpleName}: ${err.message}"
+                                }
+                                refreshMemory()
+                                isBusy = false
+                            }
+                        },
+                        onRunRepackAndEviction = {
+                            scope.launch {
+                                isBusy = true
+                                statusText = "Running Spike 5b Repack ON/OFF & Eviction/Restore Benchmark..."
+                                val outcome = withContext(Dispatchers.IO) {
+                                    runCatching {
+                                        Spike5BenchmarkRunner.runRepackAndEvictionBenchmark(
+                                            context = context,
+                                            q4Path = q4File.absolutePath,
+                                            onProgress = { msg -> statusText = msg }
+                                        )
+                                    }
+                                }
+                                outcome.onSuccess { text ->
+                                    spike5ReportText = text
+                                    statusText = "Spike 5b Repack & Eviction benchmark complete"
+                                }.onFailure { err ->
+                                    statusText = "Spike 5b Repack/Eviction failed: ${err::class.simpleName}: ${err.message}"
+                                }
+                                refreshMemory()
+                                isBusy = false
+                            }
+                        },
+                        onRunCombinedQ4 = {
+                            scope.launch {
+                                isBusy = true
+                                statusText = "Running Combined Q4_K_M + 12MP (repack=$spike5RepackEnabled, evict=$spike5EvictMode)..."
+                                val outcome = withContext(Dispatchers.IO) {
+                                    runCatching {
+                                        Spike5BenchmarkRunner.runCombinedLlmAndPassport(
+                                            context = context,
+                                            quantLabel = "Q4_K_M",
+                                            modelPath = q4File.absolutePath,
+                                            imageSegmenterEngine = imageSegmenterEngine,
+                                            evictMode = spike5EvictMode,
+                                            useExtraBufts = spike5RepackEnabled,
+                                            onProgress = { msg -> statusText = msg }
+                                        )
+                                    }
+                                }
+                                outcome.onSuccess { text ->
+                                    spike5ReportText = text
+                                    statusText = "Combined Q4_K_M + 12MP complete"
+                                }.onFailure { err ->
+                                    statusText = "Combined Q4_K_M failed: ${err::class.simpleName}: ${err.message}"
+                                }
+                                refreshMemory()
+                                isBusy = false
+                            }
+                        },
+                        onRunCombinedQ3 = {
+                            scope.launch {
+                                isBusy = true
+                                statusText = "Running Combined Q3_K_M + 12MP (repack=$spike5RepackEnabled, evict=$spike5EvictMode)..."
+                                val outcome = withContext(Dispatchers.IO) {
+                                    runCatching {
+                                        Spike5BenchmarkRunner.runCombinedLlmAndPassport(
+                                            context = context,
+                                            quantLabel = "Q3_K_M",
+                                            modelPath = q3File.absolutePath,
+                                            imageSegmenterEngine = imageSegmenterEngine,
+                                            evictMode = spike5EvictMode,
+                                            useExtraBufts = spike5RepackEnabled,
+                                            onProgress = { msg -> statusText = msg }
+                                        )
+                                    }
+                                }
+                                outcome.onSuccess { text ->
+                                    spike5ReportText = text
+                                    statusText = "Combined Q3_K_M + 12MP complete"
+                                }.onFailure { err ->
+                                    statusText = "Combined Q3_K_M failed: ${err::class.simpleName}: ${err.message}"
+                                }
+                                refreshMemory()
+                                isBusy = false
+                            }
+                        }
+                    )
+                }
             }
 
             MemoryTelemetryCard(
@@ -395,7 +631,7 @@ fun SpikeLabScreen(
                 onRefresh = refreshMemory
             )
 
-            if (activeTab != SpikeTab.SPIKE_3) {
+            if (activeTab == SpikeTab.SPIKE_1 || activeTab == SpikeTab.SPIKE_2) {
                 if (benchmarkResult.isNotBlank()) {
                     BenchmarkResultCard(benchmarkResult = benchmarkResult)
                 }
@@ -494,6 +730,32 @@ private fun SpikeHeader(activeTab: SpikeTab) {
             )
             Text(
                 text = "Benchmarks MediaPipe segmentation -> Canvas BG replace -> 1:1 crop -> bounded JPEG binary search (< 2.0s on 12 MP).",
+                style = MaterialTheme.typography.bodyMedium,
+                color = MaterialTheme.colorScheme.onSurfaceVariant
+            )
+        }
+
+        SpikeTab.SPIKE_4 -> {
+            Text(
+                text = "Phase 0 - Spike 4: SQLite FTS5",
+                style = MaterialTheme.typography.headlineSmall,
+                fontWeight = FontWeight.Bold
+            )
+            Text(
+                text = "Verifies requery sqlite-android 3.49.0 (16KB-aligned) FTS5 indexing, p50/p95 query latency, amount/regex/diacritic edge cases, and Room factory compatibility.",
+                style = MaterialTheme.typography.bodyMedium,
+                color = MaterialTheme.colorScheme.onSurfaceVariant
+            )
+        }
+
+        SpikeTab.SPIKE_5 -> {
+            Text(
+                text = "Phase 0 - Spike 5: SLM Gate",
+                style = MaterialTheme.typography.headlineSmall,
+                fontWeight = FontWeight.Bold
+            )
+            Text(
+                text = "Benchmarks GBNF tool-calling accuracy (Q3_K_M vs Q4_K_M), anonymous memory/KV-cache breakdown, and combined LLM + 12MP Passport RAM.",
                 style = MaterialTheme.typography.bodyMedium,
                 color = MaterialTheme.colorScheme.onSurfaceVariant
             )

@@ -21,6 +21,58 @@ interface InferenceEngine {
     suspend fun loadModel(pathToModel: String)
 
     /**
+     * Load a model from the given path with configurable context/batch/temperature/GBNF grammar (Spike 5).
+     */
+    suspend fun loadModelWithConfig(
+        pathToModel: String,
+        nCtx: Int,
+        nBatch: Int,
+        temp: Float,
+        grammar: String?,
+        useExtraBufts: Boolean = true
+    )
+
+    /**
+     * Loads only the GGUF weights (mmap) without initializing llama_context (Spike 5 memory probe).
+     */
+    suspend fun loadWeightsOnly(pathToModel: String, useExtraBufts: Boolean = true)
+
+    /**
+     * Saves the evaluated system-prompt KV state in memory (Spike 5b). Returns saved state bytes.
+     */
+    suspend fun saveSystemPromptState(): Long
+
+    /**
+     * Restores the saved system-prompt KV state into the active context (Spike 5b).
+     */
+    suspend fun restoreSystemPromptState()
+
+    /**
+     * Returns llama_print_system_info() from native code (Spike 5b).
+     */
+    suspend fun getNativeSystemInfo(): String
+
+    /**
+     * Initializes or recreates llama_context on an already-loaded model (Spike 5).
+     */
+    suspend fun recreateContext(nCtx: Int, nBatch: Int, temp: Float, grammar: String?)
+
+    /**
+     * Frees llama_context and sampler while keeping GGUF weights loaded (Spike 5).
+     */
+    suspend fun freeContextOnly()
+
+    /**
+     * Clears KV cache memory while keeping llama_context allocated (Spike 5).
+     */
+    suspend fun clearKvCache(clearData: Boolean = true)
+
+    /**
+     * Resets conversation KV cache and sampler state back to the processed system prompt (Spike 5).
+     */
+    suspend fun resetToSystemPrompt()
+
+    /**
      * Sends a system prompt to the loaded model
      */
     suspend fun setSystemPrompt(systemPrompt: String)

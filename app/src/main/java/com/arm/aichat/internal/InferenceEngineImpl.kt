@@ -86,7 +86,33 @@ internal class InferenceEngineImpl private constructor(
     private external fun load(modelPath: String): Int
 
     @FastNative
+    private external fun loadWithOptions(modelPath: String, useExtraBufts: Boolean): Int
+
+    @FastNative
+    private external fun saveSystemPromptStateNative(): Long
+
+    @FastNative
+    private external fun restoreSystemPromptStateNative(): Int
+
+    @FastNative
     private external fun prepare(): Int
+
+    @FastNative
+    private external fun prepareWithConfig(
+        nCtx: Int,
+        nBatch: Int,
+        temp: Float,
+        grammar: String?
+    ): Int
+
+    @FastNative
+    private external fun resetToSystemPromptNative(): Int
+
+    @FastNative
+    private external fun clearKvCacheNative(clearData: Boolean)
+
+    @FastNative
+    private external fun freeContextOnlyNative()
 
     @FastNative
     private external fun systemInfo(): String
@@ -209,6 +235,142 @@ internal class InferenceEngineImpl private constructor(
             }
         }
 
+    override suspend fun loadModelWithConfig(
+        pathToModel: String,
+        nCtx: Int,
+        nBatch: Int,
+        temp: Float,
+        grammar: String?,
+        useExtraBufts: Boolean
+    ) = withContext(llamaDispatcher) {
+        prepareCleanStateForModelLoad()
+        try {
+            validateModelFile(pathToModel)
+            _readyForSystemPrompt = false
+            _state.value = InferenceEngine.State.LoadingModel
+            val loadCode = loadWithOptions(pathToModel, useExtraBufts)
+            if (loadCode == 2) {
+                throw UnsupportedArchitectureException("No GGML compute backends loaded from $nativeLibDir")
+            } else if (loadCode != 0) {
+                throw UnsupportedArchitectureException("Native llama_model_load_from_file failed (code=$loadCode)")
+            }
+            val prepCode = prepareWithConfig(nCtx, nBatch, temp, grammar)
+            if (prepCode != 0) throw IOException("Failed to prepare context/grammar (code=$prepCode)")
+            _readyForSystemPrompt = true
+            _cancelGeneration = false
+            _state.value = InferenceEngine.State.ModelReady
+        } catch (e: Exception) {
+            Log.e(TAG, (e.message ?: "Error loading model") + "\n" + pathToModel, e)
+            _state.value = InferenceEngine.State.Error(e)
+            throw e
+        }
+    }
+
+    override suspend fun loadWeightsOnly(pathToModel: String, useExtraBufts: Boolean) = withContext(llamaDispatcher) {
+        prepareCleanStateForModelLoad()
+        try {
+            validateModelFile(pathToModel)
+            _readyForSystemPrompt = false
+            _state.value = InferenceEngine.State.LoadingModel
+            val loadCode = loadWithOptions(pathToModel, useExtraBufts)
+            if (loadCode == 2) {
+                throw UnsupportedArchitectureException("No GGML compute backends loaded from $nativeLibDir")
+            } else if (loadCode != 0) {
+                throw UnsupportedArchitectureException("Native llama_model_load_from_file failed (code=$loadCode)")
+            }
+            _cancelGeneration = false
+            _state.value = InferenceEngine.State.ModelReady
+        } catch (e: Exception) {
+            _state.value = InferenceEngine.State.Error(e)
+            throw e
+        }
+    }
+
+    override suspend fun saveSystemPromptState(): Long = withContext(llamaDispatcher) {
+        check(_state.value is InferenceEngine.State.ModelReady) {
+            "Cannot save state in ${_state.value.javaClass.simpleName}"
+        }
+        val bytes = saveSystemPromptStateNative()
+        if (bytes <= 0L) throw IOException("saveSystemPromptStateNative failed (code=$bytes)")
+        bytes
+    }
+
+    override suspend fun restoreSystemPromptState() = withContext(llamaDispatcher) {
+        check(_state.value is InferenceEngine.State.ModelReady) {
+            "Cannot restore state in ${_state.value.javaClass.simpleName}"
+        }
+        val code = restoreSystemPromptStateNative()
+        if (code != 0) throw IOException("restoreSystemPromptStateNative failed (code=$code)")
+        _readyForSystemPrompt = false
+    }
+
+    override suspend fun getNativeSystemInfo(): String = withContext(llamaDispatcher) {
+        check(_nativeLibLoaded) { "Native library not loaded" }
+        systemInfo()
+    }
+
+    override suspend fun recreateContext(nCtx: Int, nBatch: Int, temp: Float, grammar: String?) =
+        withContext(llamaDispatcher) {
+            check(_state.value is InferenceEngine.State.ModelReady) {
+                "Cannot recreate context in ${_state.value.javaClass.simpleName}"
+            }
+            val prepCode = prepareWithConfig(nCtx, nBatch, temp, grammar)
+            if (prepCode != 0) throw IOException("Failed to recreate context (code=$prepCode)")
+            _readyForSystemPrompt = true
+        }
+
+    override suspend fun freeContextOnly() = withContext(llamaDispatcher) {
+        if (_nativeLibLoaded) {
+            freeContextOnlyNative()
+        }
+        _readyForSystemPrompt = false
+    }
+
+    override suspend fun clearKvCache(clearData: Boolean) = withContext(llamaDispatcher) {
+        if (_nativeLibLoaded) {
+            clearKvCacheNative(clearData)
+        }
+        _readyForSystemPrompt = true
+    }
+
+    override suspend fun resetToSystemPrompt() = withContext(llamaDispatcher) {
+        check(_state.value is InferenceEngine.State.ModelReady) {
+            "Cannot reset conversation in ${_state.value.javaClass.simpleName}"
+        }
+        val code = resetToSystemPromptNative()
+        if (code != 0) throw IOException("Failed to reset conversation to system prompt (code=$code)")
+    }
+
+    private fun prepareCleanStateForModelLoad() {
+        when (val currentState = _state.value) {
+            is InferenceEngine.State.Initialized -> Unit
+            is InferenceEngine.State.Error -> {
+                if (!_nativeLibLoaded) {
+                    throw IllegalStateException(
+                        "Cannot load model: native library failed to load",
+                        currentState.exception
+                    )
+                }
+                unload()
+                _state.value = InferenceEngine.State.Initialized
+            }
+            is InferenceEngine.State.ModelReady -> {
+                _readyForSystemPrompt = false
+                if (_nativeLibLoaded) unload()
+                _state.value = InferenceEngine.State.Initialized
+            }
+            else -> error("Cannot load model in ${currentState.javaClass.simpleName}!")
+        }
+    }
+
+    private fun validateModelFile(pathToModel: String) {
+        File(pathToModel).let {
+            require(it.exists()) { "File not found" }
+            require(it.isFile) { "Not a valid file" }
+            require(it.canRead()) { "Cannot read file" }
+        }
+    }
+
     /**
      * Process the plain text system prompt
      *
@@ -256,8 +418,9 @@ internal class InferenceEngineImpl private constructor(
 
             processUserPrompt(message, predictLength).let { result ->
                 if (result != 0) {
-                    Log.e(TAG, "Failed to process user prompt: $result")
-                    return@flow
+                    val err = IOException("Failed to process user prompt (code=$result)")
+                    _state.value = InferenceEngine.State.Error(err)
+                    throw err
                 }
             }
 

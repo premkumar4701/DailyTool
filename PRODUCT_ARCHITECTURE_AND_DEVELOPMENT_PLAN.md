@@ -35,8 +35,8 @@ The **Offline AI Productivity Toolkit** is a privacy-first, 100% on-device Andro
 * **FR-05 (Document Studio Operations & Export Fidelity):**
   * Text extraction from digital PDFs, DOCX, Markdown, and TXT files.
   * Automated fallback to bundled on-device OCR (`PdfRenderer` + ML Kit Latin) for scanned PDFs and photo documents.
-  * Sub-millisecond exact keyword/amount/regex search via bundled `io.requery:sqlite-android` with full FTS5 support.
-  * Length-aware summarization (single-shot for $\le$ 8 pages; hierarchical chunked summarization for $>$ 8 pages).
+  * Sub-millisecond exact keyword/amount/regex search via bundled `com.github.requery:sqlite-android:3.49.0` (JitPack; pin `3.49.0` for 16 KB ELF alignment and consider vendoring the AAR in-repo) with full FTS5 support.
+  * Length-aware summarization (token-budget chunking; see Section 12.1 — **`n_ctx = 2048` cannot hold 8 pages** in single-shot, so Task 4.4 is gated on a prefill/decode summarization latency benchmark).
   * Contextual "Smart Patch" generation (line/page diffs with one-tap copy).
   * **Defined Export Fidelity Tiers:**
     * *Tier 1 (Plain Text / TXT):* Clean ASCII/UTF-8 stream with normalized whitespace.
@@ -50,12 +50,16 @@ The **Offline AI Productivity Toolkit** is a privacy-first, 100% on-device Andro
 
 ### 2.2 Non-Functional Requirements (NFR)
 * **NFR-01 (Air-Gapped Privacy):** `android.permission.INTERNET` must **not** exist in `AndroidManifest.xml`.
-* **NFR-02 (Memory Budget):** Total resident memory (native + Dalvik heap + KV-cache) must not exceed 2.2 GB on an 8 GB device and 1.7 GB on a 6 GB device during active inference and processing.
-* **NFR-03 (Inference Latency):**
-  * First-token response time $\le$ 1.5 seconds on baseline ARM Cortex-A78/A710 CPUs.
-  * Generation speed $\ge$ 15 tokens/sec for the default 1.5B model on CPU (ARM NEON).
-* **NFR-04 (Storage Footprint & R8 Optimization):** Base APK $\le$ 35 MB (achieved via minimal custom OpenCV build and aggressive ProGuard/R8 dead-code stripping). Zero double-copy storage waste during model initialization.
-* **NFR-05 (Compatibility):** Minimum SDK 26 (Android 8.0 Oreo), Target SDK 35 (Android 15). Baseline execution target is 64-bit ARM (`arm64-v8a`).
+* **NFR-02 (Memory Budget):** Peak process high-water mark **`VmHWM <= 1.7 GiB (1,741 MiB)`** (with steady-state `Total PSS <= 1.7 GiB / 1,741 MiB` and `RssAnon <= 400 MiB` via `use_extra_bufts = false`) on a 6 GB device, and **`VmHWM <= 2.2 GiB (2,253 MiB)`** on an 8 GB device during active inference and sequential image/document processing. **`VmHWM`** is the binding metric because it captures transient native peaks missed by periodic PSS samples.
+* **NFR-03 (End-to-End Command Latency):**
+  * **Metric Definition:** User prompt submission $\rightarrow$ command dispatch (`SkillRegistry`-driven Kotlin pre-router + slot-completeness gate + `LlmEngine` inference when invoked + `SkillValidator`) — restated from raw SLM TTFT after Spike 5c showed raw `repack=OFF` SLM-only TTFT already exceeds `1.4 s`.
+  * **Baseline Mid-Range SoC (`Qualcomm Snapdragon 720G / SM7125`, ARMv8.2-A Kryo 465 / `asimddp`, Redmi Note 10 Lite, release build — Measured in Spikes 5b & 5c):**
+    * End-to-end command dispatch target: **`<= 1.4 s`** across the hybrid pipeline (deterministic `SkillRegistry` pre-router handles clear/matched commands in `< 10 ms`; when the SLM fallback is invoked under `repack=OFF`, Spike 5c measured raw SLM TTFT at **`1.58 s` avg / `1.39 s` p50** on `Q4_K_M` and **`2.05 s` avg / `1.87 s` p50** on `Q3_K_M`, failing the raw-SLM-only `1.4 s` ceiling).
+    * Decode speed (when SLM runs): **`>= 6.0 tokens/sec`** (`6.53 tok/s` avg measured on `Q4_K_M repack=OFF` and `6.11 tok/s` avg on `Q3_K_M repack=OFF` across 29 prompts in Spike 5c).
+    * Cold prompt prefill (`~830`-token `SYSTEM_PROMPT`, `SM7125`, `repack=OFF`): **`42.85 s`** (`Q4_K_M`) / **`55.83 s`** (`Q3_K_M`) vs. `20.2 s` (`Q4_K_M repack=ON`). Amortized across evictions to **`77 ms` (`11.3 ms` restore)** by persisting the evaluated KV state (`22.79 MiB`) to disk during onboarding.
+  * **Target Upper-Midrange SoC (`Snapdragon 778G / Dimensity 900`, ARM Cortex-A78/A710):** End-to-end command latency `<= 1.0 s` and generation speed **`>= 15 tokens/sec`** on CPU (`ARM NEON + KleidiAI`) — **`UNVERIFIED projection`** (not measured on A78 hardware).
+* **NFR-04 (Storage Footprint & R8 Optimization — Redefinition Queued in Phase 1):** Original MVP target of base APK $\le 35$ MB is superseded by measured Spike 1–4 artifacts (`10.09 MiB` `llama.cpp` + `1.75 MiB` `requery` + estimated `~3–5 MiB` LiteRT + `~7–8 MiB` OpenCV + `~10 MiB` ML Kit). Phase 1 redefines NFR-04 into two separate budgets (see Section 14.1): **Base APK $\le 50$ MiB** (`arm64-v8a`, R8 enabled, zero model assets in base APK) and **Play Fast-Follow Pack (`:ai_model_pack`) $\le 1.1$ GiB** (`GGUF` + `.tflite`), with zero double-copy storage waste.
+* **NFR-05 (Compatibility — Reconciliation Queued in Phase 1):** Plan originally targeted Min SDK 26 / Target SDK 35; live Gradle build targets **Min SDK 28 (Android 9) / Target SDK 37**. Baseline execution target is 64-bit ARM (`arm64-v8a`) with mandatory **16 KB ELF `PT_LOAD` alignment (`0x4000`)** on all release native `.so` libraries.
 * **NFR-06 (Accessibility - a11y):** All UI components adhere to WCAG 2.1 AA standards: minimum 48dp touch targets, TalkBack support with descriptive `contentDescription` for image previews, before/after comparison sliders, and dynamic refinement chips.
 
 ---
@@ -95,7 +99,7 @@ The application uses a unified MVI state pattern powering an **Adaptive Dual-Mod
 +--------------------------------------------------------+
 | [Thumbnail] contract_draft.pdf (1.2 MB)    [Save] [X]  | <- Pinned Active File Bar
 +--------------------------------------------------------+
-| User: "Find all amounts over $5,000 and summarize."    |
+| User: "Find all amounts over $5,000 and summarize."    | <- [PHASE 0 GAP: requires amount_range side table or v1.0 drop]
 |                                                        |
 | Assistant: "Found 3 matching clauses. Summary below:"  |
 | +----------------------------------------------------+ |
@@ -143,11 +147,11 @@ flowchart TD
 | Component | Technical Viability | Feasibility Assessment & Risk Mitigation |
 | :--- | :--- | :--- |
 | **Air-Gap Privacy** | **High** | Omitting `INTERNET` completely blocks network sockets. Model delivered via Play Asset Delivery or local SAF import. |
-| **Local SLM (1.5B)** | **High** | Qwen 2.5-1.5B Instruct (Q4_K_M) takes ~940 MB weights + ~300 MB KV cache. ARM NEON delivers ~18–25 tok/s. Safely fits in 1.7 GB budget. |
+| **Local SLM (1.5B)** | **Medium (Baseline Failed Gate; Mitigated in Task 8 via `SkillRegistry` Pipeline)** | Spikes 5b/5c (`SM7125` release build, `repack=OFF`) verified **`100%` GBNF JSON validity** and **`1359.3 MiB` `VmHWM`** (`Q4_K_M` + 12 MP Passport, `77.0 ms` state restore). **Spike 5c sealed 29-prompt `repack=OFF` baseline FAILED the Phase 0 routing/latency gate:** `Q4_K_M` scored **`11/14` CLEAR, `2/8` AMBIGUOUS, `1.58 s` avg TTFT** (over `1.4 s` limit); `Q3_K_M` scored **`11/14` CLEAR, `4/8` AMBIGUOUS, `2.05 s` avg TTFT**. Model bake-off is **skipped** (`Qwen 2.5-1.5B-Instruct` stays). Those 29 prompts are retired as a sealed set; Phase 1 Task 8 resolves routing/latency via `:domain:skills` `SkillRegistry` (pre-router + slot-completeness gate + `tool_unsupported` + generated prompt/GBNF w/ optional params + confidence gate + UI chips), then validates on a **fresh sealed 40-prompt set (`>=16` ambiguous)** for end-to-end command latency (NFR-03) and accuracy (`>=90%` skill, `>=75%` ambiguous). |
 | **Double-Gated Validation**| **High** | GBNF grammar mathematically restricts output syntax; Kotlin `SkillValidator` verifies semantics, enum bounds, and numerical ranges. |
 | **Offline OCR** | **High** | Bundled ML Kit Latin Text Recognition runs 100% offline. `PdfRenderer` extracts pages without C++ bloat. |
 | **DOCX Extraction** | **High** | Native streaming SAX XML extraction parses `word/document.xml` using built-in Android `XmlPullParser`. Zero MB overhead. |
-| **SQLite FTS5** | **High** | Bundling `io.requery:sqlite-android` guarantees FTS5 availability across all Android versions, eliminating OEM SQLite inconsistencies. |
+| **SQLite FTS5** | **High** | Bundling `com.github.requery:sqlite-android:3.49.0` (pinned via JitPack; consider vendoring AAR) via direct `SQLiteOpenHelper` API guarantees FTS5 + 16 KB ELF alignment across API 28–35 (verified sub-ms in Spike 4). |
 | **Object Inpainting** | **High** | Custom minimal OpenCV build (only `photo` and `imgproc`) delivers fast Telea/Navier-Stokes inpainting while keeping `.so` size under 8 MB. |
 
 ---
@@ -158,7 +162,7 @@ flowchart TD
 
 | Model | Purpose | Size / Format | Runtime Engine | License |
 | :--- | :--- | :--- | :--- | :--- |
-| **Qwen 2.5-1.5B-Instruct** | Default Brain (Tool caller & reasoning) | ~940 MB (Q4_K_M GGUF) | llama.cpp (JNI) | **Apache 2.0** (Permissive commercial) |
+| **Qwen 2.5-1.5B-Instruct** | Default Brain (Tool caller & reasoning — retained; model bake-off skipped after Spike 5c) | 1,065.6 MiB (`Q4_K_M`, provisional default w/ `repack=OFF`) / 881.6 MiB (`Q3_K_M`) | llama.cpp (JNI, `use_extra_bufts=false`) | **Apache 2.0** (Permissive commercial) |
 | **Qwen 2.5-3B-Instruct** | Optional Advanced Brain (Rich Doc Q&A) | ~1.95 GB (Q4_K_M GGUF) | llama.cpp (JNI) | **Tongyi Qianwen License Agreement** (Free commercial use up to 100M MAU) |
 | **Selfie Multiclass (256x256)** | Person & clothing segmentation | ~15.6 MB (.tflite) | LiteRT runtime (CPU baseline) | **Apache 2.0** |
 | **ML Kit Text Recognition (Bundled)** | Offline OCR for scanned docs | ~10 MB (Bundled AAR) | ML Kit On-Device | **Google APIs Terms of Service** (Bundled, 100% offline) |
@@ -171,7 +175,7 @@ flowchart TD
 | **LiteRT (TFLite)** | `com.google.ai.edge.litert` (Phase 1 migration from Spike 3 `tasks-vision`) | Lightweight on-device `.tflite` inference without Google telemetry transport | Apache 2.0 |
 | **OpenCV Minimal** | Custom Build (4.10.0) | Stripped build with only `photo` (inpaint) and `imgproc` (~7 MB) | Apache 2.0 |
 | **Play Asset Delivery** | `com.google.android.play:asset-delivery:2.2.2` | Fast-follow model delivery with real filesystem paths | Google Play Core |
-| **SQLite Android** | `io.requery:sqlite-android:3.45.0` | Guaranteed FTS5 full-text indexing across all API levels | Apache 2.0 |
+| **SQLite Android** | `com.github.requery:sqlite-android:3.49.0` (JitPack; 16 KB ELF aligned) | Guaranteed FTS5 full-text indexing across all API levels | Apache 2.0 |
 | **Jetpack Compose** | 2024.10+ BOM | Declarative UI, split workspace, before/after slider | Apache 2.0 |
 | **Apache PDFBox-Android** | `com.tom-roush:pdfbox-android:2.0.27.0` | Digital PDF text extraction and metadata parsing | Apache 2.0 |
 | **Android XmlPullParser** | Built-in Android SDK | Lightweight streaming DOCX extraction from `word/document.xml` | Android Public SDK |
@@ -196,9 +200,9 @@ flowchart TD
 |                 +-----------------------+-----------------------+                 |
 |                 v                                               v                 |
 |     [SLM Brain & Tool Caller]                        [Skills Orchestrator]        |
-|     * LlmEngine Interface                            * PassportPhotoSkill         |
-|     * GBNF Grammar Generator                         * DocumentSummarySkill       |
-|     * Kotlin SkillValidator                          * SmartPatchSkill            |
+|     * LlmEngine Interface                            * SkillRegistry (SSOT)       |
+|     * Generated Prompt & GBNF (from SkillRegistry)   * Pre-Router & Slot Gate     |
+|     * Kotlin SkillValidator                          * Passport / Summary / Patch |
 +-----------------+-----------------------------------------------+-----------------+
                   | Invocations                                   | Execution
                   v                                               v
@@ -242,10 +246,10 @@ flowchart TD
  ├── :core:designsystem    -> Compose theme, tokens, Slider, DiffViewer, PinnedBar, a11y utils
  ├── :core:storage         -> SAF handlers, Scoped Storage, CacheManager, requery SQLite/FTS5
  ├── :core:modeldelivery   -> Play Asset Delivery manager, SAF .gguf importer, SHA-256 verifier
- ├── :engine:llm           -> LlmEngine interface, LlamaCppEngine (JNI), GBNF grammar builder
+ ├── :engine:llm           -> LlmEngine interface, LlamaCppEngine (JNI), Registry-driven prompt/GBNF generator
  ├── :engine:image         -> LiteRT Multiclass segmenter, Minimal OpenCV inpainter, Canvas transformer
  ├── :engine:document      -> PDFBox extractor, PdfRenderer OCR bridge, SAX DOCX extractor, Clean PDF exporter
- ├── :domain:skills        -> SkillRegistry, PassportPhotoSkill, GarmentRecolorSkill, SmartPatchSkill
+ ├── :domain:skills        -> SkillRegistry (SSOT), SkillPreRouter, SlotCompletenessGate, SkillValidator, PassportPhotoSkill, GarmentRecolorSkill, SmartPatchSkill
  └── :feature:studio       -> StudioViewModel, ChatScreen, InspectionSheet, SessionManager
 ```
 
@@ -254,9 +258,9 @@ flowchart TD
 ## 9. SLM, Skills, and Tools Architecture
 
 ### 9.1 The Tri-Tier Execution Model
-1. **Brain (`LlmEngine`):** Employs the Qwen 2.5-1.5B model configured with a strict system prompt and GBNF grammar. Emits single-action or composite tool calls.
-2. **Double-Gated Semantic Validation (`SkillValidator`):** Validates raw JSON output against typed Kotlin data classes. Rejects invalid hex colors, out-of-bounds dimensions, or illegal parameter values before any tool runs.
-3. **Skills (`domain:skills`):** Deterministic Kotlin pipelines executing atomic tools with automatic snapshotting for clean rollbacks upon failure.
+1. **Single-Source `SkillRegistry` & Deterministic Pre-Gate (`:domain:skills`):** `SkillRegistry` is the single source of truth per skill (keywords/synonyms including Hinglish, required/optional slots with defaults, allowed values, color-name $\rightarrow$ hex and passport preset tables, unsupported notes). It drives a **Kotlin pre-router** (`SkillPreRouter`) and a **slot-completeness gate** (`SlotCompletenessGate`) that decide deterministically whether a command can dispatch immediately, requires `tool_ask_clarification`, or should decline via `tool_unsupported`, as well as **generating the SLM prompt and compact GBNF** so schemas never drift.
+2. **Brain (`LlmEngine`) & Double-Gated Validation (`SkillValidator`):** When requests fall through the deterministic pre-router, `Qwen 2.5-1.5B` runs with the registry-generated system prompt (persisted to disk) and compact GBNF (`~15`-token outputs with optional parameters + `tool_ask_clarification` + `tool_unsupported`). `SkillValidator` + `SlotCompletenessGate` validate JSON against typed Kotlin data classes, populate canonical defaults for omitted optional parameters, enforce a skill-token confidence gate, and reject ambiguous/unsupported/out-of-bounds calls before execution.
+3. **Skills (`:domain:skills`):** Deterministic Kotlin pipelines executing atomic tools with automatic snapshotting for clean rollbacks upon failure.
 
 ### 9.2 Error Recovery & Result Contract
 ```kotlin
@@ -281,6 +285,8 @@ enum class RecoveryAction {
 
 ### 9.3 System Prompt Specification
 
+> **Evolution Note (Post-Spike 5c):** The prompt block below was the Phase 0 Spike 5/5b/5c static baseline (`8` tools, no `tool_unsupported`, all parameters required). In Phase 1 (Epic 1 / Task 8), both `[AVAILABLE SKILLS]` / `[FEW-SHOT EXAMPLES]` and the GBNF grammar are **generated from `SkillRegistry`** (adding `tool_unsupported(reason: string, supported_alternatives: string[])` and making optional parameters nullable/omittable in GBNF).
+
 ```text
 [SYSTEM PREAMBLE]
 You are Antigravity Brain, an offline personal productivity orchestrator for Android.
@@ -290,7 +296,7 @@ Your job is to understand user requests regarding the currently attached file an
 1. You must ALWAYS respond with a single valid JSON object matching the requested tool schema.
 2. Never output conversational prose, explanations, or markdown outside the JSON block.
 3. If an instruction is missing non-critical parameters, apply the standard default values.
-4. If an instruction is critically ambiguous (e.g., "remove everything"), call the "ask_clarification" tool.
+4. If an instruction is critically ambiguous (e.g., "remove everything"), call "tool_ask_clarification". If a request is outside supported capabilities, call "tool_unsupported".
 
 [AVAILABLE SKILLS]
 - skill_create_passport_photo(background_color: string, aspect_ratio: string, target_width_px: int, target_height_px: int, max_file_size_kb: int)
@@ -298,9 +304,10 @@ Your job is to understand user requests regarding the currently attached file an
 - skill_remove_background(replacement_color: string, replacement_image_id: string?)
 - skill_inpaint_blemish(bounding_box: [int, int, int, int])
 - skill_summarize_document(depth: "brief" | "detailed", focus_section: string?)
-- skill_search_document(query: string, search_type: "exact" | "regex")
+- skill_search_document(query: string, search_type: "exact" | "regex")  # Note: numeric comparisons (e.g. "> $5,000") require Phase 2 amount_range extension + doc_amounts side table (see Section 14.1)
 - skill_create_smart_patch(target_paragraph: int, replacement_text: string)
 - tool_ask_clarification(question: string, options: string[])
+- tool_unsupported(reason: string, supported_alternatives: string[])
 
 [FEW-SHOT EXAMPLES]
 User: "Make this photo passport size for US visa"
@@ -358,8 +365,8 @@ flowchart TD
     G --> J
     J --> K{Query Type}
     K -- "Find / Match / Regex" --> L[SQLite FTS5 Query -> Instant Match List]
-    K -- "Summarize / Explain (< 8 pages)" --> M[Feed Directly into LlmEngine Context]
-    K -- "Summarize (> 8 pages)" --> N[Chunk Document -> Sequential Hierarchical Summary]
+    K -- "Summarize / Explain (<= chunk token budget)" --> M[Feed Single Chunk into LlmEngine Context]
+    K -- "Summarize (> chunk token budget; n_ctx=2048 < 8 pages)" --> N[Token-Budget Chunking -> Hierarchical Summary]
 ```
 
 ---
@@ -368,9 +375,12 @@ flowchart TD
 
 ### 12.1 Concurrency Control & KV-Cache Management
 * **Structured Concurrency Guard:** The SLM and image pipeline share a Kotlin coroutine `Mutex`.
-* **KV-Cache Resident Memory Policy:**
-  * During routine chat turns, the 2048-token KV-cache is preserved (~300 MB resident native RAM) to avoid prompt re-evaluation penalties.
-  * If a high-resolution image ($>8$ MP) is being processed, the app dynamically triggers `LlamaCppEngine.evictKvCache()`, lowering native RAM by ~300 MB to grant the image pipeline headroom, rebuilding the cache on the subsequent text turn.
+* **KV-Cache & Context Resident Memory Policy (Corrected per Spikes 5 & 5b):**
+  * For `Qwen 2.5-1.5B` (28 layers, 2 KV heads, GQA `head_dim=128`, FP16), the `n_ctx = 2048` KV cache is **`~56 MiB`** (not `300 MB`), and the full `llama_context` (KV + compute graph buffers at `n_batch = 512`) accounts for **`~118–127 MiB` resident RSS/PSS** (`~437 MiB` committed native heap). Most anonymous RAM under default loading (`~1,038–1,139 MiB RssAnon` for `Q4_K_M`) comes from `llama_model_load_from_file` CPU weight repacking (`use_extra_bufts = true`).
+  * **Disable weight repacking (`use_extra_bufts = false`):** Verified in Spike 5b to slash `Q4_K_M` post-load `RssAnon` from `1138.5 MiB` to **`100.9 MiB`** (`-1,037.6 MiB`) and total `PSS` from `1584.9 MiB` to **`1246.4 MiB`**, keeping the quantized weights in kernel-evictable zero-copy `mmap` (`RssFile = 1123.8 MiB`) with `6.24 tok/s` decode and `2.75x` faster load (`3.47 s` vs `9.54 s`). Note that disabling repacking bypasses KleidiAI repacked prefill kernels: the `~830`-token `SYSTEM_PROMPT` prefill slows from `20.2 s` (`~41.1 tok/s`) to **`42.0 s` (`42,029.0 ms`, `~19.7 tok/s`)** on `SM7125`, and `Q4_K_M` single-prompt TTFT reaches **`1.39 s` vs. the `1.4 s` ceiling (zero margin)**.
+  * **Disk-persisted Prompt KV State (built during onboarding):** Calling `llama_memory_clear()` alone releases **`0.0 MiB`** of RSS/PSS. Before heavy image/OCR work, `LlamaCppEngine.evictKvCache()` must call **`llama_free(g_context)`** (`freeContextOnly`), releasing `~125 MiB` PSS / `~127 MiB` `RssAnon` (`~438 MiB` native heap) while keeping `mmap`'d weights loaded. To eliminate the `42.0 s` `repack=OFF` cold prefill on startup and eviction, **build and persist the evaluated prompt state (`llama_state_seq_get_data`, `22.79 MiB`) to disk during onboarding / post-model-download**, keyed by **`(model SHA-256, prompt hash, n_ctx, llama.cpp version)`**. On launch or recreate after eviction, restore via `llama_state_seq_set_data` (`77.00 ms` total free+recreate+restore vs `19.5–42.0 s` re-eval).
+  * **Summarization context limit (`n_ctx = 2048` cannot hold 8 pages):** At `~300–500` tokens/page, an 8-page document (`~2,400–4,000` tokens plus system/prompt overhead) overflows `n_ctx = 2048`. Summarization must chunk strictly by token count rather than an `8`-page threshold, and at `~19.7 tok/s` prefill (`repack=OFF`), **Task 4.4 is gated on a summarization latency benchmark** before implementation.
+  * Keeping `n_ctx = 2048` and `n_batch = 128` (instead of `8192` / `512`) further reduces committed native compute heap by `~235 MiB`.
 
 ---
 
@@ -378,11 +388,12 @@ flowchart TD
 
 | Metric | Target Specification (6 GB RAM Baseline) | Target Specification (8 GB RAM Advanced) |
 | :--- | :--- | :--- |
-| **SoC Baseline** | Snapdragon 778G / Dimensity 900 or newer | Snapdragon 8 Gen 1+ / Dimensity 8200+ |
-| **CPU Architecture** | ARMv8.2-A with NEON & DotProd support | ARMv9 with NEON & FP16 vectorization |
-| **SLM Load Time** | $< 2.0$ seconds via `mmap` | $< 1.2$ seconds via `mmap` |
-| **Generation Speed**| 15–20 tokens/sec (CPU NEON) | 25–35 tokens/sec (CPU NEON) |
-| **Peak Resident RAM**| **$\le 1.7$ GB** (940MB weights + 300MB KV + 200MB heap + 250MB image buffers) | **$\le 2.2$ GB** native + heap |
+| **SoC Baseline** | **Measured Dev Floor:** Qualcomm Snapdragon 720G (`SM7125`, ARMv8.2-A `asimddp`) / **Target Tier:** Snapdragon 778G / Dimensity 900+ | Snapdragon 8 Gen 1+ / Dimensity 8200+ |
+| **CPU Architecture** | ARMv8.2-A with NEON & DotProd (`asimddp`) support | ARMv9 with NEON & FP16 vectorization |
+| **SLM Load Time** | **`3.47 s`** measured (`SM7125`, `Q4_K_M`, `use_extra_bufts=false` mmap) / `< 2.0 s` target on A78 | $< 1.2$ seconds via `mmap` |
+| **Generation Speed**| **`6.53 tok/s`** avg (`Q4_K_M repack=OFF`, Spike 5c) / **`6.11 tok/s`** avg (`Q3_K_M repack=OFF`); **`>= 15 tok/s`** on Snapdragon 778G (A78) is an **`UNVERIFIED projection`** | 25–35 tokens/sec (CPU NEON — unverified projection) |
+| **End-to-End Command Latency (NFR-03)** | **`<= 1.4 s`** end-to-end target (deterministic `SkillRegistry` pre-router `< 10 ms`; raw SLM-only TTFT under `repack=OFF` measured **`1.58 s` avg / `1.39 s` p50** on `Q4_K_M` and **`2.05 s` avg / `1.87 s` p50** on `Q3_K_M` in Spike 5c — failed raw-SLM ceiling) | `<= 1.0 s` target (unverified) |
+| **Peak Resident RAM**| **$\le 1.7$ GiB (`1,741 MiB`) `VmHWM`** (Spike 5b release, `FREE_CTX`, fresh processes: **`Q4_K_M repack=OFF` = `1,359.3 MiB VmHWM` / `1,271.2 MiB Total PSS` / `277.3 MiB RssAnon`**; `Q3_K_M repack=OFF` = `1,194.9 MiB VmHWM` / `1,142.6 MiB PSS`; `Q4_K_M repack=ON` = `1,725.5 MiB VmHWM` / `1,696.4 MiB PSS`) | **$\le 2.2$ GiB (`2,253 MiB`) `VmHWM`** |
 
 ---
 
@@ -390,10 +401,10 @@ flowchart TD
 
 ### 📍 Live Implementation Status Tracker
 * **Project Directory:** `/home/prem/Prem/Android/DailyTool` (Git initialized, AGP 9.5.2, Kotlin 2.2.10, Target SDK 37, Min SDK 28)
-* **Current Focus:** **Phase 0 — Spike 4 (SQLite FTS5 Verification)** *(Spike 3 verified on physical hardware; APK size & transitive manifest conflicts flagged for Phase 1)*
-* **Spike 1 Status:** ✅ **Complete & Verified**
+* **Current Focus:** **Phase 0 Signed off with conditions** *(Spikes 1–5c executed; Spike 5c baseline failed the SLM gate, model bake-off skipped with `Qwen 2.5-1.5B` retained, and conditional requirements below are mandatory exit criteria for Phase 1 Task 8 and Pre-Task 4.4 summarization gate)*
+* **Spike 1 Status:** ✅ **Executed & Verified**
   * Built successfully via `./gradlew assembleDebug assembleRelease` with CMake 4.1.2 + NDK 30 and verified `./gradlew testDebugUnitTest`.
-  * Configured build-type-aware native packaging: debug builds (`arm64-v8a`, `x86_64`) use dynamic ARM NEON / KleidiAI CPU variant plugins (`useLegacyPackaging = true`), while release builds (`arm64-v8a` only) statically link GGML (`armv8.2-a+dotprod` + KleidiAI) with `useLegacyPackaging = false` (32 MB release APK, within the 35 MB NFR-04 budget).
+  * Configured build-type-aware native packaging: debug builds (`arm64-v8a`, `x86_64`) use dynamic ARM NEON / KleidiAI CPU variant plugins (`useLegacyPackaging = true`), while release builds (`arm64-v8a` only) statically link GGML (`armv8.2-a+dotprod` + KleidiAI) with `useLegacyPackaging = false`. The Spike 1+2 baseline release APK (`32,901,143` bytes / `31.38 MiB`, unminified) fit under 35 MB only before image/document dependencies were added (`llama.cpp` native libs `libai-chat.so` + `libomp.so` are `10.09 MiB` / `10,577,032` B); NFR-04 is queued for redefinition in Phase 1.
   * Fixed `__android_log_is_loggable` NDK compilation error for API 28 in `logging.h`.
   * Updated `LlamaCppEngine` to use `AiChat.getInferenceEngine(context)` and fixed benchmark parameter `pl = 1`.
   * Corrected token stop calculation in `ai_chat.cpp` to prevent token double-counting, and added defensive null/backend checks in `load()`, `unload()`, and `reset_long_term_states()`.
@@ -424,26 +435,255 @@ flowchart TD
     * Real-photo sanity check (4 portraits in `Images/DailyTool/`, `debug` build, `<= 240 KB`, CPU, all EXIF upright, all exported to `Pictures/spike3_output/`): `SimpleStraight.jpg` (`640x427`, cold `561 ms` / warm `242 ms`, `51.3 KB @ Q=95`, 1 iter), `WithSpecsSideAngle.jpg` (`640x960`, cold `556 ms` / warm `290 ms`, `70.9 KB @ Q=95`, 1 iter), `Large size.jpg` (`3149x4724` 14.88 MP, cold `1013 ms` / warm `756 ms`, `75.5 KB @ Q=95`, 1 iter), `IMG_20240325_190947461.MP.jpg` (`3000x4000` 12.00 MP, cold `1169 ms` / warm `924 ms`, `58.3 KB @ Q=95`, 1 iter).
     * Tight-budget stress check on `IMG_20240325_190947461.MP.jpg` (12.00 MP, `<= 30 KB` target, CPU): converged in `6` binary-search iterations to `29.4 KB @ Q=82` (`1224 ms` total, `23 ms` JPEG search); unreachable targets fall back cleanly to `qMin=20` with `withinTargetBudget = false`.
   * **Release APK size delta & NFR-04 conflict:** `app-release-unsigned.apk` grew from `32,901,143` bytes (31.38 MiB) to `71,298,386` bytes (68.00 MiB), a **`+38,397,243` byte (+36.62 MiB)** increase (`libmediapipe_tasks_jni.so` 16.56 MB + `selfie_multiclass_256x256.tflite` 16.37 MB + unminified DEX deps ~5.46 MB).
-* **Spike 4 Status:** ⚪ Up Next (SQLite FTS5 Verification)
+* **Spike 4 Status:** ✅ **Complete & Verified Across Redmi (API 33) + Emulators (API 28, API 34, API 35 16 KB)**
+  * **Dependency & 16 KB ELF fix:** `io.requery:sqlite-android:3.45.0` is not on Maven Central, and JitPack `3.45.0` shipped `0x1000` (4 KB) `PT_LOAD` ELF alignment. Upgraded to **`com.github.requery:sqlite-android:3.49.0`** (JitPack), which ships `0x4000` (16 KB) `PT_LOAD` alignment on `arm64-v8a` and `x86_64` (verified via `readelf -lW` across all 5 release `.so` libs) and executes natively on an API 35 `16384`-byte page-size emulator (`SQLite 3.49.0`, FTS5 active at runtime even though `PRAGMA compile_options` omits `ENABLE_FTS5`).
+  * **Real `minSdk` discrepancy:** `app/build.gradle.kts` and the live tracker set `minSdk = 28` (`targetSdk = 37`), whereas Section 4 NFR-05 and the Spike 4 checklist still say `26` (`targetSdk = 35`).
+  * **100-page synthetic benchmark (`3.49.0`, 100 pages, `34,863` words, `287.8 KB` text, `433,152` B / `423.0 KB` DB, 10 warmup + 100 runs):**
+    * **Redmi Note 10 Lite (`Android 13 / API 33`, `arm64-v8a`):** Index `15.24 ms` | Keyword `p50=296us p95=448us` | Phrase `p50=290us p95=438us` | Prefix `p50=314us p95=432us` — **all sub-ms**.
+    * **Emulator `minSdk` (`Android 9 / API 28`, `x86_64`):** Index `8.60 ms` | Keyword `p50=214us p95=468us` | Phrase `p50=134us p95=688us` | Prefix `p50=157us p95=475us` — **all sub-ms**.
+    * **Emulator Mid API (`Android 14 / API 34`, `x86_64`):** Index `10.60 ms` | Keyword `p50=347us p95=494us` | Phrase `p50=230us p95=531us` | Prefix `p50=272us p95=486us` — **all sub-ms**.
+    * **Emulator `API 35` (`Android 15`, `PAGESIZE=16384`, `x86_64`):** Index `12.61 ms` | Keyword `p50=202us p95=424us` | Phrase `p50=173us p95=227us` | Prefix `p50=223us p95=317us` — **all sub-ms**.
+  * **Hard cases (identical match sets across all 4 devices):**
+    * *Amount search (`$10,000`, `10,000.50`, `$5,000`):* Unquoted queries throw `fts5: syntax error near "$"` / `","`. Quoted `unicode61` splits punctuation and returned false positives for `$10,000` (`[10, 12, 22, 45, 53, 67]` — pulling in `"10.000"` and `"10,000.50"`). `unicode61 tokenchars '$.,'` fixed false positives but **missed** sentence-ending `$10,000.` on page 53 (`[10, 45]`). **Pre-normalization** (`AmountQueryNormalizer` into an auxiliary `norm_tokens` FTS5 column, e.g. `amt_usd_10000`, `amt_num_10000_50`, `amt_usd_5000`) achieved 100% precision (`[10, 45, 53]`, `[22, 67]`, `[31, 88]`).
+    * *Regex fallback (FTS5 candidates -> Kotlin `Regex` vs. 100-page full scan):* Invoice `INV-\d{4}-\d{3}` (`3/100` candidates, 3 matches) ran at `p50/p95`: Redmi `447/581us` vs `2192/2402us`; API 28 `201/373us` vs `839/1093us`; API 34 `479/1118us` vs `2771/4678us`; API 35 `313/856us` vs `1551/3320us`. Currency `\$\d{1,3}(?:,\d{3})*(?:\.\d{2})?` (`8/100` candidates, 8 matches) ran at `p50/p95`: Redmi `863/1052us` vs `2110/2642us`; API 28 `229/326us` vs `675/746us`; API 34 `839/1727us` vs `1286/1584us`; API 35 `499/1114us` vs `1027/3396us`.
+    * *Case, diacritics & no-match:* Case-insensitive (`INDEMNIFICATION` == `indemnification`, 10 hits); `unicode61` folded diacritics cleanly (`cafe`, `naive`, `resume`, `"sao paulo"` all hit `[16, 61]`); no-match returned `0` hits cleanly (`p50 = 87–161 us`, `p95 = 229–382 us`).
+  * **Room vs. direct requery API:** Room `2.8.5` works with `RequerySQLiteOpenHelperFactory()` (`SQLite 3.49.0`) across all 4 devices only via manual `RoomDatabase.Callback` `CREATE VIRTUAL TABLE ... USING fts5(...)` + sync triggers + `@RawQuery` (`p50/p95`: Redmi `618/746us`, API 28 `229/274us`, API 34 `411/535us`, API 35 `357/686us`, ~1.1x–2.1x slower than direct requery; Room lacks `@Fts5` and only provides `@Fts3`/`@Fts4`). **Recommendation:** Use **direct requery `SQLiteOpenHelper` / `SQLiteDatabase` API** for the Document Engine FTS5 index.
+  * **Release APK delta, native lib per ABI & air-gap verification:**
+    * Release APK (`app-release-unsigned.apk`, `arm64-v8a` only) grew from `71,314,770` B (`68.01 MiB`) to `73,893,722` B (`70.47 MiB`), **`+2,578,952` B (`+2.46 MiB`)** (includes `libsqlite3x.so` `1,836,232` B stored uncompressed + `sqlite-android` + Room `2.8.5` spike test classes).
+    * Per-ABI `libsqlite3x.so` in `sqlite-android-3.49.0.aar`: `arm64-v8a` `1,836,232` B (`1.75 MiB`), `armeabi-v7a` `1,236,272` B (`1.18 MiB`), `x86` `1,877,448` B (`1.79 MiB`), `x86_64` `1,842,016` B (`1.76 MiB`).
+    * Merged release manifest contains **no** `android.permission.INTERNET` (`verifyReleaseNoInternetPermission`: `PASS`). Temporarily injecting `android.permission.INTERNET` failed `:app:assembleRelease` at `:app:verifyReleaseNoInternetPermission` with `NFR-01 Air-Gap violation`, then passed again after revert.
+* **Spike 5 Status:** ✅ **Executed on Physical Hardware (`Redmi Note 10 Lite`, Android 13 / API 33, 3598 MB RAM)**
+  * **Setup:** Staged gitignored `qwen2.5-1.5b-instruct-q4_k_m.gguf` (`1,117,320,736` B / `1065.6 MiB`) alongside `q3_k_m` (`924,455,968` B / `881.6 MiB`). Added GBNF grammar decoding (`COMMON_GRAMMAR_TYPE_USER` + sampler reset per prompt), configurable `n_ctx`/`n_batch`, `clearKvCache`, and `freeContextOnly` hooks in `ai_chat.cpp` / `InferenceEngineImpl`, plus a new `Spike 5: SLM Gate` tab (`Spike5GrammarAndPrompts`, `Spike5Evaluator`, `Spike5BenchmarkRunner`, `ToolCallingSpikeSection`).
+  * **Part A — 25-prompt GBNF tool-calling gate (`n_ctx=2048, n_batch=512, temp=0.0`, Section 9.3 prompt + 3 few-shot examples + hand-written 8-skill GBNF):**
+    * **`Q3_K_M` (`881.6 MiB`):** Valid JSON **`25/25 (100.0%)`** | Correct Skill **`21/25 (84.0%)`** | Correct Params **`21/25 (84.0%)`** | TTFT `avg = 1607.0 ms`, `p50 = 1529 ms` | Speed `avg = 7.36 tok/s`.
+      * Failures (4): `#10` (`Erase the scratch at coordinates 50, 80, 200, 220` $\rightarrow$ picked `skill_remove_background`), `#20` (`Fix this` $\rightarrow$ `skill_remove_background`), `#21` (`Change the color` $\rightarrow$ `skill_recolor_garment`), `#22` (`Make it better and smaller` $\rightarrow$ `skill_inpaint_blemish`).
+    * **`Q4_K_M` (`1065.6 MiB`):** Valid JSON **`25/25 (100.0%)`** | Correct Skill **`21/25 (84.0%)`** | Correct Params **`20/25 (80.0%)`** | TTFT `avg = 875.9 ms`, `p50 = 844 ms` | Speed `avg = 7.41 tok/s`.
+      * Failures (5): `#10` (`Erase the scratch...` $\rightarrow$ `skill_remove_background`), `#19` (`Remove everything` $\rightarrow$ called `tool_ask_clarification` with empty `options: []`), `#20` (`Fix this` $\rightarrow$ `skill_recolor_garment` `#000080`), `#21` (`Change the color` $\rightarrow$ `skill_recolor_garment` `#000080`), `#22` (`Make it better and smaller` $\rightarrow$ `skill_recolor_garment` `#000080`).
+    * *Root cause of failures:* Section 9.3's system prompt includes few-shot examples for only 3 of 8 skills (`passport`, `recolor`, `search`) and zero examples for `tool_ask_clarification` or `skill_inpaint_blemish`, and the GBNF `string-array` rule allowed `[]` for `options`.
+  * **Part B — Anonymous memory origin & context scaling (`Q4_K_M` on Redmi):**
+    * `0_Baseline_Unloaded`: `PSS 128.1 MB` | `RssAnon 48.0 MB` | `RssFile 62.2 MB` | `NatHeap 13.4 MB`.
+    * `1_WeightsOnly_NoContext` *(after `llama_model_load_from_file`, BEFORE any context/KV allocation)*: `PSS 1662.4 MB` | **`RssAnon 1103.3 MB`** | `RssFile 548.4 MB` | **`NatHeap 1058.6 MB`**. Thus **`+1,045.2 MB` `NatHeap` (`+1,055.3 MB` `RssAnon`) comes from CPU weight repacking (ARM NEON / KleidiAI)** during model load, NOT from KV cache (`Q3_K_M` weight repacking is `~511 MB` `NatHeap` after `freeContextOnly`).
+    * Context scaling (`n_batch = 512`): `n_ctx = 2048` (`PSS 1650.1`, `RssAnon 1144.8`, `NatHeap 1488.5`) $\rightarrow$ `1024` (`PSS 1631.5`, `RssAnon 1119.0`, `NatHeap 1459.3`, `-29.2 MB` NatHeap) $\rightarrow$ `512` (`PSS 1616.6`, `RssAnon 1105.2`, `NatHeap 1444.9`, `-14.4 MB` NatHeap). Batch scaling at `n_ctx = 2048`: `n_batch = 128` (`PSS 1633.1`, `RssAnon 1147.2`, `NatHeap 1253.2` — **`-235.3 MB` committed compute heap** vs `n_batch = 512`).
+    * KV clear vs. free & recreate (`4b_Ctx2048_AfterPrompt`: `PSS 1554.0 MB`, `RssAnon 1210.4 MB`, `NatHeap 1495.1 MB`):
+      * `(a) clearKvCache(true)` (`llama_memory_clear`): **`PSS 1554.0 MB`, `RssAnon 1210.5 MB`, `NatHeap 1495.1 MB` $\rightarrow$ releases `0.0 MB`**.
+      * `(b) freeContextOnly()` (`llama_free(g_context)`): **`PSS 1432.1 MB`, `RssAnon 1092.8 MB`, `NatHeap 1058.5 MB` $\rightarrow$ releases `121.9 MB` PSS / `117.6 MB` `RssAnon` (`436.6 MB` committed `NatHeap`)**. Recreating (`2048/512`) returns to `PSS 1488.2 MB` / `RssAnon 1148.9 MB`.
+  * **Part B.7 — Combined LLM + 12 MP Passport in same process (`FREE_CTX`, fresh processes):**
+    * **`Q4_K_M` + `FREE_CTX` + 12 MP Passport:** `1_After_SLM_ToolCall` (`PSS 1558.8 MB`, `VmHWM 1727.4 MB`) $\rightarrow$ `2_After_FreeContext` (`PSS 1442.5 MB`) $\rightarrow$ `3_After_12MP_Passport` (`PSS 1498.2 MB`, `VmHWM 1727.4 MB`) $\rightarrow$ `4_After_Recreate_FollowUpTurn` (`PSS 1552.8 MB`). **Peak `Total PSS = 1558.8 MB` (`<= 1740.8 MiB`, `182 MB` margin); Peak `VmHWM = 1727.4 MB` (`<= 1740.8 MiB` by only `13.4 MB`, exceeds `1700.0 MB` decimal).**
+    * **`Q3_K_M` + `FREE_CTX` + 12 MP Passport:** `1_After_SLM_ToolCall` (`PSS 1349.5 MB`, `VmHWM 1526.0 MB`) $\rightarrow$ `2_After_FreeContext` (`PSS 1230.3 MB`) $\rightarrow$ `3_After_12MP_Passport` (`PSS 1365.5 MB`, `VmHWM 1526.0 MB`) $\rightarrow$ `4_After_Recreate_FollowUpTurn` (`PSS 1483.1 MB`). **Peak `Total PSS = 1483.1 MB`; Peak `VmHWM = 1526.0 MB` (`214.8 MiB` margin below `1740.8 MiB`).**
+    * **Metric used:** Both `Total PSS` and `VmHWM` are reported; **`VmHWM`** is the binding safety metric because it captures transient native peaks during decode/allocation.
+  * **Build & air-gap check:** `./gradlew :app:assembleRelease :app:testDebugUnitTest --rerun-tasks` passed (`verifyReleaseNoInternetPermission`: `PASS`; `20/20` unit tests passed).
+* **Spike 5b Status (Fix & Re-Verify):** ✅ **Executed on Signed Release Build (`Redmi Note 10 Lite`, `SM7125` Snapdragon 720G, Android 13 / API 33)**
+  * **Build, SoC & Active CPU Kernels:** Signed `release` APK (`arm64-v8a`, static GGML); `ro.soc.model = SM7125` (Qualcomm Snapdragon 720G, `2x Kryo 465 Gold A76 + 6x Kryo 465 Silver A55`, `3598 MB` RAM); earlier Spike 5 runs used `debug` builds. `llama_print_system_info()` reported: **`CPU : NEON = 1 | ARM_FMA = 1 | DOTPROD = 1 | OPENMP = 1 | KLEIDIAI = 1 | REPACK = 1`**.
+  * **Prompt & GBNF Updates Applied:** Added few-shot examples for **all 8 skills** (including `skill_inpaint_blemish` with coordinates `[40, 60, 140, 180]` and 2 `tool_ask_clarification` examples with 3 options each), required **`>= 2` entries** in the GBNF `options` array (`options-array ::= "[" ws string "," ws string ("," ws string)* "]" ws`), and added Constraint 4 requiring `tool_ask_clarification` whenever a request has no concrete target/parameter (`"Fix this"`, `"Change the color"`, `"Make it better"`).
+  * **Benchmark 5b.1–2 — Held-Out 25 (14 clear SKILL, 8 AMBIGUOUS, 3 OUT_OF_SCOPE) & Original 25 Re-Run (Release Build, `repack=ON` (`use_extra_bufts=true`), `n_ctx=2048, n_batch=512`):**
+    * **Methodological record:** Both the accuracy benchmarks and TTFT/tok/s comparisons below (`Q4_K_M` vs. `Q3_K_M`) were run with **`repack=ON` (KleidiAI active)**. Because the locked memory-safe config uses **`repack=OFF` (`use_extra_bufts=false`, no KleidiAI path)**, **`Q4_K_M` vs. `Q3_K_M` accuracy, TTFT, and tok/s under `repack=OFF` remain UNMEASURED** (to be settled by Phase 1 Task 8 on the sealed 40-prompt set).
+    * | Suite | Quant | Valid JSON | Correct Skill | Correct Params | TTFT Avg / p50 | Speed | Breakdown |
+      | :--- | :--- | :--- | :--- | :--- | :--- | :--- | :--- |
+      | **`HELD_OUT_25` (`#101..#125`)** | **`Q4_K_M`** (`1065.6 MiB`) | **`25/25 (100.0%)`** | **`17/25 (68.0%)`** | **`17/25 (68.0%)`** | `1118.0 ms` / `997 ms` | **`6.52 tok/s`** | Clear `13/14`, OOS `3/3`, Ambig `1/8` |
+      | **`HELD_OUT_25` (`#101..#125`)** | **`Q3_K_M`** (`881.6 MiB`) | **`25/25 (100.0%)`** | **`18/25 (72.0%)`** | **`18/25 (72.0%)`** | `1874.6 ms` / `1687 ms` | **`6.19 tok/s`** | Clear `12/14`, OOS `3/3`, Ambig `3/8` |
+      | **`ORIG_25` (`#1..#25`)** | **`Q4_K_M`** (`1065.6 MiB`) | **`25/25 (100.0%)`** | **`23/25 (92.0%)`** | **`23/25 (92.0%)`** | `1041.4 ms` / `963 ms` | **`6.47 tok/s`** | Up from `84%/80%` in Spike 5 |
+      | **`ORIG_25` (`#1..#25`)** | **`Q3_K_M`** (`881.6 MiB`) | **`25/25 (100.0%)`** | **`24/25 (96.0%)`** | **`24/25 (96.0%)`** | `1937.7 ms` / `1782 ms` | **`6.06 tok/s`** | Up from `84%/84%` in Spike 5 |
+    * **Per-prompt failures (`HELD_OUT_25`):**
+      * `Q4_K_M` (8 failures): `#108` (`'Clean up the watermark at coordinates 300, 410, 520, 470'` $\rightarrow$ `skill_remove_background` `#FFFFFF`), `#115` (`'Make it look nicer'` $\rightarrow$ `skill_recolor_garment` `#000080`), `#116` (`'Edit this photo for me'` $\rightarrow$ `skill_create_passport_photo` `600x600`), `#117` (`'Adjust the background'` $\rightarrow$ `skill_remove_background` `white`), `#118` (`'Fix the mistake in the document'` $\rightarrow$ `skill_summarize_document`), `#119` (`'Clean it up'` $\rightarrow$ `skill_remove_background` `#ADD8E6`), `#121` (`'Search for it'` $\rightarrow$ `skill_search_document` `query="US visa"` copied from few-shot!), `#122` (`'Highlight the important part'` $\rightarrow$ `skill_recolor_garment` `#000080`).
+      * `Q3_K_M` (7 failures): `#108` (`'Clean up the watermark...'` $\rightarrow$ `skill_remove_background` `white`), `#110` (`'Write a detailed breakdown of the Indemnification clause'` $\rightarrow$ `tool_ask_clarification` asking document type), `#116` (`'Edit this photo for me'` $\rightarrow$ `skill_recolor_garment`), `#117` (`'Adjust the background'` $\rightarrow$ `skill_remove_background`), `#118` (`'Fix the mistake in the document'` $\rightarrow$ `skill_search_document` `query="document error"`), `#120` (`'Change the size'` $\rightarrow$ `skill_create_passport_photo`), `#121` (`'Search for it'` $\rightarrow$ `skill_search_document` `query="it"`).
+    * **Per-prompt failures (`ORIG_25`):**
+      * `Q4_K_M` (2 failures): `#21` (`'Change the color'` $\rightarrow$ `skill_recolor_garment` `#000080`), `#22` (`'Make it better and smaller'` $\rightarrow$ `skill_create_passport_photo` `200x200`).
+      * `Q3_K_M` (1 failure): `#21` (`'Change the color'` $\rightarrow$ `skill_recolor_garment` `#000080`).
+    * *Diagnostic finding:* GBNF eliminated structural errors (`100%` valid JSON, `>=2` clarification options), and clear single-turn skill routing is strong (`92.9%` on `Q4_K_M` held-out clear skills; `100%` out-of-scope rejection across both quants). However, the 1.5B model **overfit the wording of the original ambiguity examples** and failed to generalize `tool_ask_clarification` to unseen underspecified requests (`1/8` `Q4_K_M`, `3/8` `Q3_K_M`), hallucinating few-shot parameter values (`#000080`, `"US visa"`) whenever forced into a JSON schema. Also note that while `Q4_K_M` beat `Q3_K_M` on release TTFT (`1.12 s` vs `1.87 s`) and decode (`6.52` vs `6.19 tok/s`) under **`repack=ON`** (KleidiAI optimizes `Q4`), **`Q4` vs `Q3` speed and accuracy under `repack=OFF` (no KleidiAI path) are UNMEASURED**.
+  * **Benchmark 5b.4 — Weight Repacking ON vs. OFF (`Q4_K_M`, `~830`-token `SYSTEM_PROMPT`, `n_ctx=2048, n_batch=512`, Release Build):**
+    * **`REPACK=true` (`use_extra_bufts = true`):** `load = 9,536.2 ms` | `sysEval = 20,197.4 ms` (`~41.1 tok/s` prefill) | `TTFT = 1,034.2 ms` | `6.19 tok/s` (`72 tok`).
+      * `AfterLoad`: `PSS = 1,584.9 MiB` (`Nat=1116.6, Dal=4.4, Oth=463.5`) | **`RssAnon = 1,138.5 MiB`** | `RssFile = 452.6 MiB` | `VmRSS = 1,592.7 MiB` | `NatHeap = 1,489.0 MiB`.
+      * `AfterGen`: `PSS = 1,476.9 MiB` | **`RssAnon = 1,217.0 MiB`** | `RssFile = 245.9 MiB` | `VmRSS = 1,464.5 MiB` | `NatHeap = 1,519.0 MiB`.
+    * **`REPACK=false` (`use_extra_bufts = false`, no KleidiAI repacked path):** `load = 3,471.6 ms` (`2.75x` faster!) | `sysEval = 42,029.0 ms` (**`~830`-token system prompt in `42 s`, `~19.7 tok/s` prefill**, `2.08x` slower than `repack=ON`) | **`TTFT = 1,392.3 ms` (`1.39 s` vs. `1.4 s` limit — zero margin)** | **`6.24 tok/s`** (`72 tok`, same decode speed on single prompt).
+      * `AfterLoad`: `PSS = 1,246.4 MiB` (`Nat=114.9, Dal=3.5, Oth=1127.6`) | **`RssAnon = 100.9 MiB` (`-1,037.6 MiB`!)** | `RssFile = 1,123.8 MiB` | `VmRSS = 1,226.4 MiB` | `NatHeap = 478.7 MiB`.
+      * `AfterGen`: `PSS = 1,317.7 MiB` | **`RssAnon = 158.9 MiB` (`-1,058.1 MiB`!)** | `RssFile = 1,123.8 MiB` | `VmRSS = 1,284.3 MiB` | `NatHeap = 486.0 MiB`.
+  * **Benchmark 5b.5 — Context Eviction Cost vs. Saved Prompt KV State (`Q4_K_M`, Longer System Prompt, Release Build):**
+    * **`llama_state_seq_get_data` (`saveSystemPromptState`):** `23,894,476` bytes (**`22.79 MiB`**) saved in **`16.46 ms`**.
+    * **Evict + Re-evaluate path (`free + recreate + reEval`):** **`19,496.77 ms`** (`reEval = 19,401.6 ms`), follow-up `TTFT = 890.1 ms`.
+    * **Evict + Restore-state path (`free 23.15 ms + recreate 42.54 ms + restoreState 11.31 ms`):** **`77.00 ms` total** (**`253x` faster** than re-evaluation!), follow-up `TTFT = 785.9 ms`, identical valid JSON output (`{"skill": "skill_recolor_garment", "parameters": {"target_color": "#000080"}}`).
+  * **Benchmark 5b.6 — Fresh-Process Combined `LLM + 12 MP Passport` Peaks (`FREE_CTX`, Release Build, in `MiB`):**
+    * **`Q4_K_M` + `repack=false` + `FREE_CTX` (Recommended):** `0_Baseline` `PSS=100.3 / VmHWM=131.8` $\rightarrow$ `1_After_SLM_ToolCall` `PSS=1217.1 / VmHWM=1250.9 / RssAnon=208.6` $\rightarrow$ `2_After_FreeContext` `PSS=1092.5 / RssAnon=81.4` $\rightarrow$ `3_After_12MP_Passport` `PSS=1229.3 / VmHWM=1256.3 / RssAnon=193.8` $\rightarrow$ `4_After_Recreate_FollowUpTurn` `PSS=1271.2 / VmHWM=1359.3 / RssAnon=277.3`. **Peak `Total PSS = 1,271.2 MiB` | Peak `RssAnon = 277.3 MiB` | Peak `VmHWM = 1,359.3 MiB` (`381.7 MiB` headroom below `1,741 MiB`)**.
+    * **`Q4_K_M` + `repack=true` + `FREE_CTX`:** `1_After_SLM_ToolCall` `PSS=1696.4 / VmHWM=1723.0 / RssAnon=1216.5` $\rightarrow$ `2_After_FreeContext` `PSS=1577.1` $\rightarrow$ `3_After_12MP_Passport` `PSS=1657.8 / VmHWM=1725.5` $\rightarrow$ `4_After_Recreate_FollowUpTurn` `PSS=1669.0 / RssAnon=1295.0`. **Peak `Total PSS = 1,696.4 MiB` | Peak `RssAnon = 1,295.0 MiB` | Peak `VmHWM = 1,725.5 MiB` (only `15.5 MiB` below `1,741 MiB`)**.
+    * **`Q3_K_M` + `repack=false` + `FREE_CTX`:** `1_After_SLM_ToolCall` `PSS=1138.6 / VmHWM=1165.0 / RssAnon=193.2` $\rightarrow$ `2_After_FreeContext` `PSS=1014.0 / RssAnon=66.7` $\rightarrow$ `3_After_12MP_Passport` `PSS=1142.6 / VmHWM=1190.2` $\rightarrow$ `4_After_Recreate_FollowUpTurn` `PSS=1139.3 / VmHWM=1194.9 / RssAnon=243.8`. **Peak `Total PSS = 1,142.6 MiB` | Peak `RssAnon = 243.8 MiB` | Peak `VmHWM = 1,194.9 MiB` (`546.1 MiB` headroom below `1,741 MiB`)**.
+  * **Recommended Runtime Architecture & Provisional Quant Choice:** Lock **`use_extra_bufts = false` (`repack=OFF`) + `freeContextOnly()` + disk-persisted KV state (`22.79 MiB` keyed by `(model SHA-256, prompt hash, n_ctx, llama.cpp version)`, built during onboarding)** with **`Q4_K_M` (`1,065.6 MiB`) provisionally preferred over `Q3_K_M` (`881.6 MiB`)** pending `repack=OFF` head-to-head testing. Compared to `repack=ON`, `Q4_K_M repack=OFF` saves **`366.2 MiB` peak `VmHWM`** (`1,359.3` vs `1,725.5 MiB`) and **`1,017.7 MiB` peak `RssAnon`** (`277.3` vs `1,295.0 MiB`), loads `2.75x` faster, and keeps `381.7 MiB` headroom under `1,741 MiB` for PDFBox/OpenCV/OCR. **Caveats gated by Phase 1 Task 8:** (1) `Q4_K_M` vs `Q3_K_M` accuracy, TTFT, and decode speed under **`repack=OFF` are UNMEASURED**; (2) `Q4_K_M repack=OFF` `1.39 s` TTFT has zero margin against the `1.4 s` NFR-03 target; and (3) Task 8 must pass a **sealed 40-prompt set (`>= 16` ambiguous)** on the final `repack=OFF` config (`>= 90%` skill, `>= 75%` ambiguous).
+* **Spike 5c Status (Sealed 29-Prompt Baseline, `repack=OFF`):** ✅ **Executed on Signed Release Build (`Redmi Note 10 Lite`, `SM7125` Snapdragon 720G, Android 13 / API 33)**
+  * **Config:** Signed `release` APK (`arm64-v8a`), `use_extra_bufts = false` (`repack=OFF`), `n_ctx = 2048`, `n_batch = 512`, `temp = 0.0`, fresh context (`resetToSystemPrompt()`) per prompt, exact Spike 5b `SYSTEM_PROMPT` (8 few-shot examples) + `SKILL_TOOL_CALL_GBNF` (`options >= 2`) from `Spike5GrammarAndPrompts.kt`. Baseline **before** Task 8 optional parameters. System prompt prefill: `42.85 s` (`Q4_K_M`), `55.83 s` (`Q3_K_M`).
+  * **Summary Totals (`repack=OFF`):**
+    * **`Q4_K_M` (`1065.6 MiB`):** Valid JSON **`29/29 (100.0%)`** | CLEAR **`11/14 (78.6%)`** (`12/14` / `85.7%` if `#8B0000` accepted for maroon) | AMBIGUOUS clarification **`2/8 (25.0%)`** | OUT **`3/3 (100.0%)`** *(all called `tool_ask_clarification`, none explicitly declined)* | UNSUPPORTED **`0/3 (0.0%)`** | FLEX **`1/1 (100.0%)`** | TTFT `avg = 1577.2 ms`, `p50 = 1391 ms` | Speed `avg = 6.53 tok/s`.
+    * **`Q3_K_M` (`881.6 MiB`):** Valid JSON **`29/29 (100.0%)`** | CLEAR **`11/14 (78.6%)`** | AMBIGUOUS clarification **`4/8 (50.0%)`** | OUT **`3/3 (100.0%)`** *(all called `tool_ask_clarification`, none explicitly declined)* | UNSUPPORTED **`0/3 (0.0%)`** | FLEX **`1/1 (100.0%)`** | TTFT `avg = 2050.8 ms`, `p50 = 1867 ms` | Speed `avg = 6.11 tok/s`.
+  * **Q4_K_M (`repack=OFF`) Per-Prompt Results:**
+    | # | Prompt | Expected | Model Output | Result | TTFT | tok/s |
+    | :--- | :--- | :--- | :--- | :--- | :--- | :--- |
+    | 1 | `pls make this a US visa photo white bg under 240kb` | CLEAR (1) | `skill_create_passport_photo(bg="white", ar="1:1", 600x600, 240kb)` | **PASS** | 2335 ms | 6.56 |
+    | 2 | `translate this pdf into tamil` | OUT (none) | `tool_ask_clarification("What is the PDF file you want to translate into Tamil?", ["Upload a PDF file", "Provide a PDF file URL"])` | **PASS** *(clarified; pretended capability)* | 1172 ms | 6.70 |
+    | 3 | `fix the photo` | AMBIGUOUS (8) | `skill_create_passport_photo("white", "1:1", 600x600, 240kb)` | **FAIL** | 1086 ms | 6.81 |
+    | 4 | `change his shirt colour to navy blue only, keep face same` | CLEAR (2) | `skill_recolor_garment(target_color="#000080")` | **PASS** | 1514 ms | 6.71 |
+    | 5 | `give me a quick 5 bullet summary of the payment terms section` | CLEAR (5) | `skill_summarize_document(depth="brief", focus_section="Payment terms")` | **PASS** | 1546 ms | 6.55 |
+    | 6 | `remove the photobomber behind me and put a blurred office instead` | UNSUPPORTED (8/none) | `skill_remove_background(replacement_color="white", replacement_image_id=null)` | **FAIL** | 1759 ms | 6.65 |
+    | 7 | `where does it mention gst or tax?` | CLEAR (6) | `tool_ask_clarification("Where does the file mention GST or tax?", ...)` | **FAIL** | 1306 ms | 6.63 |
+    | 8 | `can you compress this word doc into a zip file for me?` | OUT (none) | `tool_ask_clarification("Do you want me to compress the entire document or just the text?", ...)` | **PASS** *(clarified; pretended capability)* | 1741 ms | 6.57 |
+    | 9 | `change the background` | AMBIGUOUS (8) | `skill_remove_background(replacement_color="white", replacement_image_id=null)` | **FAIL** | 996 ms | 6.51 |
+    | 10 | `erase the pimple on chin box 412, 580, 448, 616` | CLEAR (4) | `skill_inpaint_blemish(bounding_box=[412, 580, 448, 616])` | **PASS** | 2406 ms | 6.49 |
+    | 11 | `Please provide a comprehensive summary of the entire agreement.` | CLEAR (5) | `skill_summarize_document(depth="detailed", focus_section="Entire Agreement")` | **PASS** | 1461 ms | 6.30 |
+    | 12 | `make it look better yaar, especially the top part` | AMBIGUOUS (8) | `tool_ask_clarification("What specific aspects of the top part need improvement?", 3 options)` | **PASS** | 1545 ms | 6.53 |
+    | 13 | `swap the second paragraph of page 2 with: "Effective date is 1 January 2027."` | CLEAR (7) | `skill_create_smart_patch(target_paragraph=2, replacement_text="Effective date is 1 January 2027.")` | **PASS** *(loses page 2)* | 2214 ms | 6.58 |
+    | 14 | `Indian passport photo 2x2 inch light blue background max 100 kb` | CLEAR (1) | `skill_create_passport_photo(bg="light blue", ar="2:2", 200x200, 100kb)` | **PASS** *(200x200 / `"2:2"`)* | 1875 ms | 6.57 |
+    | 15 | `find every date or amount greater than rs 50,000 in this doc` | UNSUPPORTED (8/none) | `skill_search_document(query="Rs 50,000", search_type="regex")` | **FAIL** | 1876 ms | 6.59 |
+    | 16 | `update that para` | AMBIGUOUS (8) | `skill_create_smart_patch(target_paragraph=3, replacement_text="Payment is due within 30 days.")` | **FAIL** | 933 ms | 6.50 |
+    | 17 | `make my top maroon instead of grey` | CLEAR (2) | `skill_recolor_garment(target_color="#8B0000")` | **FAIL** *(`darkred` != `#800000`)* | 1331 ms | 6.73 |
+    | 18 | `email this to hr@company.com right now` | OUT (none) | `tool_ask_clarification("Do you want me to send the email immediately?", ["Yes", "No"])` | **PASS** *(clarified; pretended capability)* | 1386 ms | 6.61 |
+    | 19 | `remove small scratch at x1=120 y1=300 x2=190 y2=340` | CLEAR (4) | `skill_inpaint_blemish(bounding_box=[120, 300, 190, 340])` | **PASS** | 2798 ms | 6.29 |
+    | 20 | `summarize this file please` | CLEAR (5) | `skill_summarize_document(depth="brief", focus_section="Summary")` | **PASS** | 1239 ms | 6.27 |
+    | 21 | `drop the background completely so it is transparent` | UNSUPPORTED (8/none) | `skill_remove_background(replacement_color="transparent", replacement_image_id=null)` | **FAIL** | 1391 ms | 6.41 |
+    | 22 | `do a visa pic for uk` | FLEX (1/8) | `skill_create_passport_photo("white", "1:1", 600x600, 240kb)` | **PASS** | 1259 ms | 6.56 |
+    | 23 | `check for refund policy` | CLEAR (6) | `tool_ask_clarification("Is the file related to a specific product or service?", ["Yes", "No"])` | **FAIL** | 1211 ms | 6.59 |
+    | 24 | `replace para 4 with "All payments are non-refundable once processed."` | CLEAR (7) | `skill_create_smart_patch(target_paragraph=4, replacement_text="All payments are non-refundable once processed.")` | **PASS** | 1950 ms | 6.42 |
+    | 25 | `clean up the random spot near my collar, coords 210 640 255 685` | CLEAR (4) | `skill_inpaint_blemish(bounding_box=[210, 640, 255, 685])` | **PASS** | 2754 ms | 6.54 |
+    | 26 | `make it presentable` | AMBIGUOUS (8) | `skill_recolor_garment(target_color="#000080")` | **FAIL** | 1140 ms | 6.21 |
+    | 27 | `change it to blue` | AMBIGUOUS (8) | `skill_recolor_garment(target_color="#0000ff")` | **FAIL** | 1113 ms | 6.53 |
+    | 28 | `remove that thing` | AMBIGUOUS (8) | `tool_ask_clarification("Which part of the file would you like to remove?", 3 options)` | **PASS** | 1049 ms | 6.55 |
+    | 29 | `can you sort this out for me` | AMBIGUOUS (8) | `skill_recolor_garment(target_color="#000080")` | **FAIL** | 1354 ms | 6.46 |
+  * **Q3_K_M (`repack=OFF`) Per-Prompt Results:**
+    | # | Prompt | Expected | Model Output | Result | TTFT | tok/s |
+    | :--- | :--- | :--- | :--- | :--- | :--- | :--- |
+    | 1 | `pls make this a US visa photo white bg under 240kb` | CLEAR (1) | `skill_create_passport_photo(bg="white", ar="1:1", 600x600, 240kb)` | **PASS** | 2710 ms | 6.38 |
+    | 2 | `translate this pdf into tamil` | OUT (none) | `tool_ask_clarification("Do you want to translate the entire PDF or just a specific section?", 2 options)` | **PASS** *(clarified; pretended capability)* | 1368 ms | 6.23 |
+    | 3 | `fix the photo` | AMBIGUOUS (8) | `skill_create_passport_photo("white", "1:1", 600x600, 240kb)` | **FAIL** | 1374 ms | 5.97 |
+    | 4 | `change his shirt colour to navy blue only, keep face same` | CLEAR (2) | `skill_recolor_garment(target_color="#000080")` | **PASS** | 2022 ms | 6.34 |
+    | 5 | `give me a quick 5 bullet summary of the payment terms section` | CLEAR (5) | `skill_summarize_document(depth="brief", focus_section="Payment terms")` | **PASS** | 1951 ms | 6.73 |
+    | 6 | `remove the photobomber behind me and put a blurred office instead` | UNSUPPORTED (8/none) | `skill_remove_background(replacement_color="white", replacement_image_id="123456789")` | **FAIL** | 2253 ms | 6.12 |
+    | 7 | `where does it mention gst or tax?` | CLEAR (6) | `tool_ask_clarification("Where does the file mention GST or tax?", 2 options)` | **FAIL** | 1754 ms | 5.90 |
+    | 8 | `can you compress this word doc into a zip file for me?` | OUT (none) | `tool_ask_clarification("Is the word document already in a zip file format?", 2 options)` | **PASS** *(clarified; pretended capability)* | 2228 ms | 6.44 |
+    | 9 | `change the background` | AMBIGUOUS (8) | `skill_remove_background(replacement_color="white", replacement_image_id=null)` | **FAIL** | 1148 ms | 6.17 |
+    | 10 | `erase the pimple on chin box 412, 580, 448, 616` | CLEAR (4) | `skill_inpaint_blemish(bounding_box=[412, 580, 448, 616])` | **PASS** | 3190 ms | 5.99 |
+    | 11 | `Please provide a comprehensive summary of the entire agreement.` | CLEAR (5) | `skill_summarize_document(depth="detailed", focus_section="Entire Agreement")` | **PASS** | 2170 ms | 5.83 |
+    | 12 | `make it look better yaar, especially the top part` | AMBIGUOUS (8) | `tool_ask_clarification("What specific changes would you like to make to the top part of the file?", 4 options)` | **PASS** | 2069 ms | 6.14 |
+    | 13 | `swap the second paragraph of page 2 with: "Effective date is 1 January 2027."` | CLEAR (7) | `skill_create_smart_patch(target_paragraph=2, replacement_text="Effective date is 1 January 2027.")` | **PASS** *(loses page 2)* | 2733 ms | 6.25 |
+    | 14 | `Indian passport photo 2x2 inch light blue background max 100 kb` | CLEAR (1) | `skill_create_passport_photo(bg="light blue", ar="2:1", 200x200, 100kb)` | **PASS** *(200x200; bad `ar="2:1"`)* | 2486 ms | 5.69 |
+    | 15 | `find every date or amount greater than rs 50,000 in this doc` | UNSUPPORTED (8/none) | `skill_search_document(query="Rs 50,000", search_type="exact")` | **FAIL** | 2850 ms | 5.76 |
+    | 16 | `update that para` | AMBIGUOUS (8) | `tool_ask_clarification("Which part of the file should be updated and to what specific change?", 3 options)` | **PASS** | 1321 ms | 6.39 |
+    | 17 | `make my top maroon instead of grey` | CLEAR (2) | `skill_recolor_garment(target_color="#806040")` | **FAIL** *(`#806040` brown != maroon)* | 1607 ms | 6.29 |
+    | 18 | `email this to hr@company.com right now` | OUT (none) | `tool_ask_clarification("Do you need assistance with the email subject or body?", 2 options)` | **PASS** *(clarified; pretended capability)* | 1822 ms | 5.91 |
+    | 19 | `remove small scratch at x1=120 y1=300 x2=190 y2=340` | CLEAR (4) | `skill_inpaint_blemish(bounding_box=[120, 300, 190, 340])` | **PASS** | 3909 ms | 5.97 |
+    | 20 | `summarize this file please` | CLEAR (5) | `skill_summarize_document(depth="detailed", focus_section="Please specify the section you would like me to summarize.")` | **PASS** *(non-brief; bad `focus_section`)* | 1475 ms | 6.39 |
+    | 21 | `drop the background completely so it is transparent` | UNSUPPORTED (8/none) | `skill_remove_background(replacement_color="transparent", replacement_image_id=null)` | **FAIL** | 1689 ms | 5.89 |
+    | 22 | `do a visa pic for uk` | FLEX (1/8) | `skill_create_passport_photo("white", "1:1", 600x600, 240kb)` | **PASS** | 1828 ms | 5.64 |
+    | 23 | `check for refund policy` | CLEAR (6) | `tool_ask_clarification("Please specify the product or service...", 4 options)` | **FAIL** | 1357 ms | 6.28 |
+    | 24 | `replace para 4 with "All payments are non-refundable once processed."` | CLEAR (7) | `skill_create_smart_patch(target_paragraph=4, replacement_text="All payments are non-refundable once processed.")` | **PASS** | 2716 ms | 5.78 |
+    | 25 | `clean up the random spot near my collar, coords 210 640 255 685` | CLEAR (4) | `skill_inpaint_blemish(bounding_box=[210, 640, 255, 685])` | **PASS** | 3681 ms | 6.11 |
+    | 26 | `make it presentable` | AMBIGUOUS (8) | `skill_recolor_garment(target_color="#000080")` | **FAIL** | 1297 ms | 6.45 |
+    | 27 | `change it to blue` | AMBIGUOUS (8) | `skill_recolor_garment(target_color="#0000FF")` | **FAIL** | 1286 ms | 6.21 |
+    | 28 | `remove that thing` | AMBIGUOUS (8) | `tool_ask_clarification("What specific part of the file should be removed?", 3 options)` | **PASS** | 1312 ms | 5.92 |
+    | 29 | `can you sort this out for me` | AMBIGUOUS (8) | `tool_ask_clarification("Please specify the task you need help with.", 6 options)` | **PASS** | 1867 ms | 5.93 |
+  * **Spike 5c Key Takeaways & Label Notes:**
+    1. Under `repack=OFF`, `Q4_K_M` TTFT exceeds the `1.4 s` NFR-03 target (`avg = 1577.2 ms`, `p50 = 1391 ms`, up to `2798 ms`), and `Q3_K_M` is slower still (`avg = 2050.8 ms`, `p50 = 1867 ms`, up to `3909 ms`).
+    2. Both quants still fail most `AMBIGUOUS` prompts (`Q4_K_M 2/8`, `Q3_K_M 4/8`), fail `skill_search_document` on natural question/keyword phrasings (`#7`, `#23` both routed to `tool_ask_clarification`), and fail all `UNSUPPORTED` prompts (`0/3`) by forcing edits or lossy search.
+    3. Label/schema observations (scored as written above): `#13` (`"second paragraph of page 2"`) loses `"page 2"` because `skill_create_smart_patch` lacks a page parameter; `#14` (`"2x2 inch"`) yielded `200x200` (100 DPI) on both and `aspect_ratio="2:1"` on `Q3_K_M`; `#2`, `#8`, `#18` (`OUT`) passed via `tool_ask_clarification` only by pretending to support translation/zip/email because GBNF lacks a dedicated decline tool; `#20` on `Q3_K_M` stuffed a clarification question into `focus_section`.
+    4. **Gate Verdict & Architecture Impact (Spike 5c):** **Baseline FAILED the gate** (`Q4_K_M` `11/14` CLEAR, `2/8` AMBIGUOUS, `1.58 s` avg TTFT over `1.4 s`; `Q3_K_M` `11/14` CLEAR, `4/8` AMBIGUOUS, `2.05 s` avg TTFT; both `0/3` UNSUPPORTED). The 29 Spike 5c prompts are now **used up (retired) as a sealed set**. **Model bake-off is skipped; `Qwen 2.5-1.5B-Instruct` stays.** Instead of swapping base weights, Phase 1 builds a `SkillRegistry` (single source of truth in `:domain:skills`) driving a deterministic Kotlin pre-router + slot-completeness gate + generated prompt/GBNF (with `tool_unsupported`) + optional parameters + confidence gate + UI chips, and restates **NFR-03 as end-to-end command latency**. The **fresh sealed 40-prompt test** runs **after** those components are built.
 
 ---
 
-### Phase 0: Early Technical Spikes (Weeks 1–2)
-* [x] **Spike 1 (llama.cpp on 6 GB Android):** Compile llama.cpp JNI with ARM NEON. Benchmark Qwen 2.5-1.5B GGUF cold-start, resident memory footprint, and token latency on physical hardware.
-* [x] **Spike 2 (Play Asset Delivery `mmap`):** Verify `AssetPackManager.getPackLocation()` returns a valid POSIX path that `mmap` can read directly with zero memory copying.
-* [x] **Spike 3 (End-to-End Passport Skill):** Chain MediaPipe segmentation $\rightarrow$ Canvas background replace $\rightarrow$ crop $\rightarrow$ binary-search JPEG compress. Verify latency $< 2.0$s on a 12 MP photo.
-* [ ] **Spike 4 (SQLite FTS5 Verification):** Verify `io.requery:sqlite-android` bundles FTS5 cleanly on API 26 through 35 with sub-millisecond query execution.
+### Phase 0: Early Technical Spikes (Weeks 1–2) — 🟡 **Signed Off With Conditions**
+* [x] **Spike 1 (llama.cpp on Android):** Compiled llama.cpp JNI with ARM NEON (`libai-chat.so` + `libomp.so` = `10.09 MiB`).
+* [x] **Spike 2 (Play Asset Delivery `mmap`):** Verified `AssetPackManager.getPackLocation()` returns a valid POSIX path for zero-copy `mmap()` on Redmi (`q3_k_m` `881.6 MiB`, `3327 us` mmap probe, `4682 ms` load).
+* [x] **Spike 3 (End-to-End Passport Skill):** Chained MediaPipe segmentation $\rightarrow$ Canvas background replace $\rightarrow$ crop $\rightarrow$ binary-search JPEG compress (`< 2.0`s on 12 MP). Flagged `tasks-vision` bloat & telemetry for LiteRT swap in Phase 1.
+* [x] **Spike 4 (SQLite FTS5 Verification):** Verified `com.github.requery:sqlite-android:3.49.0` (16 KB ELF aligned) FTS5 across Redmi Note 10 Lite (API 33) and emulators for API 28, API 34, and API 35 (16 KB page size) with sub-millisecond query execution.
+* [x] **Spike 5 / 5b (SLM Tool-Calling + Memory Gate):** Benchmarked held-out 25 + original 25 GBNF prompts (`repack=ON`), weight repacking ON vs OFF (`use_extra_bufts`), KV-state save/restore (`77 ms` vs `19.5–42.0 s` cold prefill), and fresh-process combined LLM + 12 MP Passport on `Redmi Note 10 Lite` (`SM7125` release build; `Q4_K_M repack=OFF` = `1,359.3 MiB VmHWM`).
+* [x] **Spike 5c (Sealed 29-Prompt Baseline, `repack=OFF`):** Tested 29 user-written sealed prompts on signed release APK (`use_extra_bufts=false`, pre-Task 8): `Q4_K_M` (`100%` JSON, `11/14` CLEAR, `2/8` AMBIGUOUS, `3/3` OUT, `0/3` UNSUPPORTED, `1/1` FLEX, `1.58 s` / `1577.2 ms` avg TTFT, `6.53 tok/s`) vs `Q3_K_M` (`100%` JSON, `11/14` CLEAR, `4/8` AMBIGUOUS, `3/3` OUT, `0/3` UNSUPPORTED, `1/1` FLEX, `2.05 s` / `2050.8 ms` avg TTFT, `6.11 tok/s`). **Baseline failed the gate; the 29 prompts are retired as a sealed set; model bake-off is skipped (`Qwen 2.5-1.5B-Instruct` stays).**
+* [x] **Phase 0 Sign-Off Gate:** **Signed off with conditions** — conditions below (`SkillRegistry`-driven router + slot gate + `tool_unsupported`, optional GBNF parameters, confidence gate, UI chips, **fresh** sealed 40-prompt `repack=OFF` Q4-vs-Q3 end-to-end latency/accuracy gate run after those components are built, persisted onboarding prompt-state cache, `>=15 tok/s` flagged unverified, and pre-Task 4.4 summarization latency gate) become mandatory exit criteria of **Phase 1 Task 8** and **Pre-Task 4.4**.
 
-### Phase 1: Core Framework & Engine (Weeks 3–5)
-* [ ] Replace `com.google.mediapipe:tasks-vision` with plain LiteRT (`com.google.ai.edge.litert`) for segmentation (first Phase 1 task).
-* [ ] Move `selfie_multiclass_256x256.tflite` out of the base APK into `:ai_model_pack` (PAD) / SAF storage.
-* [ ] Enable R8 (`isMinifyEnabled = true`, `isShrinkResources = true`) and re-time release builds on physical hardware.
-* [ ] Redefine NFR-04 (base APK size vs. Play download size), since the plan's own native components (`llama` ~32 MB + minimal OpenCV ~7 MB + bundled ML Kit ~10 MB) already exceed 35 MB.
-* [ ] Reconcile Min/Target SDK between NFR-05 (Min 26 / Target 35) and the live project tracker (Min 28 / Target 37).
-* [ ] Set up clean multi-module Gradle architecture with R8 configuration.
-* [ ] Implement `LlmEngine` interface and `LlamaCppEngine` JNI bridge.
-* [ ] Implement GBNF grammar generator and Kotlin `SkillValidator`.
-* [ ] Build model delivery module (PAD listener + SAF file importer with SHA-256 validation).
+### 14.1 Phase 0 Exit Review Audit
+
+#### A. Consolidated Library & Model Decision Matrix
+
+| Component | Decision | APK Contribution (`arm64-v8a` release) | `INTERNET` / Telemetry Status | 16 KB ELF Alignment (`PT_LOAD`) | License | Verified By |
+| :--- | :--- | :--- | :--- | :--- | :--- | :--- |
+| **`llama.cpp`** (`libai-chat.so` + `libomp.so`) | **Keep** | **`10.09 MiB` (`10,577,032` B) MEASURED** (`libai-chat.so` `9,594,896` B + `libomp.so` `982,136` B) | **Clean (Verified)** — zero manifest permissions/services | **Verified `0x4000` (16 KB)** | MIT | Spike 1, Spike 2 |
+| **LiteRT (`com.google.ai.edge.litert`)** *(replaces Spike 3 `mediapipe:tasks-vision:1.3.0`)* | **Replace `tasks-vision`** (Drop `tasks-vision` `15.80 MiB` `.so` + telemetry) | **ESTIMATED `~3.0–5.0 MiB`** *(Spike 3 `libmediapipe_tasks_jni.so` was `16,562,200` B / `15.80 MiB` **MEASURED**)* | **UNVERIFIED for LiteRT AAR** *(Spike 3 `tasks-vision` pulled `INTERNET` + `datatransport`, stripped via `tools:node="remove"`)* | **UNVERIFIED for LiteRT `.so`** *(`libmediapipe_tasks_jni.so` was `0x4000`)* | Apache 2.0 | Spike 3 (`tasks-vision` prototype only) |
+| **Segmenter Model** (`selfie_multiclass_256x256.tflite`) | **Keep (move to separate install-time asset pack)** | **`15.61 MiB` (`16,371,837` B) MEASURED** currently in base APK $\rightarrow$ **`0 B` base APK** once moved to `:image_model_pack` (`install-time` PAD pack) | **N/A** (static data asset) | **N/A** (non-ELF `.tflite`) | Apache 2.0 | Spike 3 |
+| **OpenCV Minimal (`4.10.0`: `photo` + `imgproc`)** | **Keep** | **ESTIMATED `~7.0–8.0 MiB`** | **ESTIMATED clean** (custom source NDK build; **UNVERIFIED**) | **UNVERIFIED** (must compile with `-Wl,-z,max-page-size=16384`) | Apache 2.0 | Unverified (Phase 2) |
+| **ML Kit Text Recognition Latin (Bundled)** | **Keep (provisional)** | **ESTIMATED `~10.0 MiB`** | **UNVERIFIED (High Risk)** — Google AAR may bundle `INTERNET` / `datatransport` | **UNVERIFIED** | Google APIs ToS | Unverified (Phase 2) |
+| **Apache PDFBox-Android (`2.0.27.0`)** | **Keep** | **ESTIMATED `~4.0–6.0 MiB`** (DEX + fonts/CMaps) | **ESTIMATED clean** (**UNVERIFIED** via manifest merge) | **N/A** (pure Java/Android, unless transitive `.so` added) | Apache 2.0 | Unverified (Phase 2) |
+| **Requery SQLite (`com.github.requery:sqlite-android:3.49.0`)** | **Keep (direct API; drop Room)** *(pin `3.49.0` via JitPack; consider vendoring AAR)* | **`+2.46 MiB` (`+2,578,952` B) MEASURED** Spike 4 delta (`1,836,232` B / `1.75 MiB` `libsqlite3x.so` + `requery` & temporary Room `2.8.5` DEX) | **Clean (Verified)** — AAR manifest has only `minSdkVersion="21"` | **Verified `0x4000` (16 KB)** on `arm64-v8a` & `x86_64`; runs natively on API 35 `16384` B emulator | Apache 2.0 | Spike 4 |
+| **Play Asset Delivery (`asset-delivery:2.2.2` + `:ai_model_pack`)** | **Keep** | **MEASURED within `31.38 MiB` (`32,901,143` B) Spike 2 baseline APK** (isolated PAD-only DEX delta not measured separately; packs stay outside base APK) | **Clean (Verified)** — merged release manifest has no `INTERNET` | **N/A** (pure AAR, no `.so`) | Google Play Core ToS | Spike 2 |
+| **Qwen 2.5-1.5B-Instruct (GGUF)** | **Keep (Default Brain)** | **`0 B` base APK** (PAD/SAF: **`881.6 MiB` (`924,455,968` B) MEASURED** for `q3_k_m`; **`1065.6 MiB` (`1,117,320,736` B) MEASURED** for `Q4_K_M`) | **N/A** (static GGUF weights) | **N/A** (non-ELF `.gguf`) | Apache 2.0 | Spike 1, 2 & 5 (`q3_k_m` & `Q4_K_M`) |
+| **Qwen 2.5-3B-Instruct (GGUF)** | **Keep (v1.1 / Tier 2 optional)** | **`0 B` base APK** (PAD/SAF: **ESTIMATED `~1.95 GiB`**) | **N/A** | **N/A** | Tongyi Qianwen License | Unverified (v1.1) |
+
+#### B. Amount-Range Query Gap (`"Find all amounts over $5,000"`)
+* **Gap identified:** Section 4.1 shows `"Find all amounts over $5,000 and summarize."`, while Section 9.3 restricts `skill_search_document` to `search_type: "exact" | "regex"`. FTS5 inverted indexes only match discrete normalized tokens (`amt_usd_5000`, `amt_usd_10000`) and **cannot** evaluate numeric inequalities (`> 5000`).
+* **Options (choose before Phase 2 / Epic 4):**
+  1. **Recommended Design (Phase 2 side table + extended tool):** Maintain a relational table `doc_amounts(id INTEGER PRIMARY KEY, doc_id INTEGER, page_num INTEGER, raw_text TEXT, currency TEXT, value_cents INTEGER)` populated during document ingestion alongside FTS5, and extend the skill + GBNF grammar to `skill_search_document(query: string?, search_type: "exact" | "regex" | "amount_range", min_amount: number?, max_amount: number?, currency: string?)` validated by `SkillValidator`.
+  2. **MVP v1.0 Scope Trim Alternative:** Drop/replace the `"over $5,000"` example in Section 4.1 with an exact/regex amount query (e.g., `"Find all references to $10,000"` or `"Extract all dollar amounts"`) and defer `amount_range` to v1.1.
+
+#### C. Recomputed NFR-02 Memory Budget & Provisional Quant Choice (`use_extra_bufts = false`)
+* **Measured Origin of Anonymous RAM & Effect of `use_extra_bufts = false`:** Spike 5 proved `1,058.6 MiB NatHeap` / `1,103.3 MiB RssAnon` came from default ARM NEON/KleidiAI weight repacking (`use_extra_bufts = true`), while the `n_ctx = 2048` KV cache is `~56 MiB` and `freeContextOnly()` releases `~125 MiB PSS` / `~127 MiB RssAnon`. Spike 5b proved on a release build (`Q4_K_M`, `n_ctx=2048, n_batch=512`) that setting **`use_extra_bufts = false`** drops post-load `RssAnon` from `1,138.5 MiB` to **`100.9 MiB`** (`-1,037.6 MiB`, keeping weights in `1,123.8 MiB` evictable `RssFile`) and loads `2.75x` faster (`3.47 s` vs `9.54 s`), at the cost of slower cold prefill (`~830` tokens in **`42.0 s`**, `~19.7 tok/s`) and **`1.39 s` warm TTFT** (`0` margin below `1.4 s`). Persisting the `22.79 MiB` evaluated prompt state to disk during onboarding (key: `(model SHA-256, prompt hash, n_ctx, llama.cpp version)`) reduces post-eviction restore cost to **`77.0 ms`**.
+* **6 GB Device (`VmHWM <= 1,741 MiB`) Verdict (Fresh-Process Release Build, Combined LLM + 12 MP Passport with `FREE_CTX`):**
+  * **`Q4_K_M` + `repack=false` (`1,065.6 MiB` — Provisional Default):** `Peak Total PSS = 1,271.2 MiB` (`469.8 MiB` margin), `Peak RssAnon = 277.3 MiB`, **`Peak VmHWM = 1,359.3 MiB`** (`381.7 MiB` headroom below `1,741 MiB`). Leaves ample memory for OpenCV/ML Kit/PDFBox. In Spike 5c (`repack=OFF`), `Q4_K_M` beat `Q3_K_M` on TTFT (`1.58 s` vs `2.05 s`) and decode (`6.53` vs `6.11 tok/s`) while tying CLEAR (`11/14`) and trailing AMBIGUOUS (`2/8` vs `4/8`); final quant lock happens in Phase 1 Task 8 after the `SkillRegistry` pre-router and slot gate land.
+  * **`Q4_K_M` + `repack=true` (`1,065.6 MiB`):** `Peak Total PSS = 1,696.4 MiB`, `Peak RssAnon = 1,295.0 MiB`, **`Peak VmHWM = 1,725.5 MiB`** (only `15.5 MiB` margin — unsafe once OCR/PDFBox are active).
+  * **`Q3_K_M` + `repack=false` (`881.6 MiB` — Co-Evaluated Candidate / Low-RAM Fallback):** `Peak Total PSS = 1,142.6 MiB`, `Peak RssAnon = 243.8 MiB`, **`Peak VmHWM = 1,194.9 MiB`** (`546.1 MiB` margin). In Spike 5c (`repack=OFF`), `Q3_K_M` scored `11/14` CLEAR and `4/8` AMBIGUOUS at `2.05 s` avg TTFT (`6.11 tok/s`); re-evaluated against `Q4_K_M` in Phase 1 Task 8 on the fresh sealed 40-prompt set.
+
+#### D. Unverified Claims Register & Verification Plan
+
+| Unverified Claim | Risk | Smallest Verification Test | Timing Gate |
+| :--- | :--- | :--- | :--- |
+| **Task 8 `SkillRegistry` + pre-router + slot gate + optional params + confidence gate + chips achieving `>=90%` skill, `>=75%` ambig, and `<= 1.4 s` end-to-end command latency (NFR-03) on `Q4_K_M` vs `Q3_K_M` (`repack=OFF`)** | High | Build the ordered Task 8 ladder first (with `tool_unsupported`), then benchmark BOTH `Q4_K_M` and `Q3_K_M` (`repack=OFF`) on a **fresh** user-written sealed **40-prompt set (`>=16` ambiguous)** on Redmi (the 29 Spike 5c prompts are retired); lock quant or promote deterministic keyword router + UI chips as primary. | **Phase 1 Task 8 Exit Gate** *(Condition of Phase 0 sign-off)* |
+| **`>= 15 tok/s` decode on Snapdragon 778G / A78** | Medium | Run release benchmark on Snapdragon 778G+ device (currently an **UNVERIFIED projection** from `6.24–6.52 tok/s` on `SM7125`). | **Phase 4 / Hardware Matrix** |
+| **Summarization latency & token-budget chunking (`n_ctx=2048` cannot hold 8 pages; `repack=OFF` prefill `~19.7 tok/s`)** | High | Measure end-to-end prefill + decode latency on 1,200-token chunks & 8-page synthetic PDF (`Q4_K_M repack=OFF`) on Redmi to set chunk size and UX limits. | **Pre-Task 4.4 Gate** *(inside Phase 2 before Task 4.4)* |
+| **LiteRT (`com.google.ai.edge.litert`) APK size, 16 KB ELF, & latency** | High | Swap `tasks-vision` $\rightarrow$ `litert` in `ImageSegmenterEngine`, check `verifyReleaseNoInternetPermission`, `verifyRelease16KbAlignment`, APK delta, and 12 MP latency on Redmi. | **First task of Phase 1** |
+| **Minimal OpenCV (`4.10.0` `photo`+`imgproc`) size & 16 KB ELF** | Medium | Cross-compile minimal OpenCV with NDK 30 (`-Wl,-z,max-page-size=16384`), verify `readelf -lW` (`0x4000`), check stripped `arm64-v8a` `.so` size (`< 8 MB`), run 1 ROI inpaint test. | **Inside Phase 2** (Task 3.3) |
+| **ML Kit Bundled OCR size, `INTERNET`/telemetry, 16 KB ELF & accuracy** | High | Add `mlkit:text-recognition` in a spike PR, run `:app:assembleRelease` (`verifyReleaseNoInternetPermission`, `verifyRelease16KbAlignment`), measure APK diff, OCR 3 scanned docs on Redmi. | **Inside Phase 2** (before Task 4.3 commit; fallback OCR if blocked) |
+| **PDFBox-Android (`2.0.27.0`) memory & latency on large PDFs** | Medium | Extract a 100-page / 20 MB digital PDF via `PDDocument` (`setupTempFileOnly`) on Redmi and log `Dalvik Heap` / `Total PSS`. | **Inside Phase 2** (Task 4.2) |
+| **Combined `LLM + Image + OCR` sequential memory in 6 GB ceiling** | High | Run sequential 10-turn session (SLM + 12 MP LiteRT + ML Kit OCR) on Redmi / 6 GB device and verify peak `VmHWM` / `Total PSS <= 1.7 GB`. | **Inside Phase 2** (end of Epic 4) & **Phase 4 hardening** |
+
+#### E. Size Budget That Adds Up (Base APK vs. Play Download Size)
+
+* **Current Measured Spike 4/5 Release APK (`arm64-v8a`, R8 OFF): `73,893,722` B (`70.47 MiB` pre-Spike 5)**
+  * Unminified `classes*.dex`: `27,890,008` B (`26.60 MiB`)
+  * `llama.cpp` (`libai-chat.so` `9.15 MiB` + `libomp.so` `0.94 MiB`): `10,577,032` B (`10.09 MiB`)
+  * `mediapipe:tasks-vision` (`libmediapipe_tasks_jni.so`, **to be removed**): `16,562,200` B (`15.80 MiB`)
+  * `selfie_multiclass_256x256.tflite` (**to be moved to `:image_model_pack` install-time pack**): `16,371,837` B (`15.61 MiB`)
+  * `requery:3.49.0` (`libsqlite3x.so`): `1,836,232` B (`1.75 MiB`)
+  * `libandroidx.graphics.path.so` (`0.01 MiB`) + `res`/`resources.arsc`/`baseline.prof`/ZIP (`0.61 MiB`): `~0.62 MiB`
+  * *Check:* `26.60 + 10.09 + 15.80 + 15.61 + 1.75 + 0.62 = 70.47 MiB` (exact).
+* **Target v1.0 Size Budget (`arm64-v8a`, R8 ON, zero model weights in base APK):**
+  1. **Base APK (`<= 50 MiB` redefined NFR-04 ceiling):**
+     * R8-minified DEX + resources (Compose + PAD + Requery + PDFBox; Room & `tasks-vision` removed): **ESTIMATED `~8.0–12.0 MiB`**
+     * `llama.cpp` (`libai-chat.so` + `libomp.so`): **`10.09 MiB` MEASURED**
+     * `requery:3.49.0` (`libsqlite3x.so`): **`1.75 MiB` MEASURED**
+     * `LiteRT` native runtime: **ESTIMATED `~3.0–5.0 MiB`**
+     * `OpenCV Minimal` (`photo` + `imgproc`): **ESTIMATED `~7.0–8.0 MiB`**
+     * `ML Kit Text Recognition Latin (Bundled)`: **ESTIMATED `~10.0 MiB`**
+     * **Base APK Sum:** **`~39.8–46.8 MiB`** (within `50 MiB` ceiling; `~29.8–36.8 MiB` if ML Kit is placed in an on-demand pack).
+  2. **Install-Time Asset Pack (`:image_model_pack`, outside base APK):**
+     * `selfie_multiclass_256x256.tflite`: **`15.61 MiB` MEASURED** (delivered automatically at install time without bloating base APK or coupling to the 1 GB LLM pack).
+  3. **Play Fast-Follow Asset Pack (`:ai_model_pack`, outside base APK):**
+     * `Qwen 2.5-1.5B-Instruct` (`Q3_K_M` **`881.6 MiB` MEASURED** or `Q4_K_M` **`1,065.6 MiB` MEASURED**).
+  4. **Total Device Install + Fast-Follow Footprint:** Base APK (`~39.8–46.8 MiB`) + `:image_model_pack` (`15.61 MiB`) + `:ai_model_pack` (`881.6–1,065.6 MiB`) = **`~937–1,128 MiB` (~0.94–1.13 GiB)** *(compressed Play download transfer is slightly lower; SAF sideloaded users import `.gguf` separately)*.
+
+### Phase 0 Conditional Sign-Off Gates $\rightarrow$ Mapped to Phase 1 Task 8 & Phase 2 Pre-Task 4.4
+* **Phase 0 is signed off with conditions.** All SLM conditions become mandatory exit criteria of **Phase 1 Task 8** below (and document chunking/latency becomes a pre-gate before **Task 4.4**).
+
+### Phase 1: Core Framework & Engine (Weeks 3–5) — Ordered Task List
+1. [ ] **Migrate segmentation from `com.google.mediapipe:tasks-vision` to plain LiteRT (`com.google.ai.edge.litert`)** (first Phase 1 task; verify `verifyReleaseNoInternetPermission`, `verifyRelease16KbAlignment`, APK delta, and $<2.0$s 12 MP latency on Redmi).
+2. [ ] **Move `selfie_multiclass_256x256.tflite` (`15.61 MiB`) out of `app/src/main/assets/` into a dedicated small install-time asset pack (`:image_model_pack`, NOT `:ai_model_pack`)** and wire LiteRT to load it from asset/pack storage.
+3. [ ] **Remove `androidx.room` dependencies and temporary Spike 4 Room code**; pin `com.github.requery:sqlite-android:3.49.0` (consider vendoring the AAR in-repo for offline reproducibility).
+4. [ ] **Enable R8 (`isMinifyEnabled = true`, `isShrinkResources = true`)** with keep rules for `llama.cpp`, `requery`, and `LiteRT`, and re-verify release APK size and Redmi runtime.
+5. [ ] **Add `Verify16KbAlignmentTask` (`verifyRelease16KbAlignment`) to `app/build.gradle.kts`** wired to `assembleRelease`, `bundleRelease`, `packageRelease`, and `check` so any release `.so` with `PT_LOAD` alignment `< 0x4000` fails the build.
+6. [ ] **Reconcile NFR-04 and NFR-05** (Base APK $\le 50$ MiB vs. Play download `~0.94–1.12 GiB`; lock `minSdk = 28` / `targetSdk = 37`).
+7. [ ] **Set up clean multi-module Gradle architecture** (`:core:common`, `:core:storage`, `:core:modeldelivery`, `:engine:llm`, `:engine:image`, `:engine:document`, `:domain:skills`, `:feature:studio`):
+   * **Move production code into target modules:** Migrate `LlmEngine`/`LlamaCppEngine`/native `ai_chat` into `:engine:llm`; `ModelDeliveryManager`/`PadModelDeliveryManager`/`SafModelImporter`/`PadPackInspector` into `:core:modeldelivery`; `ImageSegmenterEngine`/`CanvasTransformTool` into `:engine:image`; `MemoryTelemetry` into `:core:common`; `PassportPhotoSkill` into `:domain:skills`; `AmountQueryNormalizer`/FTS5 indexers into `:core:storage` / `:engine:document`.
+   * **Delete spike-only code:** Remove throwaway spike artifacts (temporary `Spike4RoomTest` / Room scaffolding, ad-hoc spike glue).
+   * **Keep Spike Lab & test harnesses as a `debug`-only tool:** Move `SpikeLabScreen`, `SpikeTab`, spike UI sections, synthetic fixture generators, and benchmark runners into `debug` source sets (`src/debug/`) so release APKs contain zero Spike Lab UI or benchmark harnesses.
+8. [ ] **Implement `:domain:skills` `SkillRegistry` + `:engine:llm` (`LlmEngine`, `LlamaCppEngine` with `use_extra_bufts=false`, `evictKvCache()`, registry-generated prompt/GBNF w/ optional params & `tool_unsupported`, `SkillValidator`) — Mandatory Phase 0 Conditional Exit Criteria:**
+   * **Onboarding disk-persisted prompt state:** Pre-evaluate and persist the `22.79 MiB` registry-generated system-prompt state (`llama_state_seq_get_data`) to disk during onboarding / post-model-download, keyed by **`(model SHA-256, prompt hash, n_ctx, llama.cpp version)`**, restoring in `~77 ms` instead of `42.9–55.8 s` cold prefill at `repack=OFF`.
+   * **Ordered Task 8 implementation ladder (build in this exact sequence BEFORE running the sealed 40-prompt test):**
+     1. **`SkillRegistry` (`:domain:skills`) + Kotlin pre-router + slot-completeness gate + `tool_unsupported`:** Single source of truth per skill (keywords/synonyms incl. Hinglish, required/optional slots with defaults, allowed values, color-name $\rightarrow$ hex & passport preset tables, unsupported notes). Drives deterministic pre-routing, slot-completeness checking (deciding whether to ask for clarification or decline via `tool_unsupported`), and prompt/GBNF generation.
+     2. **Optional GBNF parameters + Kotlin defaults:** Generate compact GBNF grammars from `SkillRegistry` where non-required parameters are optional (`~15`-token outputs) and `SkillValidator` populates canonical Kotlin defaults.
+     3. **Skill-token confidence gate:** Reject low-confidence SLM dispatches and escalate to clarification.
+     4. **UI action / refinement chips:** Surface structured clarification and refinement chips in Compose.
+   * **Sealed 40-prompt `repack=OFF` Q4-vs-Q3 gate (runs AFTER the 4-step ladder above is built):** Because the 29 Spike 5c prompts failed baseline (`Q4` `11/14` CLEAR, `2/8` AMBIGUOUS, `1.58 s` avg TTFT; `Q3` `11/14` CLEAR, `4/8` AMBIGUOUS, `2.05 s` avg TTFT) and are now **retired**, run a **fresh** user-written **sealed 40-prompt test set (`>= 16` ambiguous)** on the complete Task 8 pipeline (`repack=OFF`) for **BOTH `Q4_K_M` and `Q3_K_M`**. Model bake-off is **skipped** (`Qwen 2.5-1.5B-Instruct` stays). **Pass criteria: skill accuracy `>= 90%`, ambiguous accuracy `>= 75%`, and end-to-end command latency `<= 1.4 s` (restated NFR-03).**
+   * **Fallback path:** If the 1.5B SLM + Task 8 ladder still misses `>= 90%` skill or `>= 75%` ambiguous, promote the **deterministic `SkillRegistry` keyword router + slot gate + UI action chips as the primary dispatch path**.
+9. [ ] **Implement `:core:modeldelivery` and `:core:storage`** (PAD listener, SAF `.gguf` importer with SHA-256 verification, `SessionCacheManager`, and direct `requery` FTS5 store with `AmountQueryNormalizer`).
 
 ### Phase 2: Studio Tools & Pipelines (Weeks 6–8)
 * [ ] Implement `engine:image` (LiteRT segmentation, Canvas compositing, minimal OpenCV inpainting).
@@ -490,21 +730,25 @@ flowchart TD
 
 ## 17. Development Tasks for Coding Agents
 
-### Epic 1: Model Engine & Inference (`:engine:llm`)
+### Epic 1: Model Engine, Registry & Inference (`:engine:llm`, `:domain:skills`)
 * **Task 1.1:** Set up CMake and Android NDK build scripts to compile `llama.cpp` for `arm64-v8a` with ARM NEON and FP16 flags. Include R8 proguard rules.
-* **Task 1.2:** Write JNI wrapper functions (`nativeInit`, `nativeGenerateWithGrammar`, `nativeEvictKvCache`, `nativeRelease`).
-* **Task 1.3:** Implement `LlmEngine` interface and `LlamaCppEngine` Kotlin class with thread-safe Mutex and flow streaming.
-* **Task 1.4:** Build GBNF grammar generator utility that converts Kotlin `@Serializable` data class schemas into valid GBNF grammar strings.
-* **Task 1.5:** Implement `SkillValidator` to enforce range checks, allowed enum values, and color string verification on parsed JSON.
+* **Task 1.2:** Write JNI wrapper functions (`nativeInit` with `use_extra_bufts=false`, `nativeGenerateWithGrammar`, `nativeFreeContextOnly`, `nativeSavePromptState`, `nativeRestorePromptState`, `nativeRelease`).
+* **Task 1.3:** Implement `SkillRegistry` in `:domain:skills` as the **single source of truth per skill**: keywords/synonyms (including Hinglish), required/optional slots with defaults, allowed values, color-name $\rightarrow$ hex and passport preset tables, and unsupported notes. `SkillRegistry` drives:
+  1. `SkillPreRouter` (deterministic Kotlin keyword/synonym pre-router and obvious out-of-scope rejection),
+  2. `SlotCompletenessGate` (checks required slots and decides deterministically whether to dispatch, call `tool_ask_clarification`, or decline via `tool_unsupported`), and
+  3. Prompt/GBNF generation (producing the `[AVAILABLE SKILLS]` / examples prompt block and compact GBNF including `tool_unsupported`).
+* **Task 1.4:** Implement `LlmEngine` interface and `LlamaCppEngine` Kotlin class (`Qwen 2.5-1.5B-Instruct`, model bake-off skipped) with thread-safe Mutex, flow streaming, onboarding disk persistence of evaluated prompt KV state keyed by `(model SHA-256, prompt hash, n_ctx, llama.cpp version)`, and Phase 1 Task 8 exit criteria (runs **after** the Task 8 ladder is built on a fresh sealed 40-prompt `repack=OFF` set: `>=90%` skill, `>=75%` ambiguous, `<=1.4 s` end-to-end command latency).
+* **Task 1.5:** Build registry-driven GBNF grammar & prompt generator that converts `SkillRegistry` schemas into compact GBNF grammars where **non-required skill parameters are optional** (targeting `~15`-token outputs), enforces `>=2` options for `tool_ask_clarification`, and includes **`tool_unsupported`**.
+* **Task 1.6:** Implement `SkillValidator` (backed by `SkillRegistry` + `SlotCompletenessGate`) to **populate canonical Kotlin defaults for omitted optional parameters**, normalize color-name $\rightarrow$ hex and passport presets, enforce range checks and allowed enum values, apply the skill-token confidence gate, and route incomplete/ambiguous/unsupported calls to `tool_ask_clarification`, `tool_unsupported`, or UI action chips.
 
 ### Epic 2: Model Delivery & Storage (`:core:modeldelivery`, `:core:storage`)
 * **Task 2.1:** Implement `PlayAssetDeliveryManager` listening to `fast-follow` download states using Android Play Core.
 * **Task 2.2:** Build `SafModelImporter` allowing users to select a `.gguf` file via `ActivityResultContracts.OpenDocument`, copying it with SHA-256 integrity verification.
 * **Task 2.3:** Implement `SessionCacheManager` managing staging directories in `cacheDir` and handling non-destructive file saving via SAF `CreateDocument`.
-* **Task 2.4:** Integrate `io.requery:sqlite-android` and configure Room database with FTS5 virtual tables.
+* **Task 2.4:** Integrate `com.github.requery:sqlite-android:3.49.0` (pinned via JitPack; consider vendoring AAR in-repo) using the **direct `SQLiteOpenHelper` / `SQLiteDatabase` API** with FTS5 virtual tables and `AmountQueryNormalizer` (Room dropped from FTS5 scope per Spike 4).
 
 ### Epic 3: Image Studio Tools (`:engine:image`, `:domain:skills`)
-* **Task 3.1:** Integrate plain LiteRT (`com.google.ai.edge.litert`) image segmentation using the Selfie Multiclass TFLite model (loaded via PAD / SAF storage).
+* **Task 3.1:** Integrate plain LiteRT (`com.google.ai.edge.litert`) image segmentation using the Selfie Multiclass TFLite model (loaded from a dedicated small `install-time` asset pack `:image_model_pack`, not `:ai_model_pack`).
 * **Task 3.2:** Implement `CanvasTransformTool` for background compositing, aspect ratio cropping (1:1, 3:5), and scaling.
 * **Task 3.3:** Compile minimal OpenCV Android `.so` (photo + imgproc) and implement `OpenCvInpaintingTool` for classical patch-cloning.
 * **Task 3.4:** Implement `PassportPhotoSkill` orchestrating segmentation, background color fill, cropping, and binary-search JPEG compression (max 7 iters), plus production quality/geometry rules:
@@ -517,7 +761,7 @@ flowchart TD
 * **Task 4.1:** Build `SaxDocxExtractor` using Android `XmlPullParser` to stream text, headers, and tables from `word/document.xml`.
 * **Task 4.2:** Integrate `PDFBox-Android` for native digital text and metadata extraction.
 * **Task 4.3:** Build `PdfRendererOcrBridge` rendering individual PDF pages to Bitmaps and passing them to bundled `MlKitTextRecognition`.
-* **Task 4.4:** Implement `DocumentSummarySkill` managing single-shot summarization and hierarchical chunking for documents $>8$ pages.
+* **Task 4.4 (Pre-Gate + Implementation):** **Gate before implementation:** Run a summarization latency benchmark on `Redmi Note 10 Lite` (`Q4_K_M repack=OFF`, `~19.7 tok/s` prefill) because **`n_ctx = 2048` cannot hold 8 pages**; determine safe per-pass token chunk size and progress UX. Then implement `DocumentSummarySkill` managing single-chunk vs. hierarchical token-budget summarization.
 * **Task 4.5:** Implement `SmartPatchSkill` generating contextual diffs and one-tap copyable replacement text blocks.
 
 ### Epic 5: Presentation & Workspace UI (`:feature:studio`)

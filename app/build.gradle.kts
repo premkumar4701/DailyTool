@@ -12,6 +12,7 @@ import javax.xml.parsers.DocumentBuilderFactory
 plugins {
     alias(libs.plugins.android.application)
     alias(libs.plugins.kotlin.compose)
+    alias(libs.plugins.ksp)
 }
 
 android {
@@ -180,6 +181,10 @@ dependencies {
     implementation(libs.play.asset.delivery)
     implementation(libs.play.asset.delivery.ktx)
     implementation(libs.mediapipe.tasks.vision)
+    implementation(libs.requery.sqlite.android)
+    implementation(libs.androidx.room.runtime)
+    implementation(libs.androidx.room.ktx)
+    ksp(libs.androidx.room.compiler)
     testImplementation(libs.junit)
     androidTestImplementation(platform(libs.androidx.compose.bom))
     androidTestImplementation(libs.androidx.compose.ui.test.junit4)

@@ -47,6 +47,14 @@ static common_batch                       g_batch;
 static common_chat_templates_ptr          g_chat_templates;
 static common_sampler                   * g_sampler;
 
+static int                                g_n_ctx   = DEFAULT_CONTEXT_SIZE;
+static int                                g_n_batch = BATCH_SIZE;
+static float                              g_temp    = DEFAULT_SAMPLER_TEMP;
+static std::string                        g_grammar_str;
+static std::vector<uint8_t>               g_saved_sys_state;
+static llama_pos                          g_saved_sys_pos = 0;
+static std::vector<common_chat_msg>       g_saved_chat_msgs;
+
 extern "C"
 JNIEXPORT void JNICALL
 Java_com_arm_aichat_internal_InferenceEngineImpl_init(JNIEnv *env, jobject /*unused*/, jstring nativeLibDir) {
@@ -71,16 +79,23 @@ Java_com_arm_aichat_internal_InferenceEngineImpl_init(JNIEnv *env, jobject /*unu
 
 extern "C"
 JNIEXPORT jint JNICALL
-Java_com_arm_aichat_internal_InferenceEngineImpl_load(JNIEnv *env, jobject, jstring jmodel_path) {
+Java_com_arm_aichat_internal_InferenceEngineImpl_loadWithOptions(
+        JNIEnv *env,
+        jobject,
+        jstring jmodel_path,
+        jboolean use_extra_bufts
+) {
     if (ggml_backend_reg_count() == 0) {
         LOGe("%s: No GGML backends registered! Ensure native libs are extracted.", __func__);
         return 2;
     }
 
     llama_model_params model_params = llama_model_default_params();
+    model_params.use_extra_bufts = static_cast<bool>(use_extra_bufts);
 
     const auto *model_path = env->GetStringUTFChars(jmodel_path, 0);
-    LOGd("%s: Loading model from: \n%s\n", __func__, model_path);
+    LOGd("%s: Loading model (use_extra_bufts=%d) from: \n%s\n",
+         __func__, (int) model_params.use_extra_bufts, model_path);
 
     auto *model = llama_model_load_from_file(model_path, model_params);
     env->ReleaseStringUTFChars(jmodel_path, model_path);
@@ -91,7 +106,17 @@ Java_com_arm_aichat_internal_InferenceEngineImpl_load(JNIEnv *env, jobject, jstr
     return 0;
 }
 
-static llama_context *init_context(llama_model *model, const int n_ctx = DEFAULT_CONTEXT_SIZE) {
+extern "C"
+JNIEXPORT jint JNICALL
+Java_com_arm_aichat_internal_InferenceEngineImpl_load(JNIEnv *env, jobject thiz, jstring jmodel_path) {
+    return Java_com_arm_aichat_internal_InferenceEngineImpl_loadWithOptions(env, thiz, jmodel_path, JNI_TRUE);
+}
+
+static llama_context *init_context(
+        llama_model *model,
+        const int n_ctx = DEFAULT_CONTEXT_SIZE,
+        const int n_batch = BATCH_SIZE
+) {
     if (!model) {
         LOGe("%s: model cannot be null", __func__);
         return nullptr;
@@ -101,7 +126,7 @@ static llama_context *init_context(llama_model *model, const int n_ctx = DEFAULT
     const int n_threads = std::max(N_THREADS_MIN, std::min(N_THREADS_MAX,
                                                      (int) sysconf(_SC_NPROCESSORS_ONLN) -
                                                      N_THREADS_HEADROOM));
-    LOGi("%s: Using %d threads", __func__, n_threads);
+    LOGi("%s: Using %d threads (n_ctx=%d, n_batch=%d)", __func__, n_threads, n_ctx, n_batch);
 
     // Context parameters setup
     llama_context_params ctx_params = llama_context_default_params();
@@ -111,8 +136,8 @@ static llama_context *init_context(llama_model *model, const int n_ctx = DEFAULT
              __func__, trained_context_size, n_ctx);
     }
     ctx_params.n_ctx = n_ctx;
-    ctx_params.n_batch = BATCH_SIZE;
-    ctx_params.n_ubatch = BATCH_SIZE;
+    ctx_params.n_batch = n_batch;
+    ctx_params.n_ubatch = n_batch;
     ctx_params.n_threads = n_threads;
     ctx_params.n_threads_batch = n_threads;
     auto *context = llama_init_from_model(g_model, ctx_params);
@@ -122,21 +147,82 @@ static llama_context *init_context(llama_model *model, const int n_ctx = DEFAULT
     return context;
 }
 
-static common_sampler *new_sampler(float temp) {
-    common_params_sampling sparams;
-    sparams.temp = temp;
-    return common_sampler_init(g_model, sparams);
+static common_sampler *new_sampler(float temp, const std::string &grammar_str = "") {
+    try {
+        common_params_sampling sparams;
+        sparams.temp = temp;
+        if (!grammar_str.empty()) {
+            sparams.grammar = common_grammar(COMMON_GRAMMAR_TYPE_USER, grammar_str);
+        }
+        return common_sampler_init(g_model, sparams);
+    } catch (const std::exception &e) {
+        LOGe("%s: failed to initialize sampler/grammar: %s", __func__, e.what());
+        return nullptr;
+    }
 }
 
 extern "C"
 JNIEXPORT jint JNICALL
 Java_com_arm_aichat_internal_InferenceEngineImpl_prepare(JNIEnv * /*env*/, jobject /*unused*/) {
-    auto *context = init_context(g_model);
+    g_n_ctx = DEFAULT_CONTEXT_SIZE;
+    g_n_batch = BATCH_SIZE;
+    g_temp = DEFAULT_SAMPLER_TEMP;
+    g_grammar_str.clear();
+    auto *context = init_context(g_model, g_n_ctx, g_n_batch);
     if (!context) { return 1; }
     g_context = context;
     g_batch = common_batch(context);
     g_chat_templates = common_chat_templates_init(g_model, "");
-    g_sampler = new_sampler(DEFAULT_SAMPLER_TEMP);
+    g_sampler = new_sampler(g_temp, g_grammar_str);
+    return g_sampler ? 0 : 2;
+}
+
+extern "C"
+JNIEXPORT jint JNICALL
+Java_com_arm_aichat_internal_InferenceEngineImpl_prepareWithConfig(
+        JNIEnv *env,
+        jobject /*unused*/,
+        jint n_ctx,
+        jint n_batch,
+        jfloat temp,
+        jstring jgrammar
+) {
+    if (g_model == nullptr) { return 1; }
+    if (g_sampler != nullptr) {
+        common_sampler_free(g_sampler);
+        g_sampler = nullptr;
+    }
+    g_batch = common_batch();
+    if (g_context != nullptr) {
+        llama_free(g_context);
+        g_context = nullptr;
+    }
+
+    g_n_ctx = n_ctx > 0 ? static_cast<int>(n_ctx) : DEFAULT_CONTEXT_SIZE;
+    g_n_batch = n_batch > 0 ? static_cast<int>(n_batch) : BATCH_SIZE;
+    g_temp = static_cast<float>(temp);
+    if (jgrammar != nullptr) {
+        const char *gstr = env->GetStringUTFChars(jgrammar, nullptr);
+        g_grammar_str = gstr ? std::string(gstr) : "";
+        if (gstr != nullptr) env->ReleaseStringUTFChars(jgrammar, gstr);
+    } else {
+        g_grammar_str.clear();
+    }
+
+    auto *context = init_context(g_model, g_n_ctx, g_n_batch);
+    if (!context) { return 2; }
+    g_context = context;
+    g_batch = common_batch(context);
+    if (!g_chat_templates) {
+        g_chat_templates = common_chat_templates_init(g_model, "");
+    }
+    g_sampler = new_sampler(g_temp, g_grammar_str);
+    if (!g_sampler) {
+        g_batch = common_batch();
+        llama_free(g_context);
+        g_context = nullptr;
+        return 3;
+    }
     return 0;
 }
 
@@ -318,12 +404,12 @@ static int decode_tokens_in_batches(
         const llama_pos start_pos,
         const bool compute_last_logit = false) {
     LOGd("%s: Decode %d tokens starting at position %d", __func__, (int) tokens.size(), start_pos);
-    for (int i = 0; i < (int) tokens.size(); i += BATCH_SIZE) {
-        const int cur_batch_size = std::min((int) tokens.size() - i, BATCH_SIZE);
+    for (int i = 0; i < (int) tokens.size(); i += g_n_batch) {
+        const int cur_batch_size = std::min((int) tokens.size() - i, g_n_batch);
         batch.clear();
         LOGv("%s: Preparing a batch size of %d starting at: %d", __func__, cur_batch_size, i);
 
-        if (start_pos + i + cur_batch_size >= DEFAULT_CONTEXT_SIZE - OVERFLOW_HEADROOM) {
+        if (start_pos + i + cur_batch_size >= g_n_ctx - OVERFLOW_HEADROOM) {
             LOGw("%s: Current batch won't fit into context! Shifting...", __func__);
             shift_context();
         }
@@ -370,7 +456,7 @@ Java_com_arm_aichat_internal_InferenceEngineImpl_processSystemPrompt(
         LOGv("token: `%s`\t -> `%d`", common_token_to_piece(g_context, id).c_str(), id);
     }
 
-    const int max_batch_size = DEFAULT_CONTEXT_SIZE - OVERFLOW_HEADROOM;
+    const int max_batch_size = g_n_ctx - OVERFLOW_HEADROOM;
     if ((int) system_tokens.size() > max_batch_size) {
         LOGe("%s: System prompt too long for context! %d tokens, max: %d",
              __func__, (int) system_tokens.size(), max_batch_size);
@@ -412,7 +498,7 @@ Java_com_arm_aichat_internal_InferenceEngineImpl_processUserPrompt(
     }
 
     const int user_prompt_size = (int) user_tokens.size();
-    const int max_batch_size = DEFAULT_CONTEXT_SIZE - OVERFLOW_HEADROOM;
+    const int max_batch_size = g_n_ctx - OVERFLOW_HEADROOM;
     if (user_prompt_size > max_batch_size) {
         const int skipped_tokens = user_prompt_size - max_batch_size;
         user_tokens.resize(max_batch_size);
@@ -465,7 +551,7 @@ Java_com_arm_aichat_internal_InferenceEngineImpl_generateNextToken(
         JNIEnv *env,
         jobject /*unused*/
 ) {
-    if (current_position >= DEFAULT_CONTEXT_SIZE - OVERFLOW_HEADROOM) {
+    if (current_position >= g_n_ctx - OVERFLOW_HEADROOM) {
         LOGw("%s: Context full! Shifting...", __func__);
         shift_context();
     }
@@ -511,10 +597,103 @@ Java_com_arm_aichat_internal_InferenceEngineImpl_generateNextToken(
 }
 
 extern "C"
+JNIEXPORT jint JNICALL
+Java_com_arm_aichat_internal_InferenceEngineImpl_resetToSystemPromptNative(JNIEnv * /*env*/, jobject /*unused*/) {
+    if (g_context == nullptr || g_model == nullptr) { return 1; }
+    reset_short_term_states();
+    if (chat_msgs.size() > 1) {
+        chat_msgs.resize(1);
+    }
+    llama_memory_seq_rm(llama_get_memory(g_context), 0, system_prompt_position, -1);
+    current_position = system_prompt_position;
+
+    if (g_sampler != nullptr) {
+        common_sampler_free(g_sampler);
+        g_sampler = nullptr;
+    }
+    g_sampler = new_sampler(g_temp, g_grammar_str);
+    return g_sampler ? 0 : 2;
+}
+
+extern "C"
+JNIEXPORT void JNICALL
+Java_com_arm_aichat_internal_InferenceEngineImpl_clearKvCacheNative(
+        JNIEnv * /*env*/,
+        jobject /*unused*/,
+        jboolean clear_data
+) {
+    reset_long_term_states(false);
+    reset_short_term_states();
+    if (g_context != nullptr) {
+        llama_memory_clear(llama_get_memory(g_context), static_cast<bool>(clear_data));
+    }
+}
+
+extern "C"
+JNIEXPORT void JNICALL
+Java_com_arm_aichat_internal_InferenceEngineImpl_freeContextOnlyNative(JNIEnv * /*env*/, jobject /*unused*/) {
+    reset_long_term_states(false);
+    reset_short_term_states();
+    if (g_sampler != nullptr) {
+        common_sampler_free(g_sampler);
+        g_sampler = nullptr;
+    }
+    g_batch = common_batch();
+    if (g_context != nullptr) {
+        llama_free(g_context);
+        g_context = nullptr;
+    }
+}
+
+extern "C"
+JNIEXPORT jlong JNICALL
+Java_com_arm_aichat_internal_InferenceEngineImpl_saveSystemPromptStateNative(JNIEnv * /*env*/, jobject /*unused*/) {
+    if (g_context == nullptr || g_model == nullptr || system_prompt_position <= 0) { return -1; }
+    const size_t sz = llama_state_seq_get_size(g_context, 0);
+    if (sz == 0) { return -2; }
+    g_saved_sys_state.resize(sz);
+    const size_t written = llama_state_seq_get_data(g_context, g_saved_sys_state.data(), sz, 0);
+    if (written == 0) {
+        g_saved_sys_state.clear();
+        return -3;
+    }
+    g_saved_sys_state.resize(written);
+    g_saved_sys_pos = system_prompt_position;
+    g_saved_chat_msgs.clear();
+    if (!chat_msgs.empty()) {
+        g_saved_chat_msgs.push_back(chat_msgs.front());
+    }
+    return static_cast<jlong>(written);
+}
+
+extern "C"
+JNIEXPORT jint JNICALL
+Java_com_arm_aichat_internal_InferenceEngineImpl_restoreSystemPromptStateNative(JNIEnv * /*env*/, jobject /*unused*/) {
+    if (g_context == nullptr || g_model == nullptr || g_saved_sys_state.empty()) { return 1; }
+    reset_short_term_states();
+    llama_memory_clear(llama_get_memory(g_context), false);
+    const size_t read = llama_state_seq_set_data(g_context, g_saved_sys_state.data(), g_saved_sys_state.size(), 0);
+    if (read == 0) { return 2; }
+    chat_msgs = g_saved_chat_msgs;
+    system_prompt_position = g_saved_sys_pos;
+    current_position = g_saved_sys_pos;
+    if (g_sampler != nullptr) {
+        common_sampler_free(g_sampler);
+        g_sampler = nullptr;
+    }
+    g_sampler = new_sampler(g_temp, g_grammar_str);
+    return g_sampler ? 0 : 3;
+}
+
+extern "C"
 JNIEXPORT void JNICALL
 Java_com_arm_aichat_internal_InferenceEngineImpl_unload(JNIEnv * /*unused*/, jobject /*unused*/) {
     reset_long_term_states();
     reset_short_term_states();
+    g_saved_sys_state.clear();
+    g_saved_sys_state.shrink_to_fit();
+    g_saved_chat_msgs.clear();
+    g_saved_sys_pos = 0;
 
     if (g_sampler != nullptr) {
         common_sampler_free(g_sampler);
