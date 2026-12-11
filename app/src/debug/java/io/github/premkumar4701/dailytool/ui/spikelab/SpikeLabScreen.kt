@@ -40,11 +40,11 @@ import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import io.github.premkumar4701.dailytool.core.common.SkillExecutionResult
 import io.github.premkumar4701.dailytool.delivery.ModelDeliveryManager
 import io.github.premkumar4701.dailytool.delivery.SafModelImporter
 import io.github.premkumar4701.dailytool.delivery.model.PadDeliveryState
 import io.github.premkumar4701.dailytool.domain.skills.PassportPhotoSkill
-import io.github.premkumar4701.dailytool.domain.skills.SkillExecutionResult
 import io.github.premkumar4701.dailytool.engine.image.CanvasTransformTool
 import io.github.premkumar4701.dailytool.engine.image.ImageSegmenterEngine
 import io.github.premkumar4701.dailytool.engine.image.SyntheticPortraitGenerator

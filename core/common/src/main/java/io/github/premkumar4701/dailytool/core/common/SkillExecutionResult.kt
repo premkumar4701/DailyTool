@@ -1,4 +1,4 @@
-package io.github.premkumar4701.dailytool.domain.skills
+package io.github.premkumar4701.dailytool.core.common
 
 /**
  * Deterministic outcome contract for domain skills (Architecture Spec §9.2).
