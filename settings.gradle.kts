@@ -34,4 +34,5 @@ include(":engine:llm")
 include(":engine:image")
 include(":engine:document")
 include(":domain:skills")
+include(":feature:studio")
  

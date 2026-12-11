@@ -152,6 +152,7 @@ dependencies {
     implementation(project(":engine:image"))
     implementation(project(":engine:document"))
     implementation(project(":domain:skills"))
+    implementation(project(":feature:studio"))
     implementation(platform(libs.androidx.compose.bom))
     implementation(libs.androidx.activity.compose)
     implementation(libs.androidx.compose.material3)
