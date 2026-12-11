@@ -8,13 +8,13 @@ import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.padding
 import androidx.compose.material3.Scaffold
 import androidx.compose.ui.Modifier
-import io.github.premkumar4701.dailytool.delivery.ModelDeliveryManager
-import io.github.premkumar4701.dailytool.delivery.PadModelDeliveryManager
+import io.github.premkumar4701.dailytool.core.designsystem.theme.DailyToolTheme
+import io.github.premkumar4701.dailytool.core.modeldelivery.ModelDeliveryManager
+import io.github.premkumar4701.dailytool.core.modeldelivery.PadModelDeliveryManager
 import io.github.premkumar4701.dailytool.engine.image.ImageSegmenterEngine
 import io.github.premkumar4701.dailytool.engine.image.MediaPipeImageSegmenter
 import io.github.premkumar4701.dailytool.engine.llm.LlamaCppEngine
 import io.github.premkumar4701.dailytool.engine.llm.LlmEngine
-import io.github.premkumar4701.dailytool.core.designsystem.theme.DailyToolTheme
 
 class MainActivity : ComponentActivity() {
 

@@ -1,8 +1,8 @@
-package io.github.premkumar4701.dailytool.delivery
+package io.github.premkumar4701.dailytool.core.modeldelivery
 
 import androidx.activity.result.ActivityResultLauncher
 import androidx.activity.result.IntentSenderRequest
-import io.github.premkumar4701.dailytool.delivery.model.PadDeliveryState
+import io.github.premkumar4701.dailytool.core.modeldelivery.model.PadDeliveryState
 import kotlinx.coroutines.flow.StateFlow
 
 /**

@@ -7,7 +7,7 @@ import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import io.github.premkumar4701.dailytool.delivery.ModelDeliveryManager
+import io.github.premkumar4701.dailytool.core.modeldelivery.ModelDeliveryManager
 import io.github.premkumar4701.dailytool.engine.image.ImageSegmenterEngine
 import io.github.premkumar4701.dailytool.engine.llm.LlmEngine
 

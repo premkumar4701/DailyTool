@@ -1,7 +1,7 @@
-package io.github.premkumar4701.dailytool.delivery
+package io.github.premkumar4701.dailytool.core.modeldelivery
 
 import com.google.android.play.core.assetpacks.model.AssetPackStorageMethod
-import io.github.premkumar4701.dailytool.delivery.model.PadPackInspection
+import io.github.premkumar4701.dailytool.core.modeldelivery.model.PadPackInspection
 import java.io.File
 
 /**

@@ -19,7 +19,7 @@ import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
-import io.github.premkumar4701.dailytool.delivery.model.PadDeliveryState
+import io.github.premkumar4701.dailytool.core.modeldelivery.model.PadDeliveryState
 
 /**
  * Displays Play Asset Delivery pack status, POSIX mmap verification, and direct GGUF loading controls.

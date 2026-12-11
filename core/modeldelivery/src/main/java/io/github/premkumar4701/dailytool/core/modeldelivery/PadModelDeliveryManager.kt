@@ -1,4 +1,4 @@
-package io.github.premkumar4701.dailytool.delivery
+package io.github.premkumar4701.dailytool.core.modeldelivery
 
 import android.content.Context
 import android.util.Log
@@ -11,7 +11,7 @@ import com.google.android.play.core.assetpacks.AssetPackManagerFactory
 import com.google.android.play.core.assetpacks.AssetPackState
 import com.google.android.play.core.assetpacks.AssetPackStateUpdateListener
 import com.google.android.play.core.assetpacks.model.AssetPackStatus
-import io.github.premkumar4701.dailytool.delivery.model.PadDeliveryState
+import io.github.premkumar4701.dailytool.core.modeldelivery.model.PadDeliveryState
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow

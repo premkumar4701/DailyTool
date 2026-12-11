@@ -1,4 +1,4 @@
-package io.github.premkumar4701.dailytool.delivery.model
+package io.github.premkumar4701.dailytool.core.modeldelivery.model
 
 import java.io.File
 

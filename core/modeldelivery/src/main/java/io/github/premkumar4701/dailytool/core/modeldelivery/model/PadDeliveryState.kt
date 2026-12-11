@@ -1,4 +1,4 @@
-package io.github.premkumar4701.dailytool.delivery.model
+package io.github.premkumar4701.dailytool.core.modeldelivery.model
 
 /**
  * UI-observable lifecycle state of Play Asset Delivery model pack acquisition.
