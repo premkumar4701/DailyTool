@@ -71,8 +71,7 @@ data class Spike4Report(
     val amountResults: List<AmountCaseResult>,
     val regexInvoiceResult: RegexComparisonResult,
     val regexAmountResult: RegexComparisonResult,
-    val caseDiacriticsResult: CaseDiacriticsResult,
-    val roomFts5Result: RoomFts5CheckResult
+    val caseDiacriticsResult: CaseDiacriticsResult
 ) {
     fun formatSummary(): String = buildString {
         appendLine("=== SPIKE 4: REQUERY SQLITE FTS5 REPORT ===")
@@ -124,16 +123,6 @@ data class Spike4Report(
         appendLine(
             "No-match query: hits=${caseDiacriticsResult.noMatchCount} | " +
                 "p50=${caseDiacriticsResult.noMatchP50Us}us p95=${caseDiacriticsResult.noMatchP95Us}us"
-        )
-        appendLine()
-        appendLine("[4] Room + Requery Factory + FTS5")
-        appendLine(
-            "Works=${roomFts5Result.supportedViaRequeryFactory} | " +
-                "Room SQLite=${roomFts5Result.sqliteVersionSeenByRoom} | " +
-                "pages=${roomFts5Result.indexedPageCount} | " +
-                "kwHits=${roomFts5Result.keywordMatchPages} | phraseHits=${roomFts5Result.phraseMatchPages} | " +
-                "Room @RawQuery p50=${roomFts5Result.roomRawQueryP50Us}us p95=${roomFts5Result.roomRawQueryP95Us}us" +
-                (roomFts5Result.error?.let { " | ERR=$it" } ?: "")
         )
     }
 }
@@ -339,8 +328,6 @@ object Spike4Fts5Benchmark {
         val benchDbFile: File = context.getDatabasePath(BENCH_DB_NAME)
         val dbSizeBytes = benchDbFile.length()
 
-        val roomResult = Spike4RoomTest.run(context, pages)
-
         val report = Spike4Report(
             deviceModel = "${Build.MANUFACTURER} ${Build.MODEL}",
             androidRelease = Build.VERSION.RELEASE,
@@ -360,8 +347,7 @@ object Spike4Fts5Benchmark {
             amountResults = amountResults,
             regexInvoiceResult = regexInvoiceResult,
             regexAmountResult = regexAmountResult,
-            caseDiacriticsResult = caseDiacriticsResult,
-            roomFts5Result = roomResult
+            caseDiacriticsResult = caseDiacriticsResult
         )
 
         report.formatSummary().lineSequence().forEach { line ->

@@ -24,7 +24,7 @@ import androidx.compose.ui.unit.sp
 import io.github.premkumar4701.dailytool.spike4.Spike4Report
 
 /**
- * UI panel for Spike 4: SQLite FTS5 verification, 100-page benchmark, hard cases, and Room check.
+ * UI panel for Spike 4: SQLite FTS5 verification, 100-page benchmark, and hard cases.
  */
 @Composable
 fun Fts5SpikeSection(
@@ -54,7 +54,7 @@ fun Fts5SpikeSection(
                 verticalArrangement = Arrangement.spacedBy(10.dp)
             ) {
                 Text(
-                    text = "Requery SQLite 3.49.0 + FTS5 + Room Compatibility",
+                    text = "Requery SQLite 3.49.0 + FTS5 Benchmark",
                     fontSize = 13.sp,
                     fontWeight = FontWeight.SemiBold
                 )

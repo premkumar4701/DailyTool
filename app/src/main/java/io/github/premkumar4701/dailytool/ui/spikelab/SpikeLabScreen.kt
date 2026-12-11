@@ -423,7 +423,7 @@ fun SpikeLabScreen(
                                 outcome.onSuccess { report ->
                                     spike4Report = report
                                     statusText = "Spike 4 complete: SQLite ${report.sqliteVersion}, FTS5=${report.fts5VerifiedActive}, " +
-                                        "kw p50=${report.keywordLatency.p50Us}us, Room+requery=${report.roomFts5Result.supportedViaRequeryFactory}"
+                                        "kw p50=${report.keywordLatency.p50Us}us"
                                 }.onFailure { err ->
                                     statusText = "Spike 4 failed: ${err::class.simpleName}: ${err.message}"
                                 }
