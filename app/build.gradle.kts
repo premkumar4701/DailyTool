@@ -34,21 +34,6 @@ android {
         ndk {
             abiFilters.clear()
         }
-
-        externalNativeBuild {
-            cmake {
-                arguments += listOf(
-                    "-DCMAKE_BUILD_TYPE=Release"
-                )
-            }
-        }
-    }
-
-    externalNativeBuild {
-        cmake {
-            path = file("src/main/cpp/CMakeLists.txt")
-            version = "4.1.2"
-        }
     }
 
     buildTypes {
@@ -56,20 +41,10 @@ android {
             ndk {
                 abiFilters += listOf("arm64-v8a", "x86_64")
             }
-            externalNativeBuild {
-                cmake {
-                    arguments += listOf("-DDAILYTOOL_DYNAMIC_BACKENDS=ON")
-                }
-            }
         }
         release {
             ndk {
                 abiFilters += listOf("arm64-v8a")
-            }
-            externalNativeBuild {
-                cmake {
-                    arguments += listOf("-DDAILYTOOL_DYNAMIC_BACKENDS=OFF")
-                }
             }
             isMinifyEnabled = false
             proguardFiles(
@@ -173,6 +148,7 @@ dependencies {
     implementation(project(":core:designsystem"))
     implementation(project(":core:storage"))
     implementation(project(":core:modeldelivery"))
+    implementation(project(":engine:llm"))
     implementation(platform(libs.androidx.compose.bom))
     implementation(libs.androidx.activity.compose)
     implementation(libs.androidx.compose.material3)

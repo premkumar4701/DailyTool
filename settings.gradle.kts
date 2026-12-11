@@ -30,4 +30,5 @@ include(":core:common")
 include(":core:designsystem")
 include(":core:storage")
 include(":core:modeldelivery")
+include(":engine:llm")
  
