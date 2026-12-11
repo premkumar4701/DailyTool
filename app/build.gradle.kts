@@ -171,6 +171,7 @@ abstract class VerifyNoInternetPermissionTask : DefaultTask() {
 dependencies {
     implementation(project(":core:common"))
     implementation(project(":core:designsystem"))
+    implementation(project(":core:storage"))
     implementation(platform(libs.androidx.compose.bom))
     implementation(libs.androidx.activity.compose)
     implementation(libs.androidx.compose.material3)
@@ -182,7 +183,6 @@ dependencies {
     implementation(libs.play.asset.delivery)
     implementation(libs.play.asset.delivery.ktx)
     implementation(libs.mediapipe.tasks.vision)
-    implementation(libs.requery.sqlite.android)
     testImplementation(libs.junit)
     androidTestImplementation(platform(libs.androidx.compose.bom))
     androidTestImplementation(libs.androidx.compose.ui.test.junit4)

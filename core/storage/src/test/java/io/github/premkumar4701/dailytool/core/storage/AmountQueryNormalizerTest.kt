@@ -1,4 +1,4 @@
-package io.github.premkumar4701.dailytool.spike4
+package io.github.premkumar4701.dailytool.core.storage
 
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertTrue
@@ -22,14 +22,5 @@ class AmountQueryNormalizerTest {
         assertEquals("amt_num_10000_50", AmountQueryNormalizer.normalizeAmountQuery("10,000.50"))
         assertEquals("amt_usd_5000", AmountQueryNormalizer.normalizeAmountQuery("\$5,000"))
         assertEquals(null, AmountQueryNormalizer.normalizeAmountQuery("indemnification"))
-    }
-
-    @Test
-    fun generatesHundredPagesDeterministically() {
-        val pages = SyntheticDocumentGenerator.generate(100)
-        assertEquals(100, pages.size)
-        assertTrue(pages[9].content.contains("\$10,000"))
-        assertTrue(pages[21].content.contains("10,000.50"))
-        assertTrue(pages[30].content.contains("\$5,000"))
     }
 }

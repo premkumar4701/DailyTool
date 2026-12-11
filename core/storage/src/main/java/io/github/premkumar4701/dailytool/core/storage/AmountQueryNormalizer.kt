@@ -1,4 +1,4 @@
-package io.github.premkumar4701.dailytool.spike4
+package io.github.premkumar4701.dailytool.core.storage
 
 /**
  * Normalizes currency and formatted numeric expressions into punctuation-free

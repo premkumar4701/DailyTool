@@ -1,5 +1,7 @@
 package io.github.premkumar4701.dailytool.spike4
 
+import io.github.premkumar4701.dailytool.core.storage.AmountQueryNormalizer
+
 /**
  * Deterministic synthetic ~100-page document generator for Spike 4 FTS5 benchmarking.
  * Uses only generated placeholder legal/financial/technical prose (never real user data).
