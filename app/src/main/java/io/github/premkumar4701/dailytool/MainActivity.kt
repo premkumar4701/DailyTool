@@ -14,7 +14,6 @@ import io.github.premkumar4701.dailytool.engine.image.ImageSegmenterEngine
 import io.github.premkumar4701.dailytool.engine.image.MediaPipeImageSegmenter
 import io.github.premkumar4701.dailytool.engine.llm.LlamaCppEngine
 import io.github.premkumar4701.dailytool.engine.llm.LlmEngine
-import io.github.premkumar4701.dailytool.ui.spikelab.SpikeLabScreen
 import io.github.premkumar4701.dailytool.ui.theme.DailyToolTheme
 
 class MainActivity : ComponentActivity() {
@@ -33,7 +32,7 @@ class MainActivity : ComponentActivity() {
         setContent {
             DailyToolTheme {
                 Scaffold(modifier = Modifier.fillMaxSize()) { innerPadding ->
-                    SpikeLabScreen(
+                    AppRootContent(
                         llmEngine = llmEngine,
                         modelDeliveryManager = modelDeliveryManager,
                         imageSegmenterEngine = imageSegmenterEngine,
