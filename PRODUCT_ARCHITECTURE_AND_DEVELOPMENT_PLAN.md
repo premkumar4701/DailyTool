@@ -172,7 +172,7 @@ flowchart TD
 | Library | Version / Source | Purpose | License |
 | :--- | :--- | :--- | :--- |
 | **llama.cpp** | Native Git Submodule | Native on-device GGUF inference & GBNF grammar parser | MIT |
-| **LiteRT (TFLite)** | `com.google.ai.edge.litert` (Phase 1 migration from Spike 3 `tasks-vision`) | Lightweight on-device `.tflite` inference without Google telemetry transport | Apache 2.0 |
+| **LiteRT (TFLite)** | `com.google.ai.edge.litert:litert:1.4.2` *(2.3+ requires Kotlin 2.4 metadata; revisit in dependency-upgrade task)* | Lightweight on-device `.tflite` inference without Google telemetry transport | Apache 2.0 |
 | **OpenCV Minimal** | Custom Build (4.10.0) | Stripped build with only `photo` (inpaint) and `imgproc` (~7 MB) | Apache 2.0 |
 | **Play Asset Delivery** | `com.google.android.play:asset-delivery:2.2.2` | Fast-follow model delivery with real filesystem paths | Google Play Core |
 | **SQLite Android** | `com.github.requery:sqlite-android:3.49.0` (JitPack; 16 KB ELF aligned) | Guaranteed FTS5 full-text indexing across all API levels | Apache 2.0 |
@@ -402,7 +402,7 @@ flowchart TD
 
 ### 📍 Live Implementation Status Tracker
 * **Project Directory:** `/home/prem/Prem/Android/DailyTool` (Git initialized, AGP 9.5.2, Kotlin 2.2.10, Target SDK 37, Min SDK 28)
-* **Current Focus:** **Phase 1 In Progress — Task 7 Complete (Multi-Module Skeleton); Next: Task 1 (LiteRT Migration)** *(Phase 0 signed off with conditions; Task 3/Cleanup and Task 7 multi-module Gradle architecture + debug isolation completed and verified on Redmi Note 10 Lite)*
+* **Current Focus:** **Phase 1 In Progress — Task 1 Complete (LiteRT Migration); Next: Task 2 (`:image_model_pack` Asset Pack)** *(Phase 0 signed off with conditions; Task 3/Cleanup, Task 7 multi-module Gradle architecture + debug isolation, and Task 1 LiteRT `1.4.2` migration completed and verified on Redmi Note 10 Lite)*
 * **Spike 1 Status:** ✅ **Executed & Verified**
   * Built successfully via `./gradlew assembleDebug assembleRelease` with CMake 4.1.2 + NDK 30 and verified `./gradlew testDebugUnitTest`.
   * Configured build-type-aware native packaging: debug builds (`arm64-v8a`, `x86_64`) use dynamic ARM NEON / KleidiAI CPU variant plugins (`useLegacyPackaging = true`), while release builds (`arm64-v8a` only) statically link GGML (`armv8.2-a+dotprod` + KleidiAI) with `useLegacyPackaging = false`. The Spike 1+2 baseline release APK (`32,901,143` bytes / `31.38 MiB`, unminified) fit under 35 MB only before image/document dependencies were added (`llama.cpp` native libs `libai-chat.so` + `libomp.so` are `10.09 MiB` / `10,577,032` B); NFR-04 is queued for redefinition in Phase 1.
@@ -585,6 +585,7 @@ flowchart TD
 ---
 
 ### Phase 0: Early Technical Spikes (Weeks 1–2) — 🟡 **Signed Off With Conditions**
+> **Submodule Note:** All Phase 0 numbers below (Spikes 1–5c) were measured on the older `llama.cpp` submodule commit (`225a5345`). In commit `3d73eea`, `llama.cpp` was manually bumped to `7b6f97fc` (`libai-chat.so` `9.15 MiB` $\rightarrow$ `9.68 MiB` / `10,145,272` B).
 * [x] **Spike 1 (llama.cpp on Android):** Compiled llama.cpp JNI with ARM NEON (`libai-chat.so` + `libomp.so` = `10.09 MiB`).
 * [x] **Spike 2 (Play Asset Delivery `mmap`):** Verified `AssetPackManager.getPackLocation()` returns a valid POSIX path for zero-copy `mmap()` on Redmi (`q3_k_m` `881.6 MiB`, `3327 us` mmap probe, `4682 ms` load).
 * [x] **Spike 3 (End-to-End Passport Skill):** Chained MediaPipe segmentation $\rightarrow$ Canvas background replace $\rightarrow$ crop $\rightarrow$ binary-search JPEG compress (`< 2.0`s on 12 MP). Flagged `tasks-vision` bloat & telemetry for LiteRT swap in Phase 1.
@@ -599,8 +600,8 @@ flowchart TD
 
 | Component | Decision | APK Contribution (`arm64-v8a` release) | `INTERNET` / Telemetry Status | 16 KB ELF Alignment (`PT_LOAD`) | License | Verified By |
 | :--- | :--- | :--- | :--- | :--- | :--- | :--- |
-| **`llama.cpp`** (`libai-chat.so` + `libomp.so`) | **Keep** | **`10.09 MiB` (`10,577,032` B) MEASURED** (`libai-chat.so` `9,594,896` B + `libomp.so` `982,136` B) | **Clean (Verified)** — zero manifest permissions/services | **Verified `0x4000` (16 KB)** | MIT | Spike 1, Spike 2 |
-| **LiteRT (`com.google.ai.edge.litert`)** *(replaces Spike 3 `mediapipe:tasks-vision:1.3.0`)* | **Replace `tasks-vision`** (Drop `tasks-vision` `15.80 MiB` `.so` + telemetry) | **ESTIMATED `~3.0–5.0 MiB`** *(Spike 3 `libmediapipe_tasks_jni.so` was `16,562,200` B / `15.80 MiB` **MEASURED**)* | **UNVERIFIED for LiteRT AAR** *(Spike 3 `tasks-vision` pulled `INTERNET` + `datatransport`, stripped via `tools:node="remove"`)* | **UNVERIFIED for LiteRT `.so`** *(`libmediapipe_tasks_jni.so` was `0x4000`)* | Apache 2.0 | Spike 3 (`tasks-vision` prototype only) |
+| **`llama.cpp`** (`libai-chat.so` + `libomp.so`) | **Keep** | **`10.09 MiB` (`10,577,032` B) MEASURED** in Phase 0 (`225a5345`: `libai-chat.so` `9,594,896` B + `libomp.so` `982,136` B) $\rightarrow$ **`10.61 MiB` (`11,127,408` B)** after manual bump `3d73eea` (`7b6f97fc`: `libai-chat.so` `10,145,272` B) | **Clean (Verified)** — zero manifest permissions/services | **Verified `0x4000` (16 KB)** | MIT | Spike 1, Spike 2 *(Phase 0 on `225a5345`)* |
+| **LiteRT (`com.google.ai.edge.litert:litert:1.4.2`)** *(replaces Spike 3 `mediapipe:tasks-vision:1.3.0`; `2.3+` needs Kotlin 2.4 metadata — revisit in dependency-upgrade task)* | **Replace `tasks-vision`** (Dropped `15.80 MiB` `.so` + telemetry) | **`4.27 MiB` (`4,475,248` B) `.so` MEASURED** (`libtensorflowlite_jni.so`); release APK **`73,152,141` B (`69.76 MiB`) $\rightarrow$ `57,023,817` B (`54.38 MiB`)**, net delta **`-16,128,324` B (`-15.38 MiB`) MEASURED** (`-15.91 MiB` isolated LiteRT swap + `+0.52 MiB` `llama.cpp` bump `3d73eea`) | **Clean (Verified)** — zero `INTERNET`, `ACCESS_NETWORK_STATE`, or `datatransport` in merged release manifest | **Verified `0x4000` (16 KB)** (`libtensorflowlite_jni.so`) | Apache 2.0 | Phase 1 Task 1 (Redmi release + APK audit) |
 | **Segmenter Model** (`selfie_multiclass_256x256.tflite`) | **Keep (move to separate install-time asset pack)** | **`15.61 MiB` (`16,371,837` B) MEASURED** currently in base APK $\rightarrow$ **`0 B` base APK** once moved to `:image_model_pack` (`install-time` PAD pack) | **N/A** (static data asset) | **N/A** (non-ELF `.tflite`) | Apache 2.0 | Spike 3 |
 | **OpenCV Minimal (`4.10.0`: `photo` + `imgproc`)** | **Keep** | **ESTIMATED `~7.0–8.0 MiB`** | **ESTIMATED clean** (custom source NDK build; **UNVERIFIED**) | **UNVERIFIED** (must compile with `-Wl,-z,max-page-size=16384`) | Apache 2.0 | Unverified (Phase 2) |
 | **ML Kit Text Recognition Latin (Bundled)** | **Keep (provisional)** | **ESTIMATED `~10.0 MiB`** | **UNVERIFIED (High Risk)** — Google AAR may bundle `INTERNET` / `datatransport` | **UNVERIFIED** | Google APIs ToS | Unverified (Phase 2) |
@@ -649,9 +650,9 @@ flowchart TD
 * **Target v1.0 Size Budget (`arm64-v8a`, R8 ON, zero model weights in base APK):**
   1. **Base APK (`<= 50 MiB` redefined NFR-04 ceiling):**
      * R8-minified DEX + resources (Compose + PAD + Requery + PDFBox; Room & `tasks-vision` removed): **ESTIMATED `~8.0–12.0 MiB`**
-     * `llama.cpp` (`libai-chat.so` + `libomp.so`): **`10.09 MiB` MEASURED**
+     * `llama.cpp` (`libai-chat.so` + `libomp.so`): **`10.61 MiB` MEASURED** (`7b6f97fc`; `10.09 MiB` in Phase 0 on `225a5345`)
      * `requery:3.49.0` (`libsqlite3x.so`): **`1.75 MiB` MEASURED**
-     * `LiteRT` native runtime: **ESTIMATED `~3.0–5.0 MiB`**
+     * `LiteRT` native runtime (`libtensorflowlite_jni.so`): **`4.27 MiB` MEASURED**
      * `OpenCV Minimal` (`photo` + `imgproc`): **ESTIMATED `~7.0–8.0 MiB`**
      * `ML Kit Text Recognition Latin (Bundled)`: **ESTIMATED `~10.0 MiB`**
      * **Base APK Sum:** **`~39.8–46.8 MiB`** (within `50 MiB` ceiling; `~29.8–36.8 MiB` if ML Kit is placed in an on-demand pack).
@@ -672,7 +673,8 @@ flowchart TD
    * **Move production code into target modules (no `"spike"` package names in production):** Migrated `SkillExecutionResult`/`RecoveryAction` into `:core:common`; theme (`Color`, `Theme`, `Type`) into `:core:designsystem`; `AmountQueryNormalizer` (renamed `.spike4` $\rightarrow$ `.core.storage`) + `requery-sqlite-android` into `:core:storage`; `ModelDeliveryManager`/`PadModelDeliveryManager`/`SafModelImporter`/`PadPackInspector` + PAD deps into `:core:modeldelivery` (`:ai_model_pack` remains wired on `:app` `assetPacks`); `LlmEngine`/`LlamaCppEngine`/`MmapProbeResult`/`com.arm.aichat.*`/native `cpp` (`llama.cpp` + `ai_chat.cpp`) into `:engine:llm`; `ImageSegmenterEngine` (MediaPipe untouched until Task 1)/`CanvasTransformTool`/`PassportModels` into `:engine:image`; `PassportPhotoSkill` into `:domain:skills`; created `:engine:document` and `:feature:studio` skeleton modules.
    * **Isolate Spike Lab & debug-only harnesses into `app/src/debug/` (`src/testDebug/`):** Moved `SpikeLabScreen`, `SpikeTab`, spike UI sections (`Fts5SpikeSection`, `PadStatusSection`, `PassportSpikeSection`, `ToolCallingSpikeSection`, `StatusCard`), `MemoryTelemetry` (`telemetry/` collector + `MemoryTelemetryCard` UI — **debug-only, NOT in `:core:common`**), `SyntheticPortraitGenerator`, `spike4/` (`Spike4Fts5Benchmark`, `SyntheticDocumentGenerator`), and `spike5/` (`Spike5BenchmarkRunner`, `Spike5Evaluator`, `Spike5GrammarAndPrompts`) into `debug` source sets with a clean `AppRootContent` split (`src/debug` vs `src/release`).
    * **Verification:** `19/19` JVM unit tests pass across all modules; `:app:assembleRelease` + `:app:verifyReleaseNoInternetPermission` pass; `apkanalyzer dex packages` confirmed zero Spike Lab, benchmark, synthetic fixture, or telemetry classes in release APK; release APK size **`73,545,357` B (70.14 MiB) $\rightarrow$ `73,152,141` B (69.76 MiB)** (`-393,216` B / `-384.0` KiB); Redmi Note 10 Lite (`debug`) verified `qwen2.5-1.5b-instruct-q3_k_m.gguf` SAF load (`6325 ms`), prompt generation, and 12 MP `IMG_20240325_190947461.MP.jpg` US Passport run (`1561 ms`, `58.3 KB @ Q=95`).
-3. [ ] **Migrate segmentation from `com.google.mediapipe:tasks-vision` to plain LiteRT (`com.google.ai.edge.litert`) (Task 1)** (replaces MediaPipe + GPU delegate toggle; verify `verifyReleaseNoInternetPermission`, `verifyRelease16KbAlignment`, APK delta, and $<2.0$s 12 MP latency on Redmi).
+3. [x] **Migrate segmentation from `com.google.mediapipe:tasks-vision` to plain LiteRT (`com.google.ai.edge.litert:litert:1.4.2`) (Task 1)** *(1.4.2 chosen because `litert 2.3+` needs Kotlin 2.4 metadata — revisit in dependency-upgrade task; replaced MediaPipe + GPU toggle; added `SegmentationModelLoader` interface for Task 2; 2x mipmap + aspect-preserving `256x256` letterbox/un-letterbox + 6-class softmax confidence output `SegmentationMaskResult`; release APK `73,152,141` B $\rightarrow$ `57,023,817` B / `-15.38 MiB` net [`-15.91 MiB` isolated LiteRT swap], `libtensorflowlite_jni.so` `4.27 MiB` `0x4000`-aligned, no `INTERNET`/`datatransport`, Redmi signed release 12 MP `1154 ms` cold / `1102 ms` warm).*
+   * **Known Limitation (LiteRT Mask Patchiness):** On the seated-man photo (light jeans on light background), the LiteRT `1.4.2` mask is patchy in the jeans area. **Revisit in the dependency-upgrade task:** (1) upscale class probabilities before applying the alpha ramp (as MediaPipe did), (2) try LiteRT 2.x, and re-check this photo then.
 4. [ ] **Move `selfie_multiclass_256x256.tflite` (`15.61 MiB`) out of `app/src/main/assets/` into a dedicated small install-time asset pack (`:image_model_pack`, NOT `:ai_model_pack`)** and wire LiteRT to load it from asset/pack storage.
 5. [ ] **Enable R8 (`isMinifyEnabled = true`, `isShrinkResources = true`)** with keep rules for `llama.cpp`, `requery`, and `LiteRT`, and re-verify release APK size and Redmi runtime.
 6. [ ] **Add `Verify16KbAlignmentTask` (`verifyRelease16KbAlignment`) to `app/build.gradle.kts`** wired to `assembleRelease`, `bundleRelease`, `packageRelease`, and `check` so any release `.so` with `PT_LOAD` alignment `< 0x4000` fails the build.
@@ -703,6 +705,7 @@ flowchart TD
 ### Phase 4: Hardening, Benchmarking & Launch (Weeks 12–14)
 * [ ] Profile memory with Android Studio Profiler (verify peak RAM $\le 1.7$ GB).
 * [ ] Strict privacy audit: verify zero network sockets via OS packet inspection.
+* [ ] **Dependency-upgrade task (Kotlin 2.4+ / LiteRT 2.x & segmentation mask follow-up):** Upgrade Kotlin (`2.2.10` $\rightarrow$ `2.4+`) and try LiteRT 2.x (`2.3+`), upscale class probabilities before applying the alpha ramp (as MediaPipe did), and re-check the seated-man photo (light jeans on light background) alongside release APK size, 16 KB alignment, and `verifyReleaseNoInternetPermission`.
 * [ ] Finalize documentation and release APK.
 
 ---
@@ -728,7 +731,8 @@ flowchart TD
 | **DOCX Layout Complexity** | Medium | The native streaming SAX parser focuses on extracting structured body text, headers, and table cells for FTS5 indexing and generative export, avoiding complex binary DOCX rewriting. |
 | **Vulkan GPU Driver Inconsistencies** | High | Vulkan is strictly optional. CPU with ARM NEON is the stable default baseline. Vulkan is enabled only after an explicit device compatibility benchmark passes. |
 | **Scanned Multi-Page PDF Memory Spike** | Medium | `PdfRenderer` renders one page at a time into a reused `Bitmap` buffer, runs OCR, appends text, and recycles the bitmap before rendering the next page. |
-| **Transitive Google Telemetry / `INTERNET` Dependencies** | High | Google AARs (`mediapipe:tasks-core` via `datatransport`, and potentially bundled ML Kit dependencies) can pull `android.permission.INTERNET` and telemetry services into the merged manifest. Mitigate by migrating segmentation to plain LiteRT, stripping network permissions/services with `tools:node="remove"`, and enforcing `VerifyNoInternetPermissionTask` on every release build. |
+| **Transitive Google Telemetry / `INTERNET` Dependencies** | High | Google AARs (`mediapipe:tasks-core` via `datatransport`, and potentially bundled ML Kit dependencies) can pull `android.permission.INTERNET` and telemetry services into the merged manifest. Mitigate by using plain LiteRT (`1.4.2`, zero telemetry/network permissions), auditing any future AAR manifest merges (e.g., ML Kit), and enforcing `VerifyNoInternetPermissionTask` on every release build. |
+| **LiteRT Low-Contrast Segmentation Mask Patchiness** | Low–Medium | On the seated-man photo (light jeans on light background), the LiteRT `1.4.2` mask is patchy in the jeans area. Revisit in the dependency-upgrade task: (1) upscale class probabilities before applying the alpha ramp (as MediaPipe did), (2) try LiteRT 2.x, and re-check this photo then. |
 
 ---
 
