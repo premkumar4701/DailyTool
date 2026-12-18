@@ -12,7 +12,7 @@ import io.github.premkumar4701.dailytool.core.designsystem.theme.DailyToolTheme
 import io.github.premkumar4701.dailytool.core.modeldelivery.ModelDeliveryManager
 import io.github.premkumar4701.dailytool.core.modeldelivery.PadModelDeliveryManager
 import io.github.premkumar4701.dailytool.engine.image.ImageSegmenterEngine
-import io.github.premkumar4701.dailytool.engine.image.MediaPipeImageSegmenter
+import io.github.premkumar4701.dailytool.engine.image.LiteRtImageSegmenter
 import io.github.premkumar4701.dailytool.engine.llm.LlamaCppEngine
 import io.github.premkumar4701.dailytool.engine.llm.LlmEngine
 
@@ -27,7 +27,7 @@ class MainActivity : ComponentActivity() {
         enableEdgeToEdge()
         llmEngine = LlamaCppEngine(applicationContext)
         modelDeliveryManager = PadModelDeliveryManager(applicationContext)
-        imageSegmenterEngine = MediaPipeImageSegmenter(applicationContext)
+        imageSegmenterEngine = LiteRtImageSegmenter(applicationContext)
 
         setContent {
             DailyToolTheme {

@@ -8,15 +8,15 @@ import io.github.premkumar4701.dailytool.core.common.RecoveryAction
 import io.github.premkumar4701.dailytool.core.common.SkillExecutionResult
 import io.github.premkumar4701.dailytool.engine.image.CanvasTransformTool
 import io.github.premkumar4701.dailytool.engine.image.ImageSegmenterEngine
+import io.github.premkumar4701.dailytool.engine.image.LiteRtImageSegmenter
 import io.github.premkumar4701.dailytool.engine.image.model.PassportPhotoPreset
 import io.github.premkumar4701.dailytool.engine.image.model.PassportPhotoResult
 import io.github.premkumar4701.dailytool.engine.image.model.PassportStageTimings
-import io.github.premkumar4701.dailytool.engine.image.model.SegmentationDelegate
 import java.io.File
 
 /**
  * Orchestrates the end-to-end Passport Photo pipeline:
- * Decode -> MediaPipe Segmentation -> Canvas Background Replace -> Center Crop/Scale -> Binary-Search JPEG Compress.
+ * Decode -> LiteRT Segmentation -> Canvas Background Replace -> Center Crop/Scale -> Binary-Search JPEG Compress.
  */
 class PassportPhotoSkill(
     private val segmenter: ImageSegmenterEngine
@@ -26,11 +26,9 @@ class PassportPhotoSkill(
         context: Context,
         imageUri: Uri,
         preset: PassportPhotoPreset = PassportPhotoPreset.US_PASSPORT,
-        delegate: SegmentationDelegate = SegmentationDelegate.CPU,
         requirePersonDetected: Boolean = true
     ): SkillExecutionResult<PassportPhotoResult> = executeInternal(
         preset = preset,
-        delegate = delegate,
         requirePersonDetected = requirePersonDetected
     ) {
         CanvasTransformTool.decodeBitmapWithExif(context, imageUri)
@@ -39,11 +37,9 @@ class PassportPhotoSkill(
     suspend fun executeFile(
         imageFile: File,
         preset: PassportPhotoPreset = PassportPhotoPreset.US_PASSPORT,
-        delegate: SegmentationDelegate = SegmentationDelegate.CPU,
         requirePersonDetected: Boolean = true
     ): SkillExecutionResult<PassportPhotoResult> = executeInternal(
         preset = preset,
-        delegate = delegate,
         requirePersonDetected = requirePersonDetected
     ) {
         val options = BitmapFactory.Options().apply {
@@ -56,7 +52,6 @@ class PassportPhotoSkill(
 
     private suspend fun executeInternal(
         preset: PassportPhotoPreset,
-        delegate: SegmentationDelegate,
         requirePersonDetected: Boolean,
         decodeSource: () -> Bitmap
     ): SkillExecutionResult<PassportPhotoResult> {
@@ -78,7 +73,7 @@ class PassportPhotoSkill(
             beforePreview = CanvasTransformTool.createPreviewThumbnail(sourceBitmap)
 
             val segmentStartNs = System.nanoTime()
-            val maskResult = segmenter.segmentForegroundMask(sourceBitmap, delegate)
+            val maskResult = segmenter.segmentForegroundMask(sourceBitmap)
             val segmentMs = elapsedMs(segmentStartNs)
             maskBitmap = maskResult.maskBitmap
 
@@ -144,7 +139,7 @@ class PassportPhotoSkill(
                 outputWidth = preset.targetWidthPx,
                 outputHeight = preset.targetHeightPx,
                 foregroundCoverage = maskResult.foregroundCoverage,
-                delegateUsed = delegate,
+                runtimeLabel = LiteRtImageSegmenter.RUNTIME_LABEL,
                 modelInitMs = maskResult.modelInitMs,
                 timings = timings,
                 compression = compression

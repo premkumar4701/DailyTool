@@ -3,14 +3,6 @@ package io.github.premkumar4701.dailytool.engine.image.model
 import android.graphics.Bitmap
 
 /**
- * Hardware delegate options for MediaPipe image segmentation.
- */
-enum class SegmentationDelegate(val label: String) {
-    CPU("CPU (Baseline)"),
-    GPU("GPU Delegate")
-}
-
-/**
  * Target output parameters for a deterministic passport photo pipeline.
  */
 data class PassportPhotoPreset(
@@ -78,7 +70,7 @@ data class PassportPhotoResult(
     val outputWidth: Int,
     val outputHeight: Int,
     val foregroundCoverage: Float,
-    val delegateUsed: SegmentationDelegate,
+    val runtimeLabel: String,
     val modelInitMs: Long,
     val timings: PassportStageTimings,
     val compression: JpegCompressionResult

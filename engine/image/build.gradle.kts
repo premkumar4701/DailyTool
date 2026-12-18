@@ -20,6 +20,6 @@ android {
 
 dependencies {
     implementation(libs.androidx.lifecycle.runtime.ktx)
-    implementation(libs.mediapipe.tasks.vision)
+    implementation(libs.litert)
     testImplementation(libs.junit)
 }

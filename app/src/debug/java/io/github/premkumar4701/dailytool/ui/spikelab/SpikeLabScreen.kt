@@ -50,7 +50,6 @@ import io.github.premkumar4701.dailytool.engine.image.ImageSegmenterEngine
 import io.github.premkumar4701.dailytool.engine.image.SyntheticPortraitGenerator
 import io.github.premkumar4701.dailytool.engine.image.model.PassportPhotoPreset
 import io.github.premkumar4701.dailytool.engine.image.model.PassportPhotoResult
-import io.github.premkumar4701.dailytool.engine.image.model.SegmentationDelegate
 import io.github.premkumar4701.dailytool.engine.llm.LlmEngine
 import io.github.premkumar4701.dailytool.spike4.Spike4Fts5Benchmark
 import io.github.premkumar4701.dailytool.spike4.Spike4Report
@@ -98,7 +97,6 @@ fun SpikeLabScreen(
     var isBusy by remember { mutableStateOf(false) }
     var mmapProbeSummary by remember { mutableStateOf("") }
     var memorySnapshot by remember { mutableStateOf<MemoryTelemetrySnapshot?>(null) }
-    var selectedDelegate by remember { mutableStateOf(SegmentationDelegate.CPU) }
     var selectedTargetKb by remember { mutableStateOf(PassportPhotoPreset.US_PASSPORT.maxFileSizeKb) }
     var passportResult by remember { mutableStateOf<PassportPhotoResult?>(null) }
     var passportError by remember { mutableStateOf<String?>(null) }
@@ -221,13 +219,12 @@ fun SpikeLabScreen(
             }
             lastPickedUri = uri
             passportSourceName = displayName
-            statusText = "Running US Passport pipeline ($displayName, ${selectedDelegate.label}, <= ${selectedTargetKb} KB)..."
+            statusText = "Running US Passport pipeline ($displayName, LiteRT CPU, <= ${selectedTargetKb} KB)..."
             val outcome = withContext(Dispatchers.Default) {
                 passportSkill.execute(
                     context = context,
                     imageUri = uri,
                     preset = PassportPhotoPreset.US_PASSPORT.copy(maxFileSizeKb = selectedTargetKb),
-                    delegate = selectedDelegate,
                     requirePersonDetected = true
                 )
             }
@@ -343,7 +340,6 @@ fun SpikeLabScreen(
 
                 SpikeTab.SPIKE_3 -> {
                     PassportSpikeSection(
-                        selectedDelegate = selectedDelegate,
                         selectedTargetKb = selectedTargetKb,
                         isBusy = isBusy,
                         result = passportResult,
@@ -351,7 +347,6 @@ fun SpikeLabScreen(
                         sourceLabel = passportSourceName,
                         canRerunLast = lastPickedUri != null,
                         exportStatus = passportExportStatus,
-                        onSelectDelegate = { selectedDelegate = it },
                         onSelectTargetKb = { selectedTargetKb = it },
                         onPickPhoto = { photoPickerLauncher.launch(arrayOf("image/*")) },
                         onRerunLast = { lastPickedUri?.let(runPassportOnUri) },
@@ -392,7 +387,6 @@ fun SpikeLabScreen(
                                     passportSkill.executeFile(
                                         imageFile = fixture,
                                         preset = PassportPhotoPreset.US_PASSPORT.copy(maxFileSizeKb = selectedTargetKb),
-                                        delegate = selectedDelegate,
                                         requirePersonDetected = false
                                     )
                                 }
@@ -729,7 +723,7 @@ private fun SpikeHeader(activeTab: SpikeTab) {
                 fontWeight = FontWeight.Bold
             )
             Text(
-                text = "Benchmarks MediaPipe segmentation -> Canvas BG replace -> 1:1 crop -> bounded JPEG binary search (< 2.0s on 12 MP).",
+                text = "Benchmarks LiteRT segmentation -> Canvas BG replace -> 1:1 crop -> bounded JPEG binary search (< 2.0s on 12 MP).",
                 style = MaterialTheme.typography.bodyMedium,
                 color = MaterialTheme.colorScheme.onSurfaceVariant
             )

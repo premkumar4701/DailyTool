@@ -31,14 +31,12 @@ import androidx.compose.ui.unit.sp
 import io.github.premkumar4701.dailytool.engine.image.model.PassportPhotoPreset
 import io.github.premkumar4701.dailytool.engine.image.model.PassportPhotoResult
 import io.github.premkumar4701.dailytool.engine.image.model.PassportStageTimings
-import io.github.premkumar4701.dailytool.engine.image.model.SegmentationDelegate
 
 /**
  * Minimal benchmark UI for Spike 3 (End-to-End US Passport Photo pipeline).
  */
 @Composable
 fun PassportSpikeSection(
-    selectedDelegate: SegmentationDelegate,
     selectedTargetKb: Int,
     isBusy: Boolean,
     result: PassportPhotoResult?,
@@ -46,7 +44,6 @@ fun PassportSpikeSection(
     sourceLabel: String?,
     canRerunLast: Boolean,
     exportStatus: String?,
-    onSelectDelegate: (SegmentationDelegate) -> Unit,
     onSelectTargetKb: (Int) -> Unit,
     onPickPhoto: () -> Unit,
     onRerunLast: () -> Unit,
@@ -72,20 +69,6 @@ fun PassportSpikeSection(
                 fontFamily = FontFamily.Monospace,
                 fontWeight = FontWeight.SemiBold
             )
-
-            Row(
-                modifier = Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.spacedBy(8.dp)
-            ) {
-                SegmentationDelegate.entries.forEach { delegate ->
-                    FilterChip(
-                        selected = selectedDelegate == delegate,
-                        onClick = { onSelectDelegate(delegate) },
-                        enabled = !isBusy,
-                        label = { Text(delegate.label) }
-                    )
-                }
-            }
 
             Row(
                 modifier = Modifier.fillMaxWidth(),
@@ -195,7 +178,7 @@ private fun PassportTimingSummaryCard(
     }
     val summaryText = buildString {
         appendLine("Latency: $budgetLabel | Size Budget: $sizeBudgetLabel")
-        appendLine("Delegate: ${result.delegateUsed.label} (init=${result.modelInitMs}ms)")
+        appendLine("Runtime: ${result.runtimeLabel} (init=${result.modelInitMs}ms)")
         appendLine("Input: ${result.inputWidth}x${result.inputHeight} (${String.format("%.2f", result.inputMegapixels)} MP)")
         appendLine("Output: ${result.outputWidth}x${result.outputHeight} | ${String.format("%.1f", result.compression.sizeKb)} KB (Q=${result.compression.quality}, ${result.compression.iterations} iters)")
         appendLine("FG Mask Coverage: ${(result.foregroundCoverage * 100).toInt()}%")

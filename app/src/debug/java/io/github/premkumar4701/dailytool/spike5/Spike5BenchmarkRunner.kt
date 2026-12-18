@@ -9,7 +9,6 @@ import io.github.premkumar4701.dailytool.domain.skills.PassportPhotoSkill
 import io.github.premkumar4701.dailytool.engine.image.ImageSegmenterEngine
 import io.github.premkumar4701.dailytool.engine.image.SyntheticPortraitGenerator
 import io.github.premkumar4701.dailytool.engine.image.model.PassportPhotoPreset
-import io.github.premkumar4701.dailytool.engine.image.model.SegmentationDelegate
 import io.github.premkumar4701.dailytool.telemetry.MemoryTelemetry
 import io.github.premkumar4701.dailytool.telemetry.model.MemoryTelemetrySnapshot
 import java.io.File
@@ -414,7 +413,6 @@ object Spike5BenchmarkRunner {
         val passportOutcome = passportSkill.executeFile(
             imageFile = fixture,
             preset = PassportPhotoPreset.US_PASSPORT,
-            delegate = SegmentationDelegate.CPU,
             requirePersonDetected = false
         )
         capture("3_After_12MP_Passport")
