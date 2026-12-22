@@ -28,6 +28,7 @@ import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import io.github.premkumar4701.dailytool.engine.image.SegmentationModelState
 import io.github.premkumar4701.dailytool.engine.image.model.PassportPhotoPreset
 import io.github.premkumar4701.dailytool.engine.image.model.PassportPhotoResult
 import io.github.premkumar4701.dailytool.engine.image.model.PassportStageTimings
@@ -39,6 +40,7 @@ import io.github.premkumar4701.dailytool.engine.image.model.PassportStageTimings
 fun PassportSpikeSection(
     selectedTargetKb: Int,
     isBusy: Boolean,
+    modelState: SegmentationModelState,
     result: PassportPhotoResult?,
     errorSummary: String?,
     sourceLabel: String?,
@@ -68,6 +70,26 @@ fun PassportSpikeSection(
                 fontSize = 12.sp,
                 fontFamily = FontFamily.Monospace,
                 fontWeight = FontWeight.SemiBold
+            )
+
+            val modelStatusText = when (modelState) {
+                SegmentationModelState.Unknown -> "Model: checking..."
+                is SegmentationModelState.Ready ->
+                    "Model Ready: ${modelState.sourceDescription} (load=${modelState.loadMs}ms, mmap=${modelState.zeroCopyMmap})"
+                is SegmentationModelState.Missing ->
+                    "Model Missing (${modelState.packName}/${modelState.assetPath}): ${modelState.reason}"
+                is SegmentationModelState.Error ->
+                    "Model Error: ${modelState.reason}"
+            }
+            Text(
+                text = modelStatusText,
+                fontSize = 11.sp,
+                fontFamily = FontFamily.Monospace,
+                color = if (modelState is SegmentationModelState.Missing || modelState is SegmentationModelState.Error) {
+                    MaterialTheme.colorScheme.error
+                } else {
+                    MaterialTheme.colorScheme.onSecondaryContainer
+                }
             )
 
             Row(
@@ -178,7 +200,10 @@ private fun PassportTimingSummaryCard(
     }
     val summaryText = buildString {
         appendLine("Latency: $budgetLabel | Size Budget: $sizeBudgetLabel")
-        appendLine("Runtime: ${result.runtimeLabel} (init=${result.modelInitMs}ms)")
+        appendLine("Runtime: ${result.runtimeLabel} (init=${result.modelInitMs}ms, load=${result.modelLoadMs}ms, mmap=${result.zeroCopyMmap})")
+        if (result.modelLoadSource.isNotBlank()) {
+            appendLine("Model Source: ${result.modelLoadSource}")
+        }
         appendLine("Input: ${result.inputWidth}x${result.inputHeight} (${String.format("%.2f", result.inputMegapixels)} MP)")
         appendLine("Output: ${result.outputWidth}x${result.outputHeight} | ${String.format("%.1f", result.compression.sizeKb)} KB (Q=${result.compression.quality}, ${result.compression.iterations} iters)")
         appendLine("FG Mask Coverage: ${(result.foregroundCoverage * 100).toInt()}%")

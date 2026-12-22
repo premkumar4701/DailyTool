@@ -21,5 +21,6 @@ sealed interface SkillExecutionResult<out T> {
 enum class RecoveryAction {
     PROMPT_USER_FOR_PARAMS,
     MANUAL_CROP_FALLBACK,
-    RETRY_INFERENCE_ONCE
+    RETRY_INFERENCE_ONCE,
+    MODEL_PACK_UNAVAILABLE
 }

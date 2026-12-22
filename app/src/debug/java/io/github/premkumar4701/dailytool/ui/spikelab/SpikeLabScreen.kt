@@ -131,6 +131,7 @@ fun SpikeLabScreen(
     }
 
     val padState by modelDeliveryManager.state.collectAsState()
+    val segmenterModelState by imageSegmenterEngine.modelState.collectAsState()
 
     val confirmationLauncher = rememberLauncherForActivityResult(
         contract = ActivityResultContracts.StartIntentSenderForResult()
@@ -342,6 +343,7 @@ fun SpikeLabScreen(
                     PassportSpikeSection(
                         selectedTargetKb = selectedTargetKb,
                         isBusy = isBusy,
+                        modelState = segmenterModelState,
                         result = passportResult,
                         errorSummary = passportError,
                         sourceLabel = passportSourceName,

@@ -9,6 +9,7 @@ import io.github.premkumar4701.dailytool.core.common.SkillExecutionResult
 import io.github.premkumar4701.dailytool.engine.image.CanvasTransformTool
 import io.github.premkumar4701.dailytool.engine.image.ImageSegmenterEngine
 import io.github.premkumar4701.dailytool.engine.image.LiteRtImageSegmenter
+import io.github.premkumar4701.dailytool.engine.image.SegmentationModelUnavailableException
 import io.github.premkumar4701.dailytool.engine.image.model.PassportPhotoPreset
 import io.github.premkumar4701.dailytool.engine.image.model.PassportPhotoResult
 import io.github.premkumar4701.dailytool.engine.image.model.PassportStageTimings
@@ -141,6 +142,9 @@ class PassportPhotoSkill(
                 foregroundCoverage = maskResult.foregroundCoverage,
                 runtimeLabel = LiteRtImageSegmenter.RUNTIME_LABEL,
                 modelInitMs = maskResult.modelInitMs,
+                modelLoadMs = maskResult.modelLoadMs,
+                modelLoadSource = maskResult.modelLoadSource,
+                zeroCopyMmap = maskResult.zeroCopyMmap,
                 timings = timings,
                 compression = compression
             )
@@ -155,6 +159,14 @@ class PassportPhotoSkill(
             val summary = "${preset.name}: ${inputWidth}x$inputHeight -> ${preset.targetWidthPx}x${preset.targetHeightPx} " +
                 "(${String.format("%.1f", compression.sizeKb)} KB @ Q=${compression.quality}, ${compression.iterations} iters, $budgetNote) in ${totalMs}ms"
             SkillExecutionResult.Success(data = result, summary = summary)
+        } catch (e: SegmentationModelUnavailableException) {
+            val safeRollback = beforePreview
+            beforePreview = null
+            SkillExecutionResult.PartialFailure(
+                rollbackState = safeRollback,
+                reason = e.diagnostic,
+                recoveryAction = RecoveryAction.MODEL_PACK_UNAVAILABLE
+            )
         } catch (t: Throwable) {
             SkillExecutionResult.Unrecoverable(
                 cause = t,

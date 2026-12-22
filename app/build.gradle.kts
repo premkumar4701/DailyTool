@@ -63,7 +63,14 @@ android {
     androidResources {
         noCompress += listOf("gguf", "bin", "tflite")
     }
-    assetPacks += listOf(":ai_model_pack")
+    assetPacks += listOf(":ai_model_pack", ":image_model_pack")
+    val isDebugBundleBuild = gradle.startParameter.taskNames.any {
+        val name = it.substringAfterLast(':')
+        name.equals("bundle", ignoreCase = true) || name.startsWith("bundleDebug", ignoreCase = true)
+    }
+    if (isDebugBundleBuild) {
+        sourceSets.getByName("debug").assets.directories.clear()
+    }
     packaging {
         resources {
             excludes += "/META-INF/{AL2.0,LGPL2.1}"

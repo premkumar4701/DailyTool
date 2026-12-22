@@ -72,6 +72,9 @@ data class PassportPhotoResult(
     val foregroundCoverage: Float,
     val runtimeLabel: String,
     val modelInitMs: Long,
+    val modelLoadMs: Long = 0L,
+    val modelLoadSource: String = "",
+    val zeroCopyMmap: Boolean = false,
     val timings: PassportStageTimings,
     val compression: JpegCompressionResult
 ) {

@@ -21,5 +21,7 @@ android {
 dependencies {
     implementation(libs.androidx.lifecycle.runtime.ktx)
     implementation(libs.litert)
+    implementation(libs.play.asset.delivery)
     testImplementation(libs.junit)
+    testImplementation(libs.play.asset.delivery)
 }

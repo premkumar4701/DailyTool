@@ -5,12 +5,20 @@ import android.graphics.Bitmap
 import android.graphics.Canvas
 import android.graphics.Color
 import android.graphics.Paint
+import android.util.Log
+import com.google.android.play.core.assetpacks.AssetPackManagerFactory
+import com.google.android.play.core.assetpacks.model.AssetPackStorageMethod
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 import org.tensorflow.lite.DataType
 import org.tensorflow.lite.Interpreter
 import java.io.Closeable
+import java.io.File
 import java.io.FileInputStream
+import java.io.FileNotFoundException
 import java.nio.ByteBuffer
 import java.nio.ByteOrder
 import java.nio.FloatBuffer
@@ -49,6 +57,9 @@ data class SegmentationMaskResult(
     val maskBitmap: Bitmap,
     val foregroundCoverage: Float,
     val modelInitMs: Long,
+    val modelLoadMs: Long = 0L,
+    val modelLoadSource: String = "",
+    val zeroCopyMmap: Boolean = false,
     val maskWidth: Int = maskBitmap.width,
     val maskHeight: Int = maskBitmap.height,
     val classCount: Int = AlphaMaskBuilder.MODEL_NUM_CLASSES,
@@ -74,6 +85,9 @@ data class SegmentationMaskResult(
         return maskBitmap == other.maskBitmap &&
             foregroundCoverage == other.foregroundCoverage &&
             modelInitMs == other.modelInitMs &&
+            modelLoadMs == other.modelLoadMs &&
+            modelLoadSource == other.modelLoadSource &&
+            zeroCopyMmap == other.zeroCopyMmap &&
             maskWidth == other.maskWidth &&
             maskHeight == other.maskHeight &&
             classCount == other.classCount &&
@@ -84,6 +98,9 @@ data class SegmentationMaskResult(
         var result = maskBitmap.hashCode()
         result = 31 * result + foregroundCoverage.hashCode()
         result = 31 * result + modelInitMs.hashCode()
+        result = 31 * result + modelLoadMs.hashCode()
+        result = 31 * result + modelLoadSource.hashCode()
+        result = 31 * result + zeroCopyMmap.hashCode()
         result = 31 * result + maskWidth
         result = 31 * result + maskHeight
         result = 31 * result + classCount
@@ -93,9 +110,65 @@ data class SegmentationMaskResult(
 }
 
 /**
+ * Availability & loading state of the segmentation model for UI readiness and Task 5.2's pending screen.
+ */
+sealed interface SegmentationModelState {
+    data object Unknown : SegmentationModelState
+
+    data class Ready(
+        val sourceDescription: String,
+        val loadMs: Long = 0L,
+        val zeroCopyMmap: Boolean = false
+    ) : SegmentationModelState
+
+    data class Missing(
+        val packName: String,
+        val assetPath: String,
+        val reason: String
+    ) : SegmentationModelState
+
+    data class Error(
+        val reason: String,
+        val cause: Throwable? = null
+    ) : SegmentationModelState
+}
+
+/**
+ * Typed error raised when the `.tflite` segmentation model is absent from both PAD pack storage and APK assets.
+ */
+class SegmentationModelUnavailableException(
+    val packName: String,
+    val assetPath: String,
+    val diagnostic: String,
+    cause: Throwable? = null
+) : IllegalStateException(diagnostic, cause)
+
+/**
+ * Metadata recorded by a [SegmentationModelLoader] when loading the `.tflite` buffer.
+ */
+data class SegmentationModelLoadInfo(
+    val loadMs: Long,
+    val sourceDescription: String,
+    val zeroCopyMmap: Boolean
+)
+
+/**
+ * Resolved Play Asset Delivery pack location metadata.
+ */
+data class PackLocationInfo(
+    val assetsPath: String?,
+    val storageMethod: Int
+)
+
+/**
  * Abstraction for loading a `.tflite` segmentation model buffer (e.g., APK asset or PAD pack file).
  */
 interface SegmentationModelLoader {
+    val lastLoadInfo: SegmentationModelLoadInfo?
+        get() = null
+
+    fun checkAvailability(): SegmentationModelState = SegmentationModelState.Unknown
+
     fun loadModelBuffer(): ByteBuffer
 }
 
@@ -109,9 +182,38 @@ class AssetSegmentationModelLoader(
 
     private val appContext = context.applicationContext
 
-    override fun loadModelBuffer(): ByteBuffer {
+    @Volatile
+    override var lastLoadInfo: SegmentationModelLoadInfo? = null
+        private set
+
+    override fun checkAvailability(): SegmentationModelState {
         val assetManager = appContext.assets
-        return runCatching {
+        runCatching {
+            assetManager.openFd(assetPath).use { /* uncompressed fd available */ }
+            return SegmentationModelState.Ready(
+                sourceDescription = "APK assets (openFd mmap)",
+                zeroCopyMmap = true
+            )
+        }
+        runCatching {
+            assetManager.open(assetPath).use { /* stream available */ }
+            return SegmentationModelState.Ready(
+                sourceDescription = "APK assets (stream)",
+                zeroCopyMmap = false
+            )
+        }
+        return SegmentationModelState.Missing(
+            packName = "assets",
+            assetPath = assetPath,
+            reason = "Model asset '$assetPath' not found in APK assets."
+        )
+    }
+
+    override fun loadModelBuffer(): ByteBuffer {
+        val startNs = System.nanoTime()
+        val assetManager = appContext.assets
+        var openFdFailure: Throwable? = null
+        runCatching {
             assetManager.openFd(assetPath).use { afd ->
                 FileInputStream(afd.fileDescriptor).channel.map(
                     FileChannel.MapMode.READ_ONLY,
@@ -119,14 +221,267 @@ class AssetSegmentationModelLoader(
                     afd.declaredLength
                 )
             }
-        }.getOrElse {
+        }.onSuccess { mapped ->
+            val loadMs = (System.nanoTime() - startNs) / 1_000_000L
+            lastLoadInfo = SegmentationModelLoadInfo(
+                loadMs = loadMs,
+                sourceDescription = "APK assets openFd mmap",
+                zeroCopyMmap = true
+            )
+            return mapped
+        }.onFailure { err ->
+            openFdFailure = err
+        }
+
+        return try {
             val bytes = assetManager.open(assetPath).use { it.readBytes() }
-            ByteBuffer.allocateDirect(bytes.size)
+            val buffer = ByteBuffer.allocateDirect(bytes.size)
                 .order(ByteOrder.nativeOrder())
                 .apply {
                     put(bytes)
                     rewind()
                 }
+            val loadMs = (System.nanoTime() - startNs) / 1_000_000L
+            lastLoadInfo = SegmentationModelLoadInfo(
+                loadMs = loadMs,
+                sourceDescription = "APK assets stream fallback",
+                zeroCopyMmap = false
+            )
+            buffer
+        } catch (err: FileNotFoundException) {
+            throw SegmentationModelUnavailableException(
+                packName = "assets",
+                assetPath = assetPath,
+                diagnostic = "Segmentation model '$assetPath' is missing from APK assets.",
+                cause = err
+            )
+        } catch (err: Throwable) {
+            throw SegmentationModelUnavailableException(
+                packName = "assets",
+                assetPath = assetPath,
+                diagnostic = "Unable to load segmentation model '$assetPath': ${err.message ?: err::class.simpleName}",
+                cause = err.apply { openFdFailure?.let(::addSuppressed) }
+            )
+        }
+    }
+}
+
+/**
+ * Loads `selfie_multiclass_256x256.tflite` from the `:image_model_pack` (`image_models`)
+ * Play Asset Delivery install-time pack, preferring zero-copy `FileChannel.map` over `STORAGE_FILES`
+ * or uncompressed split-APK `AssetManager.openFd`.
+ *
+ * Also supports debug-only APK assets automatically when installed via `assembleDebug`/`installDebug`
+ * without a Play Asset Delivery bundle.
+ */
+class PlayAssetPackSegmentationModelLoader internal constructor(
+    private val packName: String,
+    private val assetPath: String,
+    private val packLocationProvider: (String) -> PackLocationInfo?,
+    private val assetAvailabilityChecker: (String) -> AssetProbeResult,
+    private val assetFdMapper: (String) -> ByteBuffer,
+    private val assetStreamReader: (String) -> ByteArray
+) : SegmentationModelLoader {
+
+    constructor(
+        context: Context,
+        packName: String = DEFAULT_IMAGE_PACK_NAME,
+        assetPath: String = LiteRtImageSegmenter.DEFAULT_MODEL_ASSET_PATH
+    ) : this(
+        packName = packName,
+        assetPath = assetPath,
+        packLocationProvider = defaultPackLocationProvider(context.applicationContext),
+        assetAvailabilityChecker = defaultAssetAvailabilityChecker(context.applicationContext),
+        assetFdMapper = defaultAssetFdMapper(context.applicationContext),
+        assetStreamReader = defaultAssetStreamReader(context.applicationContext)
+    )
+
+    enum class AssetProbeResult {
+        UNCOMPRESSED_FD,
+        COMPRESSED_STREAM,
+        MISSING
+    }
+
+    @Volatile
+    override var lastLoadInfo: SegmentationModelLoadInfo? = null
+        private set
+
+    override fun checkAvailability(): SegmentationModelState {
+        val packLocation = runCatching { packLocationProvider(packName) }.getOrNull()
+        if (packLocation != null &&
+            packLocation.storageMethod == AssetPackStorageMethod.STORAGE_FILES &&
+            !packLocation.assetsPath.isNullOrBlank()
+        ) {
+            val file = File(packLocation.assetsPath, assetPath)
+            if (file.exists() && file.isFile && file.canRead()) {
+                return SegmentationModelState.Ready(
+                    sourceDescription = "PAD STORAGE_FILES mmap ($packName)",
+                    zeroCopyMmap = true
+                )
+            }
+        }
+
+        return when (assetAvailabilityChecker(assetPath)) {
+            AssetProbeResult.UNCOMPRESSED_FD -> SegmentationModelState.Ready(
+                sourceDescription = formatAssetSource(packLocation, compressedFallback = false),
+                zeroCopyMmap = true
+            )
+            AssetProbeResult.COMPRESSED_STREAM -> SegmentationModelState.Ready(
+                sourceDescription = formatAssetSource(packLocation, compressedFallback = true),
+                zeroCopyMmap = false
+            )
+            AssetProbeResult.MISSING -> SegmentationModelState.Missing(
+                packName = packName,
+                assetPath = assetPath,
+                reason = missingMessage(packLocation)
+            )
+        }
+    }
+
+    override fun loadModelBuffer(): ByteBuffer {
+        val startNs = System.nanoTime()
+        val packLocation = runCatching { packLocationProvider(packName) }.getOrNull()
+
+        if (packLocation != null &&
+            packLocation.storageMethod == AssetPackStorageMethod.STORAGE_FILES &&
+            !packLocation.assetsPath.isNullOrBlank()
+        ) {
+            val file = File(packLocation.assetsPath, assetPath)
+            if (file.exists() && file.isFile && file.canRead()) {
+                val mapped = FileInputStream(file).use { fis ->
+                    fis.channel.use { channel ->
+                        channel.map(FileChannel.MapMode.READ_ONLY, 0L, file.length())
+                    }
+                }
+                val loadMs = (System.nanoTime() - startNs) / 1_000_000L
+                val sourceDesc = "PAD STORAGE_FILES mmap ($packName)"
+                lastLoadInfo = SegmentationModelLoadInfo(
+                    loadMs = loadMs,
+                    sourceDescription = sourceDesc,
+                    zeroCopyMmap = true
+                )
+                runCatching {
+                    Log.i(TAG, "Loaded $assetPath via $sourceDesc in ${loadMs}ms (${file.length()} bytes)")
+                }
+                return mapped
+            }
+        }
+
+        var openFdFailure: Throwable? = null
+        runCatching {
+            assetFdMapper(assetPath)
+        }.onSuccess { mapped ->
+            val loadMs = (System.nanoTime() - startNs) / 1_000_000L
+            val sourceDesc = formatAssetSource(packLocation, compressedFallback = false)
+            lastLoadInfo = SegmentationModelLoadInfo(
+                loadMs = loadMs,
+                sourceDescription = sourceDesc,
+                zeroCopyMmap = true
+            )
+            runCatching {
+                Log.i(TAG, "Loaded $assetPath via $sourceDesc in ${loadMs}ms")
+            }
+            return mapped
+        }.onFailure { err ->
+            openFdFailure = err
+        }
+
+        return try {
+            val bytes = assetStreamReader(assetPath)
+            val buffer = ByteBuffer.allocateDirect(bytes.size)
+                .order(ByteOrder.nativeOrder())
+                .apply {
+                    put(bytes)
+                    rewind()
+                }
+            val loadMs = (System.nanoTime() - startNs) / 1_000_000L
+            val sourceDesc = formatAssetSource(packLocation, compressedFallback = true)
+            lastLoadInfo = SegmentationModelLoadInfo(
+                loadMs = loadMs,
+                sourceDescription = sourceDesc,
+                zeroCopyMmap = false
+            )
+            runCatching {
+                Log.w(TAG, "Loaded $assetPath via $sourceDesc in ${loadMs}ms (compressed stream fallback)")
+            }
+            buffer
+        } catch (err: FileNotFoundException) {
+            throw SegmentationModelUnavailableException(
+                packName = packName,
+                assetPath = assetPath,
+                diagnostic = missingMessage(packLocation),
+                cause = err.apply { openFdFailure?.let(::addSuppressed) }
+            )
+        } catch (err: Throwable) {
+            throw SegmentationModelUnavailableException(
+                packName = packName,
+                assetPath = assetPath,
+                diagnostic = "Failed to load segmentation model '$assetPath' from pack '$packName': ${err.message ?: err::class.simpleName}",
+                cause = err.apply { openFdFailure?.let(::addSuppressed) }
+            )
+        }
+    }
+
+    private fun formatAssetSource(
+        packLocation: PackLocationInfo?,
+        compressedFallback: Boolean
+    ): String {
+        val mode = if (compressedFallback) "stream fallback" else "openFd mmap"
+        return if (packLocation?.storageMethod == AssetPackStorageMethod.APK_ASSETS) {
+            "PAD install-time APK_ASSETS $mode ($packName)"
+        } else {
+            "AssetManager $mode ($packName)"
+        }
+    }
+
+    private fun missingMessage(packLocation: PackLocationInfo?): String {
+        val packNote = if (packLocation == null) {
+            "PAD pack '$packName' location unavailable (plain APK install or pack not delivered)."
+        } else {
+            "PAD pack '$packName' reported storageMethod=${packLocation.storageMethod} at '${packLocation.assetsPath}', but '$assetPath' was not found."
+        }
+        return "Segmentation model '$assetPath' is missing. $packNote Install via Play Store / bundletool AAB (--local-testing) or wait for asset pack readiness."
+    }
+
+    companion object {
+        private const val TAG = "ImageModelLoader"
+        const val DEFAULT_IMAGE_PACK_NAME = "image_models"
+
+        private fun defaultPackLocationProvider(appContext: Context): (String) -> PackLocationInfo? = { pack ->
+            runCatching {
+                val manager = AssetPackManagerFactory.getInstance(appContext)
+                manager.getPackLocation(pack)?.let { loc ->
+                    PackLocationInfo(
+                        assetsPath = loc.assetsPath(),
+                        storageMethod = loc.packStorageMethod()
+                    )
+                }
+            }.getOrNull()
+        }
+
+        private fun defaultAssetAvailabilityChecker(appContext: Context): (String) -> AssetProbeResult = { path ->
+            val am = appContext.assets
+            if (runCatching { am.openFd(path).use { } }.isSuccess) {
+                AssetProbeResult.UNCOMPRESSED_FD
+            } else if (runCatching { am.open(path).use { } }.isSuccess) {
+                AssetProbeResult.COMPRESSED_STREAM
+            } else {
+                AssetProbeResult.MISSING
+            }
+        }
+
+        private fun defaultAssetFdMapper(appContext: Context): (String) -> ByteBuffer = { path ->
+            appContext.assets.openFd(path).use { afd ->
+                FileInputStream(afd.fileDescriptor).channel.map(
+                    FileChannel.MapMode.READ_ONLY,
+                    afd.startOffset,
+                    afd.declaredLength
+                )
+            }
+        }
+
+        private fun defaultAssetStreamReader(appContext: Context): (String) -> ByteArray = { path ->
+            appContext.assets.open(path).use { it.readBytes() }
         }
     }
 }
@@ -333,6 +688,8 @@ object AlphaMaskBuilder {
  * Abstraction for on-device person/foreground segmentation.
  */
 interface ImageSegmenterEngine : Closeable {
+    val modelState: StateFlow<SegmentationModelState>
+    fun checkModelAvailability(): SegmentationModelState
     suspend fun segmentForegroundMask(source: Bitmap): SegmentationMaskResult
 }
 
@@ -351,14 +708,38 @@ class LiteRtImageSegmenter(
     constructor(
         context: Context,
         modelAssetPath: String = DEFAULT_MODEL_ASSET_PATH,
+        packName: String = PlayAssetPackSegmentationModelLoader.DEFAULT_IMAGE_PACK_NAME,
         numThreads: Int = DEFAULT_NUM_THREADS
     ) : this(
-        modelLoader = AssetSegmentationModelLoader(context, modelAssetPath),
+        modelLoader = PlayAssetPackSegmentationModelLoader(
+            context = context,
+            packName = packName,
+            assetPath = modelAssetPath
+        ),
         numThreads = numThreads
     )
 
     private val mutex = Mutex()
     private var interpreter: Interpreter? = null
+    private val _modelState = MutableStateFlow(modelLoader.checkAvailability())
+    override val modelState: StateFlow<SegmentationModelState> = _modelState.asStateFlow()
+
+    override fun checkModelAvailability(): SegmentationModelState {
+        if (interpreter != null) {
+            val current = _modelState.value
+            if (current is SegmentationModelState.Ready) {
+                return current
+            }
+        }
+        return runCatching { modelLoader.checkAvailability() }
+            .getOrElse { err ->
+                SegmentationModelState.Error(
+                    reason = err.message ?: err::class.simpleName.orEmpty(),
+                    cause = err
+                )
+            }
+            .also { _modelState.value = it }
+    }
 
     private val argbPixels = IntArray(AlphaMaskBuilder.MODEL_PIXEL_COUNT)
     private val inputRgb = FloatArray(AlphaMaskBuilder.MODEL_PIXEL_COUNT * 3)
@@ -383,7 +764,7 @@ class LiteRtImageSegmenter(
 
     override suspend fun segmentForegroundMask(source: Bitmap): SegmentationMaskResult = mutex.withLock {
         var initMs = 0L
-        val activeInterpreter = interpreter ?: run {
+        val activeInterpreter = interpreter ?: try {
             val initStart = System.nanoTime()
             val modelBuffer = modelLoader.loadModelBuffer()
             val options = Interpreter.Options().apply {
@@ -393,8 +774,27 @@ class LiteRtImageSegmenter(
             val created = Interpreter(modelBuffer, options)
             validateModelTensors(created)
             initMs = (System.nanoTime() - initStart) / 1_000_000L
+            val loadInfo = modelLoader.lastLoadInfo
+            _modelState.value = SegmentationModelState.Ready(
+                sourceDescription = loadInfo?.sourceDescription ?: "LiteRT",
+                loadMs = loadInfo?.loadMs ?: initMs,
+                zeroCopyMmap = loadInfo?.zeroCopyMmap ?: false
+            )
             interpreter = created
             created
+        } catch (e: SegmentationModelUnavailableException) {
+            _modelState.value = SegmentationModelState.Missing(
+                packName = e.packName,
+                assetPath = e.assetPath,
+                reason = e.diagnostic
+            )
+            throw e
+        } catch (t: Throwable) {
+            _modelState.value = SegmentationModelState.Error(
+                reason = t.message ?: t::class.simpleName.orEmpty(),
+                cause = t
+            )
+            throw t
         }
 
         val spec = AlphaMaskBuilder.computeLetterboxSpec(source.width, source.height)
@@ -442,10 +842,14 @@ class LiteRtImageSegmenter(
             spec.contentHeight,
             Bitmap.Config.ARGB_8888
         )
+        val loadInfo = modelLoader.lastLoadInfo
         return SegmentationMaskResult(
             maskBitmap = maskBitmap,
             foregroundCoverage = coverage,
             modelInitMs = initMs,
+            modelLoadMs = if (initMs > 0L) loadInfo?.loadMs ?: 0L else 0L,
+            modelLoadSource = loadInfo?.sourceDescription.orEmpty(),
+            zeroCopyMmap = loadInfo?.zeroCopyMmap ?: false,
             maskWidth = spec.contentWidth,
             maskHeight = spec.contentHeight,
             classCount = AlphaMaskBuilder.MODEL_NUM_CLASSES,
