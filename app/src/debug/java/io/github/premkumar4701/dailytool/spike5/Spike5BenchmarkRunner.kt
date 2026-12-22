@@ -76,7 +76,16 @@ object Spike5BenchmarkRunner {
     const val Q4_FILENAME = "qwen2.5-1.5b-instruct-q4_k_m.gguf"
 
     fun resolveModelFile(context: Context, fileName: String): File {
-        return File(File(context.filesDir, MODELS_SUBDIR), fileName)
+        val internal = File(File(context.filesDir, MODELS_SUBDIR), fileName)
+        if (internal.exists() && internal.canRead()) {
+            return internal
+        }
+        val external = context.getExternalFilesDir(null)
+            ?.let { File(File(it, MODELS_SUBDIR), fileName) }
+        if (external != null && external.exists() && external.canRead()) {
+            return external
+        }
+        return internal
     }
 
     fun buildTypeLabel(context: Context): String {
@@ -210,11 +219,9 @@ object Spike5BenchmarkRunner {
 
             var savedBytes = 0L
             var saveMs = 0.0
-            if (repackOn) {
-                val tSave0 = System.nanoTime()
-                savedBytes = engine.saveSystemPromptState()
-                saveMs = (System.nanoTime() - tSave0) / 1_000_000.0
-            }
+            val tSave0 = System.nanoTime()
+            savedBytes = engine.saveSystemPromptState()
+            saveMs = (System.nanoTime() - tSave0) / 1_000_000.0
 
             val tGen0 = System.nanoTime()
             var firstNs = 0L
@@ -231,39 +238,44 @@ object Spike5BenchmarkRunner {
             val tokPerSec = if (tokens > 1) ((tokens - 1) * 1000.0) / decodeMs else 0.0
             val afterGenSnap = MemoryTelemetry.capture(context.applicationContext)
 
-            lines += "[REPACK=$repackOn] load=${"%.1f".format(loadMs)}ms | sysEval=${"%.1f".format(sysEvalMs)}ms | TTFT=${"%.1f".format(ttftMs)}ms | tok/s=${"%.2f".format(tokPerSec)} ($tokens tok)"
+            lines += "[REPACK=$repackOn] load=${"%.1f".format(loadMs)}ms | sysEval=${"%.1f".format(sysEvalMs)}ms | TTFT=${"%.1f".format(ttftMs)}ms | tok/s=${"%.2f".format(tokPerSec)} ($tokens tok) | out=$out"
             lines += MemoryProbePoint("[REPACK=$repackOn] AfterLoad", afterLoadSnap).formatLine()
             lines += MemoryProbePoint("[REPACK=$repackOn] AfterGen", afterGenSnap).formatLine()
 
+            // Measure context eviction cost (re-eval vs state restore) using the system-prompt-only state saved above
+            onProgress("Measuring eviction + state save/restore cost (repack=$repackOn)...")
+            lines += "[REPACK=$repackOn EVICT] saveSystemPromptState: bytes=$savedBytes (${"%.2f".format(savedBytes / (1024.0 * 1024.0))} MiB) in ${"%.2f".format(saveMs)}ms"
+
+            val tFree0 = System.nanoTime()
+            engine.freeContextOnly()
+            val freeMs = (System.nanoTime() - tFree0) / 1_000_000.0
+
+            val tRec0 = System.nanoTime()
+            engine.recreateContext(2048, 512, 0.0f, Spike5GrammarAndPrompts.SKILL_TOOL_CALL_GBNF)
+            val recreateMs = (System.nanoTime() - tRec0) / 1_000_000.0
+
+            val tRestore0 = System.nanoTime()
+            engine.restoreSystemPromptState()
+            val restoreMs = (System.nanoTime() - tRestore0) / 1_000_000.0
+
+            val tPostRestore0 = System.nanoTime()
+            var firstRestoreNs = 0L
+            var restoreTokens = 0
+            val restoreOut = StringBuilder()
+            engine.sendUserPrompt("Change my shirt color to navy blue", predictLength = 96).collect { chunk ->
+                if (firstRestoreNs == 0L) firstRestoreNs = System.nanoTime()
+                restoreTokens++
+                restoreOut.append(chunk)
+            }
+            val tPostRestore1 = System.nanoTime()
+            val postRestoreTtft = if (firstRestoreNs > 0L) (firstRestoreNs - tPostRestore0) / 1_000_000.0 else 0.0
+            val postRestoreDecodeMs = ((tPostRestore1 - firstRestoreNs).coerceAtLeast(1L)) / 1_000_000.0
+            val postRestoreTokSec = if (restoreTokens > 1) ((restoreTokens - 1) * 1000.0) / postRestoreDecodeMs else 0.0
+
+            lines += "[REPACK=$repackOn EVICT] free=${"%.2f".format(freeMs)}ms | recreate=${"%.2f".format(recreateMs)}ms | restoreState=${"%.2f".format(restoreMs)}ms | total(free+rec+restore)=${"%.2f".format(freeMs + recreateMs + restoreMs)}ms | followUpTTFT=${"%.1f".format(postRestoreTtft)}ms | tok/s=${"%.2f".format(postRestoreTokSec)} ($restoreTokens tok) | out=$restoreOut"
+
             if (repackOn) {
-                // Measure context eviction cost (re-eval vs state restore) using the system-prompt-only state saved above
-                onProgress("Measuring eviction + state save/restore cost...")
-                lines += "[EVICT] saveSystemPromptState: bytes=$savedBytes (${"%.2f".format(savedBytes / (1024.0 * 1024.0))} MiB) in ${"%.2f".format(saveMs)}ms"
-
-                val tFree0 = System.nanoTime()
-                engine.freeContextOnly()
-                val freeMs = (System.nanoTime() - tFree0) / 1_000_000.0
-
-                val tRec0 = System.nanoTime()
-                engine.recreateContext(2048, 512, 0.0f, Spike5GrammarAndPrompts.SKILL_TOOL_CALL_GBNF)
-                val recreateMs = (System.nanoTime() - tRec0) / 1_000_000.0
-
-                val tRestore0 = System.nanoTime()
-                engine.restoreSystemPromptState()
-                val restoreMs = (System.nanoTime() - tRestore0) / 1_000_000.0
-
-                val tPostRestore0 = System.nanoTime()
-                var firstRestoreNs = 0L
-                var restoreTokens = 0
-                val restoreOut = StringBuilder()
-                engine.sendUserPrompt("Change my shirt color to navy blue", predictLength = 96).collect { chunk ->
-                    if (firstRestoreNs == 0L) firstRestoreNs = System.nanoTime()
-                    restoreTokens++
-                    restoreOut.append(chunk)
-                }
-                val postRestoreTtft = if (firstRestoreNs > 0L) (firstRestoreNs - tPostRestore0) / 1_000_000.0 else 0.0
-
-                // Compare with full re-evaluation
+                // Compare with full re-evaluation (repack=ON only to keep benchmark runtime bounded)
                 engine.freeContextOnly()
                 val tRec2_0 = System.nanoTime()
                 engine.recreateContext(2048, 512, 0.0f, Spike5GrammarAndPrompts.SKILL_TOOL_CALL_GBNF)
@@ -280,15 +292,15 @@ object Spike5BenchmarkRunner {
                 }
                 val postReEvalTtft = if (firstReEvalNs > 0L) (firstReEvalNs - tPostReEval0) / 1_000_000.0 else 0.0
 
-                lines += "[EVICT] free=${"%.2f".format(freeMs)}ms | recreate=${"%.2f".format(recreateMs)}ms | restoreState=${"%.2f".format(restoreMs)}ms | total(free+rec+restore)=${"%.2f".format(freeMs + recreateMs + restoreMs)}ms | followUpTTFT=${"%.1f".format(postRestoreTtft)}ms | out=$restoreOut"
-                lines += "[EVICT] free+recreate+reEval=${"%.2f".format(freeMs + recreate2Ms + reEvalMs)}ms (reEval=${"%.1f".format(reEvalMs)}ms) | followUpTTFT=${"%.1f".format(postReEvalTtft)}ms"
+                lines += "[REPACK=$repackOn EVICT] free+recreate+reEval=${"%.2f".format(freeMs + recreate2Ms + reEvalMs)}ms (reEval=${"%.1f".format(reEvalMs)}ms) | followUpTTFT=${"%.1f".format(postReEvalTtft)}ms"
             }
 
             engine.cleanUp()
         }
 
-        runOneRepackConfig(repackOn = true)
+        // Run repack=OFF first so its AfterLoad/AfterGen VmHWM is uncontaminated by repack=ON.
         runOneRepackConfig(repackOn = false)
+        runOneRepackConfig(repackOn = true)
 
         return lines.joinToString("\n").also { text ->
             text.lineSequence().forEach { Log.i(TAG, it) }
