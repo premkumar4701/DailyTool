@@ -23,7 +23,7 @@ object SlotExtractor {
         .sortedByDescending { it.first.length }
 
     private val PAIR_DIM_REGEX = Regex(
-        """(?i)(?<!\w)(\d+(?:\.\d+)?)\s*(px|pixels?|mm|cm|in|inch|inches|")?\s*[x×]\s*(\d+(?:\.\d+)?)\s*(px|pixels?|mm|cm|in|inch|inches|")?(?!\w)"""
+        """(?i)(?<!\w)(\d+(?:\.\d+)?)\s*(px|pixels?|mm|cm|in|inch|inches|")?\s*[x×]\s*(\d+(?:\.\d+)?)\s*(px|pixels?|mm|cm|in|inch|inches|")?(?![\w=])"""
     )
     private val RATIO_REGEX = Regex("""(?<!\d)(\d+)\s*:\s*(\d+)(?!\d)""")
 
@@ -44,6 +44,10 @@ object SlotExtractor {
     )
     private val PAGE_NUM_REGEX = Regex("""(?i)\b(?:page|pg)\s*#?\s*(\d+)\b""")
 
+    private val BACKGROUND_CUE_REGEX = Regex("""(?i)\b(?:background|backdrop|bg)\b""")
+    private val COLOR_BEFORE_BG_REGEX = Regex("""(?i)(.+?)\s+\b(?:background|backdrop|bg)\b""")
+    private val COLOR_AFTER_BG_REGEX = Regex("""(?i)\b(?:background|backdrop|bg)\b(?:\s+(?:to|with|as|color|colour|is|:))?\s+(.+)$""")
+    private val PAD_CUE_REGEX = Regex("""(?i)\bpad(?:ding|ded)?\b""")
     private val QUOTED_REPLACEMENT_REGEX = Regex(""""([^"]+)"""")
     private val COLON_REPLACEMENT_REGEX = Regex(
         """(?i)\b(?:with|to\s+read|changing\s+(?:the\s+)?text\s+to|to)\s*:\s*(.+)$"""
@@ -110,12 +114,14 @@ object SlotExtractor {
             }
             is FileSizeParseResult.Ambiguous, is FileSizeParseResult.Invalid -> Unit
         }
+        extractBackgroundColor(prompt)?.let { slots["background_color"] = it.hex }
         val lower = prompt.lowercase()
         when {
             Regex("""\bstretch\b""").containsMatchIn(lower) -> slots["fit_mode"] = FitMode.STRETCH.wireName
-            Regex("""\bpad(?:ding|ded)?\b""").containsMatchIn(lower) -> {
+            PAD_CUE_REGEX.containsMatchIn(lower) -> {
                 slots["fit_mode"] = FitMode.PAD.wireName
-                extractColor(prompt)?.let { slots["pad_color"] = it.hex }
+                val padColor = extractColorAfterCue(prompt, PAD_CUE_REGEX) ?: extractColor(prompt)
+                padColor?.let { slots["pad_color"] = it.hex }
             }
             Regex("""\bcrop\b""").containsMatchIn(lower) -> slots["fit_mode"] = FitMode.CROP_TO_FILL.wireName
         }
@@ -125,8 +131,17 @@ object SlotExtractor {
         extractPreset(prompt)?.let { presetId ->
             slots["preset_id"] = presetId
         }
-        extractColor(prompt)?.let { color ->
+        extractBackgroundColor(prompt)?.let { color ->
             slots["background_color"] = color.hex
+        } ?: extractColor(prompt)?.let { color ->
+            slots["background_color"] = color.hex
+        }
+        PAIR_DIM_REGEX.find(prompt)?.let { match ->
+            val parsed = DimensionParser.parse(match.value.trim())
+            if (parsed is DimensionParseResult.Size) {
+                slots["width"] = "${parsed.value.widthPx}px"
+                slots["height"] = "${parsed.value.heightPx}px"
+            }
         }
         when (val size = FileSizeParser.parse(prompt)) {
             is FileSizeParseResult.Max -> slots["max_kb"] = size.maxKb
@@ -150,6 +165,76 @@ object SlotExtractor {
         extractParagraphNumber(prompt)?.let { slots["target_paragraph"] = it }
         extractPageNumber(prompt)?.let { slots["page"] = it }
         extractReplacementText(prompt)?.let { slots["replacement_text"] = it }
+    }
+
+    fun extractBackgroundColor(prompt: String): ColorLookupResult.Found? {
+        if (!BACKGROUND_CUE_REGEX.containsMatchIn(prompt)) return null
+        COLOR_AFTER_BG_REGEX.find(prompt)?.let { match ->
+            extractColor(match.groupValues[1])?.let { return it }
+        }
+        COLOR_BEFORE_BG_REGEX.find(prompt)?.let { match ->
+            extractColor(match.groupValues[1])?.let { return it }
+        }
+        return null
+    }
+
+    fun extractExplicitDimensions(prompt: String): DimensionParseResult.Size? =
+        PAIR_DIM_REGEX.find(prompt)?.let { DimensionParser.parse(it.value.trim()) as? DimensionParseResult.Size }
+
+    fun extractAspectRatio(prompt: String): DimensionParseResult.Ratio? =
+        RATIO_REGEX.find(prompt)?.let { DimensionParser.parse(it.value.trim()) as? DimensionParseResult.Ratio }
+
+    fun findUnusedSignals(
+        skill: SkillDefinition,
+        prompt: String,
+        extractedSlots: Map<String, Any?>
+    ): Map<String, String> {
+        val supported = skill.slots.map { it.name }.toSet()
+        val unused = linkedMapOf<String, String>()
+
+        val dim = extractExplicitDimensions(prompt)
+        if (dim != null && ("width" !in supported || "height" !in supported)) {
+            unused["size"] = "${dim.value.widthPx}x${dim.value.heightPx}px"
+        }
+
+        val ratio = extractAspectRatio(prompt)
+        if (ratio != null && "aspect_ratio" !in supported) {
+            unused["aspect_ratio"] = "${ratio.value.width}:${ratio.value.height}"
+        }
+
+        when (val size = FileSizeParser.parse(prompt)) {
+            is FileSizeParseResult.Max -> {
+                if ("max_kb" !in supported) unused["max_kb"] = "${size.maxKb} KB"
+            }
+            is FileSizeParseResult.Range -> {
+                if ("max_kb" !in supported) unused["max_kb"] = "${size.minKb}-${size.maxKb} KB"
+            }
+            is FileSizeParseResult.Ambiguous, is FileSizeParseResult.Invalid -> Unit
+        }
+
+        val bgColor = extractBackgroundColor(prompt)
+        val skillAcceptsBg = "background_color" in supported || "replacement_color" in supported
+        if (bgColor != null && !skillAcceptsBg) {
+            unused["background_color"] = bgColor.hex
+        } else if (bgColor == null) {
+            val anyColor = extractColor(prompt)
+            val colorConsumed = extractedSlots.entries.any { (key, value) ->
+                value == anyColor?.hex && key in setOf("target_color", "replacement_color", "background_color", "pad_color")
+            }
+            if (anyColor != null && !colorConsumed &&
+                skill.slots.none { it.name in setOf("target_color", "replacement_color", "background_color", "pad_color") }
+            ) {
+                unused["color"] = anyColor.hex
+            }
+        }
+
+        return unused
+    }
+
+    private fun extractColorAfterCue(prompt: String, cueRegex: Regex): ColorLookupResult.Found? {
+        val match = cueRegex.find(prompt) ?: return null
+        val tail = prompt.substring(match.range.last + 1)
+        return extractColor(tail)
     }
 
     fun extractColor(prompt: String): ColorLookupResult.Found? {

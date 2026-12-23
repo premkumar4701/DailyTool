@@ -71,6 +71,19 @@ object SkillPreRouter {
         }
 
         if (matches.isEmpty()) {
+            val resizeSlots = SlotExtractor.extract(SkillRegistry.RESIZE_COMPRESS_PHOTO, prompt)
+            val hasExplicitResizeSpec = resizeSlots.containsKey("width") ||
+                resizeSlots.containsKey("height") ||
+                resizeSlots.containsKey("aspect_ratio") ||
+                resizeSlots.containsKey("max_kb")
+            if (hasExplicitResizeSpec) {
+                return evaluateWithUnusedCheck(
+                    skill = SkillRegistry.RESIZE_COMPRESS_PHOTO,
+                    prompt = prompt,
+                    extractedSlots = resizeSlots,
+                    matchedKeyword = "explicit_spec"
+                )
+            }
             return handleNoMatch(prompt, normalizedText, intentClassifier, minClassifierConfidence)
         }
 
@@ -102,25 +115,54 @@ object SkillPreRouter {
                     resizeSlots.containsKey("aspect_ratio") ||
                     resizeSlots.containsKey("max_kb")
                 if (hasExplicitSpec) {
-                    return SlotCompletenessGate.evaluate(
+                    return evaluateWithUnusedCheck(
                         skill = SkillRegistry.RESIZE_COMPRESS_PHOTO,
+                        prompt = prompt,
                         extractedSlots = resizeSlots,
                         matchedKeyword = winner.longestKeyword
                     )
                 }
             }
-            return SlotCompletenessGate.evaluate(
+            return evaluateWithUnusedCheck(
                 skill = winner.skill,
+                prompt = prompt,
                 extractedSlots = passportSlots,
                 matchedKeyword = winner.longestKeyword
             )
         }
 
         val extractedSlots = SlotExtractor.extract(winner.skill, prompt)
-        return SlotCompletenessGate.evaluate(
+        return evaluateWithUnusedCheck(
             skill = winner.skill,
+            prompt = prompt,
             extractedSlots = extractedSlots,
             matchedKeyword = winner.longestKeyword
+        )
+    }
+
+    private fun evaluateWithUnusedCheck(
+        skill: SkillDefinition,
+        prompt: String,
+        extractedSlots: Map<String, Any?>,
+        matchedKeyword: String
+    ): RoutingResult {
+        val gateResult = SlotCompletenessGate.evaluate(
+            skill = skill,
+            extractedSlots = extractedSlots,
+            matchedKeyword = matchedKeyword
+        )
+        if (gateResult !is RoutingResult.Dispatch) return gateResult
+
+        val unused = SlotExtractor.findUnusedSignals(skill, prompt, gateResult.slots)
+        if (unused.isEmpty()) return gateResult
+
+        val ignoredSummary = unused.entries.joinToString(", ") { "${it.key}=${it.value}" }
+        return RoutingResult.NeedClarification(
+            question = "${skill.displayName} cannot apply: $ignoredSummary. What would you like to do?",
+            options = listOf("Run ${skill.displayName} without them", "Cancel"),
+            skillId = skill.id,
+            missingSlots = unused.keys.toList(),
+            partialSlots = gateResult.slots
         )
     }
 

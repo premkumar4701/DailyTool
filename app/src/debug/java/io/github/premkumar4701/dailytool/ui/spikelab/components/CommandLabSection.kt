@@ -328,8 +328,24 @@ suspend fun executeDispatchedImageSkill(
 
         SkillRegistry.ID_RESIZE_COMPRESS_PHOTO -> {
             val startNs = System.nanoTime()
-            val source = CanvasTransformTool.decodeBitmapWithExif(context, imageUri)
-            val before = CanvasTransformTool.createPreviewThumbnail(source)
+            val decoded = CanvasTransformTool.decodeBitmapWithExif(context, imageUri)
+            val before = CanvasTransformTool.createPreviewThumbnail(decoded)
+            val bgColorHex = dispatch.slots["background_color"] as? String
+            var bgInfo = "seg=no"
+            val source = if (bgColorHex != null) {
+                val maskResult = segmenterEngine.segmentForegroundMask(decoded)
+                val replaced = CanvasTransformTool.replaceBackground(
+                    source = decoded,
+                    alphaMask = maskResult.maskBitmap,
+                    backgroundColor = AndroidColor.parseColor(bgColorHex)
+                )
+                decoded.recycle()
+                maskResult.maskBitmap.recycle()
+                bgInfo = "seg=yes($bgColorHex, fg=${(maskResult.foregroundCoverage * 100).toInt()}%)"
+                replaced
+            } else {
+                decoded
+            }
             val targetW = (dispatch.slots["width"] as? String)?.removeSuffix("px")?.toIntOrNull()
             val targetH = (dispatch.slots["height"] as? String)?.removeSuffix("px")?.toIntOrNull()
             val ratio = (dispatch.slots["aspect_ratio"] as? String)?.split(":")?.mapNotNull { it.toIntOrNull() }
@@ -362,10 +378,10 @@ suspend fun executeDispatchedImageSkill(
             val summary = if (maxKb != null) {
                 val compressed = CanvasTransformTool.compressJpegBinarySearch(transformed, maxKb)
                 val ms = (System.nanoTime() - startNs) / 1_000_000L
-                "Resize/Compress: ${transformed.width}x${transformed.height} (${String.format("%.1f", compressed.sizeKb)} KB @ Q=${compressed.quality}, ${compressed.iterations} iters, budget<=${maxKb}KB=${compressed.withinTargetBudget}) in ${ms}ms"
+                "Resize/Compress: ${transformed.width}x${transformed.height} | $bgInfo (${String.format("%.1f", compressed.sizeKb)} KB @ Q=${compressed.quality}, ${compressed.iterations} iters, budget<=${maxKb}KB=${compressed.withinTargetBudget}) in ${ms}ms"
             } else {
                 val ms = (System.nanoTime() - startNs) / 1_000_000L
-                "Resize: ${transformed.width}x${transformed.height} ($fitMode) in ${ms}ms"
+                "Resize: ${transformed.width}x${transformed.height} ($fitMode) | $bgInfo in ${ms}ms"
             }
             CommandExecutionPreview(
                 beforeBitmap = before,

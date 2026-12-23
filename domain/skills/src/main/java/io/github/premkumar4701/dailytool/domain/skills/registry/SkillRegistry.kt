@@ -116,6 +116,13 @@ object SkillRegistry {
                 required = false,
                 defaultValue = "#FFFFFF",
                 description = "Solid pad color used when fit_mode is 'pad'."
+            ),
+            SlotDefinition(
+                name = "background_color",
+                type = SlotType.COLOR,
+                required = false,
+                defaultValue = null,
+                description = "Optional solid background color. When set, segments the person and replaces the background before resizing."
             )
         ),
         anyOfRequiredSlotGroups = listOf(listOf("width", "height", "aspect_ratio", "max_kb")),
@@ -124,7 +131,7 @@ object SkillRegistry {
             "Unitless single numbers (e.g., 'make it 50') are rejected as ambiguous instead of guessed.",
             "Transparent padding is not supported (solid color only)."
         ),
-        derivedFieldsNote = "Physical dimensions (mm/cm/in) are converted to pixels by DimensionParser at default DPI = 300.0."
+        derivedFieldsNote = "Physical dimensions (mm/cm/in) are converted to pixels by DimensionParser at default DPI = 300.0; setting background_color enables foreground segmentation before resizing."
     )
 
     val PASSPORT_PHOTO = SkillDefinition(

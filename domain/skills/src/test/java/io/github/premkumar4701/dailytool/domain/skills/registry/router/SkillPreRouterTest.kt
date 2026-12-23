@@ -104,6 +104,7 @@ class SkillPreRouterTest {
         assertEquals("600px", d1.slots["width"])
         assertEquals("600px", d1.slots["height"])
         assertEquals(240, d1.slots["max_kb"])
+        assertEquals("#FFFFFF", d1.slots["background_color"])
 
         val withRatioAndKb = SkillPreRouter.route("Convert this portrait into a 1:1 visa picture, max 200 KB, white background")
         assertTrue("Expected Dispatch(resize_compress), got $withRatioAndKb", withRatioAndKb is RoutingResult.Dispatch)
@@ -111,6 +112,7 @@ class SkillPreRouterTest {
         assertEquals(SkillRegistry.ID_RESIZE_COMPRESS_PHOTO, d2.skillId)
         assertEquals("1:1", d2.slots["aspect_ratio"])
         assertEquals(200, d2.slots["max_kb"])
+        assertEquals("#FFFFFF", d2.slots["background_color"])
 
         val neitherSpecNorCountry = SkillPreRouter.route("make this a passport photo")
         assertTrue("Expected NeedClarification, got $neitherSpecNorCountry", neitherSpecNorCountry is RoutingResult.NeedClarification)
@@ -251,5 +253,43 @@ class SkillPreRouterTest {
         )
         SkillPreRouter.route("US visa photo under 240kb", intentClassifier = deterministicHit)
         assertEquals(0, deterministicHit.callCount)
+    }
+
+    @Test
+    fun `resize background_color triggers segmentation only when requested`() {
+        val noSeg = SkillPreRouter.route("resize to 120x120 for school ID")
+        assertTrue("Expected Dispatch, got $noSeg", noSeg is RoutingResult.Dispatch)
+        val dNoSeg = noSeg as RoutingResult.Dispatch
+        assertEquals(SkillRegistry.ID_RESIZE_COMPRESS_PHOTO, dNoSeg.skillId)
+        assertEquals("120px", dNoSeg.slots["width"])
+        assertEquals("120px", dNoSeg.slots["height"])
+        assertFalse("background_color must be absent when not requested", dNoSeg.slots.containsKey("background_color"))
+
+        val withSeg = SkillPreRouter.route("120x120 with white background")
+        assertTrue("Expected Dispatch, got $withSeg", withSeg is RoutingResult.Dispatch)
+        val dWithSeg = withSeg as RoutingResult.Dispatch
+        assertEquals(SkillRegistry.ID_RESIZE_COMPRESS_PHOTO, dWithSeg.skillId)
+        assertEquals("120px", dWithSeg.slots["width"])
+        assertEquals("120px", dWithSeg.slots["height"])
+        assertEquals("#FFFFFF", dWithSeg.slots["background_color"])
+    }
+
+    @Test
+    fun `unused extracted signals never drop silently`() {
+        val recolorWithSize = SkillPreRouter.route("recolor my shirt to navy blue 120x120")
+        assertTrue("Expected NeedClarification, got $recolorWithSize", recolorWithSize is RoutingResult.NeedClarification)
+        assertTrue((recolorWithSize as RoutingResult.NeedClarification).missingSlots.contains("size"))
+
+        val summarizeWithKb = SkillPreRouter.route("summarize this doc under 50kb")
+        assertTrue("Expected NeedClarification, got $summarizeWithKb", summarizeWithKb is RoutingResult.NeedClarification)
+        assertTrue((summarizeWithKb as RoutingResult.NeedClarification).missingSlots.contains("max_kb"))
+
+        val removeBgWithRatio = SkillPreRouter.route("remove background light blue 3:5")
+        assertTrue("Expected NeedClarification, got $removeBgWithRatio", removeBgWithRatio is RoutingResult.NeedClarification)
+        assertTrue((removeBgWithRatio as RoutingResult.NeedClarification).missingSlots.contains("aspect_ratio"))
+
+        val recolorWithBg = SkillPreRouter.route("recolor my shirt to navy blue with white background")
+        assertTrue("Expected NeedClarification, got $recolorWithBg", recolorWithBg is RoutingResult.NeedClarification)
+        assertTrue((recolorWithBg as RoutingResult.NeedClarification).missingSlots.contains("background_color"))
     }
 }

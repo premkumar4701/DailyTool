@@ -64,7 +64,7 @@ class SkillRegistryTest {
         val skill = SkillRegistry.RESIZE_COMPRESS_PHOTO
         val slotNames = skill.slots.map { it.name }.toSet()
         assertEquals(
-            setOf("width", "height", "aspect_ratio", "max_kb", "min_kb", "fit_mode", "pad_color"),
+            setOf("width", "height", "aspect_ratio", "max_kb", "min_kb", "fit_mode", "pad_color", "background_color"),
             slotNames
         )
 
