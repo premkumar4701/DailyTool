@@ -145,13 +145,7 @@ class SkillRegistryTest {
             .filter { it.llmVisible }
             .map { it.name }
             .toSet()
-        assertFalse("width" in passportVisibleSlots)
-        assertFalse("height" in passportVisibleSlots)
-        assertFalse("target_width_px" in passportVisibleSlots)
-        assertFalse("target_height_px" in passportVisibleSlots)
-        assertFalse("aspect_ratio" in passportVisibleSlots)
-        assertTrue("preset_id" in passportVisibleSlots)
-        assertTrue("max_kb" in passportVisibleSlots)
+        assertEquals(setOf("preset_id"), passportVisibleSlots)
 
         val passportAllSlotNames = SkillRegistry.PASSPORT_PHOTO.slots.map { it.name }.toSet()
         assertTrue("width" in passportAllSlotNames)

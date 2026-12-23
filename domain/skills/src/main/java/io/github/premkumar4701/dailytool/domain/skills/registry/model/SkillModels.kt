@@ -55,7 +55,8 @@ data class SkillDefinition(
     val anyOfRequiredSlotGroups: List<List<String>> = emptyList(),
     val wrapsSkillId: String? = null,
     val unsupportedNotes: List<String> = emptyList(),
-    val derivedFieldsNote: String? = null
+    val derivedFieldsNote: String? = null,
+    val promptExample: PromptExample? = null
 ) {
     val allKeywords: List<String>
         get() = (keywordsEn + keywordsHinglish).distinctBy { it.trim().lowercase() }
