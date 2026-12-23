@@ -50,6 +50,7 @@ data class SkillDefinition(
     val executor: SkillExecutorRef,
     val keywordsEn: List<String>,
     val keywordsHinglish: List<String>,
+    val weakKeywords: List<String> = emptyList(),
     val slots: List<SlotDefinition>,
     val anyOfRequiredSlotGroups: List<List<String>> = emptyList(),
     val wrapsSkillId: String? = null,
@@ -64,4 +65,24 @@ data class SkillDefinition(
 
     val optionalSlots: List<SlotDefinition>
         get() = slots.filterNot { it.required }
+}
+
+data class IntentAlternative(
+    val skillId: String,
+    val confidence: Float
+) {
+    init {
+        require(confidence in 0f..1f) { "Confidence must be in 0..1, got $confidence" }
+    }
+}
+
+data class IntentPrediction(
+    val skillId: String,
+    val confidence: Float,
+    val alternatives: List<IntentAlternative> = emptyList()
+) {
+    init {
+        require(confidence in 0f..1f) { "Confidence must be in 0..1, got $confidence" }
+        require(alternatives.size <= 2) { "Expected at most top-2 alternatives, got ${alternatives.size}" }
+    }
 }

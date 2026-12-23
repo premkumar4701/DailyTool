@@ -137,10 +137,14 @@ object SkillRegistry {
         keywordsEn = listOf(
             "passport",
             "passport photo",
+            "passport pic",
+            "passport picture",
             "passport size",
             "visa photo",
             "visa pic",
+            "visa picture",
             "id photo",
+            "id pic",
             "id picture",
             "headshot",
             "biometric photo",
@@ -227,7 +231,6 @@ object SkillRegistry {
             "garment",
             "shirt",
             "t-shirt",
-            "top",
             "jacket",
             "blazer",
             "sweater",
@@ -248,6 +251,7 @@ object SkillRegistry {
             "shirt ko",
             "kurta ko"
         ),
+        weakKeywords = listOf("top"),
         slots = listOf(
             SlotDefinition(
                 name = "target_color",
@@ -301,7 +305,7 @@ object SkillRegistry {
                 required = true,
                 defaultValue = null,
                 description = "Solid replacement background color name or #RRGGBB hex validated against ColorTable.",
-                missingQuestion = "Which solid background color would you like to use?",
+                missingQuestion = "Which solid background color (or image) would you like to replace it with?",
                 missingOptions = listOf(
                     "White (#FFFFFF)",
                     "Light blue (#ADD8E6)",
@@ -334,7 +338,6 @@ object SkillRegistry {
             "blemish",
             "pimple",
             "scratch",
-            "spot",
             "dust spot",
             "watermark",
             "erase",
@@ -352,6 +355,7 @@ object SkillRegistry {
             "spot saaf karo",
             "clean karo"
         ),
+        weakKeywords = listOf("spot"),
         slots = listOf(
             SlotDefinition(
                 name = "bounding_box",

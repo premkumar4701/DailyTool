@@ -1,5 +1,6 @@
 package io.github.premkumar4701.dailytool.domain.skills.registry.router
 
+import io.github.premkumar4701.dailytool.domain.skills.registry.model.IntentPrediction
 import io.github.premkumar4701.dailytool.domain.skills.registry.model.UnsupportedCapability
 
 sealed interface RoutingResult {
@@ -23,6 +24,7 @@ sealed interface RoutingResult {
     ) : RoutingResult
 
     data class NoConfidentMatch(
-        val reason: String
+        val reason: String,
+        val fallbackPrediction: IntentPrediction? = null
     ) : RoutingResult
 }

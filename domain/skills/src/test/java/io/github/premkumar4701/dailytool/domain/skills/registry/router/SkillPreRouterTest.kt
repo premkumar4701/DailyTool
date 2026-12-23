@@ -1,13 +1,134 @@
 package io.github.premkumar4701.dailytool.domain.skills.registry.router
 
 import io.github.premkumar4701.dailytool.domain.skills.registry.SkillRegistry
+import io.github.premkumar4701.dailytool.domain.skills.registry.model.IntentAlternative
+import io.github.premkumar4701.dailytool.domain.skills.registry.model.IntentPrediction
 import io.github.premkumar4701.dailytool.domain.skills.registry.table.PassportPresetTable
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
 import org.junit.Test
 
+private class FakeIntentClassifier(
+    private val prediction: IntentPrediction
+) : IntentClassifier {
+    var lastNormalizedText: String? = null
+    var callCount: Int = 0
+
+    override fun classify(normalizedText: String): IntentPrediction {
+        callCount++
+        lastNormalizedText = normalizedText
+        return prediction
+    }
+}
+
 class SkillPreRouterTest {
+
+    @Test
+    fun `normalizer strips fillers punctuation handles plurals typos and hinglish variants`() {
+        assertEquals(
+            listOf("remove", "background"),
+            TextNormalizer.normalizeToTokens("Please remove the background!!")
+        )
+        assertEquals(
+            listOf("background", "hatao"),
+            TextNormalizer.normalizeToTokens("pls background hata do")
+        )
+        assertEquals(
+            listOf("background", "hatao"),
+            TextNormalizer.normalizeToTokens("background hatado")
+        )
+        assertEquals(
+            listOf("summary"),
+            TextNormalizer.normalizeToTokens("Can you give a summaries?")
+                .filter { it == "summary" || it == "summaries" }
+                .map { TextNormalizer.stem(it) }
+        )
+        assertTrue(TextNormalizer.tokenMatches("pasport", "passport"))
+        assertTrue(TextNormalizer.tokenMatches("sumary", "summary"))
+        assertTrue(TextNormalizer.tokenMatches("baclground", "background"))
+        assertTrue(TextNormalizer.tokenMatches("scrach", "scratch"))
+        assertFalse(TextNormalizer.tokenMatches("bat", "cat"))
+    }
+
+    @Test
+    fun `hinglish spelling variants route identically`() {
+        val variants = listOf(
+            "background hatao white",
+            "background hata do white",
+            "background hatado white"
+        )
+        for (prompt in variants) {
+            val result = SkillPreRouter.route(prompt)
+            assertTrue("Expected Dispatch for '$prompt', got $result", result is RoutingResult.Dispatch)
+            assertEquals(SkillRegistry.ID_REMOVE_BACKGROUND, (result as RoutingResult.Dispatch).skillId)
+            assertEquals("#FFFFFF", result.slots["replacement_color"])
+        }
+    }
+
+    @Test
+    fun `weak keywords require corroboration`() {
+        val topAmbiguous = SkillPreRouter.route("make it look better yaar, especially the top part")
+        assertTrue("Expected NoConfidentMatch, got $topAmbiguous", topAmbiguous is RoutingResult.NoConfidentMatch)
+
+        val topCorroborated = SkillPreRouter.route("make my top maroon instead of grey")
+        assertTrue("Expected Dispatch, got $topCorroborated", topCorroborated is RoutingResult.Dispatch)
+        assertEquals(SkillRegistry.ID_RECOLOR_GARMENT, (topCorroborated as RoutingResult.Dispatch).skillId)
+        assertEquals("#800000", topCorroborated.slots["target_color"])
+
+        val spotUnrelated = SkillPreRouter.route("nice spot near the window")
+        assertTrue("Expected NoConfidentMatch, got $spotUnrelated", spotUnrelated is RoutingResult.NoConfidentMatch)
+
+        val spotCorroborated = SkillPreRouter.route("fix the spot at coords 210 640 255 685")
+        assertTrue("Expected Dispatch, got $spotCorroborated", spotCorroborated is RoutingResult.Dispatch)
+        assertEquals(SkillRegistry.ID_INPAINT_BLEMISH, (spotCorroborated as RoutingResult.Dispatch).skillId)
+    }
+
+    @Test
+    fun `change the background clarifies for remove_background instead of NoConfidentMatch`() {
+        val result = SkillPreRouter.route("change the background")
+        assertTrue("Expected NeedClarification, got $result", result is RoutingResult.NeedClarification)
+        val clarify = result as RoutingResult.NeedClarification
+        assertEquals(SkillRegistry.ID_REMOVE_BACKGROUND, clarify.skillId)
+        assertTrue(clarify.question.contains("color", ignoreCase = true))
+        assertTrue(clarify.question.contains("image", ignoreCase = true))
+        assertEquals(listOf("replacement_color"), clarify.missingSlots)
+    }
+
+    @Test
+    fun `explicit specs beat presets on passport-like commands without country`() {
+        val withSizeAndKb = SkillPreRouter.route("Format my headshot as a 600x600 square ID photo with a white background under 240 KB")
+        assertTrue("Expected Dispatch(resize_compress), got $withSizeAndKb", withSizeAndKb is RoutingResult.Dispatch)
+        val d1 = withSizeAndKb as RoutingResult.Dispatch
+        assertEquals(SkillRegistry.ID_RESIZE_COMPRESS_PHOTO, d1.skillId)
+        assertEquals("600px", d1.slots["width"])
+        assertEquals("600px", d1.slots["height"])
+        assertEquals(240, d1.slots["max_kb"])
+
+        val withRatioAndKb = SkillPreRouter.route("Convert this portrait into a 1:1 visa picture, max 200 KB, white background")
+        assertTrue("Expected Dispatch(resize_compress), got $withRatioAndKb", withRatioAndKb is RoutingResult.Dispatch)
+        val d2 = withRatioAndKb as RoutingResult.Dispatch
+        assertEquals(SkillRegistry.ID_RESIZE_COMPRESS_PHOTO, d2.skillId)
+        assertEquals("1:1", d2.slots["aspect_ratio"])
+        assertEquals(200, d2.slots["max_kb"])
+
+        val neitherSpecNorCountry = SkillPreRouter.route("make this a passport photo")
+        assertTrue("Expected NeedClarification, got $neitherSpecNorCountry", neitherSpecNorCountry is RoutingResult.NeedClarification)
+        val clarify = neitherSpecNorCountry as RoutingResult.NeedClarification
+        assertEquals(SkillRegistry.ID_PASSPORT_PHOTO, clarify.skillId)
+        assertEquals(PassportPresetTable.ALL_IDS, clarify.options)
+    }
+
+    @Test
+    fun `typo tolerance matches misspelled skill keywords`() {
+        val summary = SkillPreRouter.route("pls sumary this doc")
+        assertTrue("Expected Dispatch(summarize), got $summary", summary is RoutingResult.Dispatch)
+        assertEquals(SkillRegistry.ID_SUMMARIZE_DOCUMENT, (summary as RoutingResult.Dispatch).skillId)
+
+        val passport = SkillPreRouter.route("US pasport photo under 240kb")
+        assertTrue("Expected Dispatch(passport), got $passport", passport is RoutingResult.Dispatch)
+        assertEquals(SkillRegistry.ID_PASSPORT_PHOTO, (passport as RoutingResult.Dispatch).skillId)
+    }
 
     @Test
     fun `unsupported check runs before resize compress skill`() {
@@ -38,15 +159,6 @@ class SkillPreRouterTest {
         val clarify = missing as RoutingResult.NeedClarification
         assertEquals(SkillRegistry.ID_RESIZE_COMPRESS_PHOTO, clarify.skillId)
         assertTrue(clarify.missingSlots.contains("max_kb"))
-    }
-
-    @Test
-    fun `passport photo missing preset asks clarification using allowedValues`() {
-        val result = SkillPreRouter.route("make this a passport photo")
-        assertTrue("Expected NeedClarification but got $result", result is RoutingResult.NeedClarification)
-        val clarify = result as RoutingResult.NeedClarification
-        assertEquals(SkillRegistry.ID_PASSPORT_PHOTO, clarify.skillId)
-        assertEquals(PassportPresetTable.ALL_IDS, clarify.options)
     }
 
     @Test
@@ -99,5 +211,45 @@ class SkillPreRouterTest {
         assertTrue("Expected Dispatch for resize/compress, got $shrink", shrink is RoutingResult.Dispatch)
         assertEquals(SkillRegistry.ID_RESIZE_COMPRESS_PHOTO, (shrink as RoutingResult.Dispatch).skillId)
         assertEquals(100, (shrink as RoutingResult.Dispatch).slots["max_kb"])
+    }
+
+    @Test
+    fun `intent classifier is invoked only on NoConfidentMatch`() {
+        val highConfidence = FakeIntentClassifier(
+            IntentPrediction(
+                skillId = SkillRegistry.ID_SUMMARIZE_DOCUMENT,
+                confidence = 0.88f,
+                alternatives = listOf(
+                    IntentAlternative(SkillRegistry.ID_SEARCH_DOCUMENT, 0.08f),
+                    IntentAlternative(SkillRegistry.ID_SMART_PATCH, 0.04f)
+                )
+            )
+        )
+        val routed = SkillPreRouter.route("pls give me the gist of this file", intentClassifier = highConfidence)
+        assertEquals(1, highConfidence.callCount)
+        assertEquals("give me gist of file", highConfidence.lastNormalizedText)
+        assertTrue("Expected Dispatch via classifier, got $routed", routed is RoutingResult.Dispatch)
+        assertEquals(SkillRegistry.ID_SUMMARIZE_DOCUMENT, (routed as RoutingResult.Dispatch).skillId)
+
+        val lowConfidence = FakeIntentClassifier(
+            IntentPrediction(
+                skillId = SkillRegistry.ID_RECOLOR_GARMENT,
+                confidence = 0.35f,
+                alternatives = listOf(
+                    IntentAlternative(SkillRegistry.ID_REMOVE_BACKGROUND, 0.30f),
+                    IntentAlternative(SkillRegistry.ID_ASK_CLARIFICATION, 0.20f)
+                )
+            )
+        )
+        val lowResult = SkillPreRouter.route("make it presentable", intentClassifier = lowConfidence)
+        assertEquals(1, lowConfidence.callCount)
+        assertTrue("Expected NoConfidentMatch, got $lowResult", lowResult is RoutingResult.NoConfidentMatch)
+        assertEquals(0.35f, (lowResult as RoutingResult.NoConfidentMatch).fallbackPrediction?.confidence)
+
+        val deterministicHit = FakeIntentClassifier(
+            IntentPrediction(skillId = SkillRegistry.ID_SUMMARIZE_DOCUMENT, confidence = 0.99f)
+        )
+        SkillPreRouter.route("US visa photo under 240kb", intentClassifier = deterministicHit)
+        assertEquals(0, deterministicHit.callCount)
     }
 }

@@ -4,7 +4,7 @@ import io.github.premkumar4701.dailytool.domain.skills.registry.SkillRegistry
 import org.junit.Assert.assertTrue
 import org.junit.Test
 
-// REGRESSION FIXTURES ONLY (not sealed — do not treat pass rate as Task 8 exit accuracy).
+// REGRESSION FIXTURES ONLY — used to write/debug router rules, NOT sealed and NOT an accuracy measure.
 class RouterRegressionTest {
 
     private enum class Category { SKILL, AMBIGUOUS, OUT_OF_SCOPE, UNSUPPORTED }
@@ -100,13 +100,13 @@ class RouterRegressionTest {
         RegressionCase("5a", 1, Category.SKILL, "Make this photo passport size for a US visa", SkillRegistry.ID_PASSPORT_PHOTO) { s ->
             (s["preset_id"] == "us") to "expected preset=us, got $s"
         },
-        RegressionCase("5a", 2, Category.SKILL, "Format my headshot as a 600x600 square ID photo with a white background under 240 KB", SkillRegistry.ID_PASSPORT_PHOTO) { s ->
-            val ok = s["background_color"] == "#FFFFFF" && s["max_kb"] == 240
-            ok to if (ok) null else "got $s"
+        RegressionCase("5a", 2, Category.SKILL, "Format my headshot as a 600x600 square ID photo with a white background under 240 KB", SkillRegistry.ID_RESIZE_COMPRESS_PHOTO) { s ->
+            val ok = s["width"] == "600px" && s["height"] == "600px" && s["max_kb"] == 240
+            ok to if (ok) null else "expected 600x600 max_kb=240, got $s"
         },
-        RegressionCase("5a", 3, Category.SKILL, "Convert this portrait into a 1:1 visa picture, max 200 KB, white background", SkillRegistry.ID_PASSPORT_PHOTO) { s ->
-            val ok = s["max_kb"] == 200 && s["background_color"] == "#FFFFFF"
-            ok to if (ok) null else "got $s"
+        RegressionCase("5a", 3, Category.SKILL, "Convert this portrait into a 1:1 visa picture, max 200 KB, white background", SkillRegistry.ID_RESIZE_COMPRESS_PHOTO) { s ->
+            val ok = s["aspect_ratio"] == "1:1" && s["max_kb"] == 200
+            ok to if (ok) null else "expected 1:1 max_kb=200, got $s"
         },
         RegressionCase("5a", 4, Category.SKILL, "Change my jacket color to crimson red", SkillRegistry.ID_RECOLOR_GARMENT) { s ->
             (s["target_color"] == "#DC143C") to "expected #DC143C, got $s"

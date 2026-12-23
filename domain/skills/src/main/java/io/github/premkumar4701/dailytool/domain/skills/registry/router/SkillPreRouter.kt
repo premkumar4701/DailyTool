@@ -9,21 +9,40 @@ import io.github.premkumar4701.dailytool.domain.skills.registry.table.Unsupporte
 
 object SkillPreRouter {
 
+    const val DEFAULT_MIN_CLASSIFIER_CONFIDENCE = 0.6f
+
+    private val BLEMISH_CORROBORATORS = listOf(
+        "blemish", "pimple", "scratch", "dust", "erase", "clean up", "clean karo",
+        "watermark", "daag", "nishan", "saaf"
+    )
+    private val GARMENT_CORROBORATORS = listOf(
+        "recolor", "dye", "garment", "shirt", "jacket", "blazer", "sweater", "coat",
+        "kurta", "dress", "clothes", "kapde", "kapda", "rang"
+    )
+
     private data class SkillMatch(
         val skill: SkillDefinition,
         val longestKeyword: String,
         val matchCount: Int
     )
 
-    fun route(rawPrompt: String): RoutingResult {
+    fun route(
+        rawPrompt: String,
+        intentClassifier: IntentClassifier? = null,
+        minClassifierConfidence: Float = DEFAULT_MIN_CLASSIFIER_CONFIDENCE
+    ): RoutingResult {
         val prompt = rawPrompt.trim()
         if (prompt.isEmpty()) {
             return RoutingResult.NoConfidentMatch("Empty command")
         }
 
-        val normalized = normalize(prompt)
+        val textTokens = TextNormalizer.normalizeToTokens(prompt)
+        if (textTokens.isEmpty()) {
+            return RoutingResult.NoConfidentMatch("Command contained only filler or punctuation")
+        }
+        val normalizedText = textTokens.joinToString(" ")
 
-        findUnsupportedMatch(prompt, normalized)?.let { capability ->
+        findUnsupportedMatch(prompt, textTokens)?.let { capability ->
             return RoutingResult.Unsupported(
                 capability = capability,
                 alternatives = capability.supportedAlternatives
@@ -31,24 +50,32 @@ object SkillPreRouter {
         }
 
         val matches = SkillRegistry.ACTION_SKILLS.mapNotNull { skill ->
-            val hitKeywords = skill.allKeywords.filter { keyword ->
-                containsPhrase(normalized, normalize(keyword))
+            val strongHits = skill.allKeywords.filter { keyword ->
+                TextNormalizer.containsPhrase(textTokens, keyword)
             }
+            val weakHits = if (strongHits.isEmpty()) {
+                skill.weakKeywords.filter { keyword ->
+                    TextNormalizer.containsPhrase(textTokens, keyword) &&
+                        isWeakKeywordCorroborated(skill, prompt, textTokens)
+                }
+            } else {
+                emptyList()
+            }
+            val hitKeywords = strongHits + weakHits
             if (hitKeywords.isEmpty()) {
                 null
             } else {
-                val longest = hitKeywords.maxBy { it.length }
+                val longest = hitKeywords.maxBy { TextNormalizer.normalize(it).length }
                 SkillMatch(skill = skill, longestKeyword = longest, matchCount = hitKeywords.size)
             }
         }
 
         if (matches.isEmpty()) {
-            return RoutingResult.NoConfidentMatch("No confident skill keyword match")
+            return handleNoMatch(prompt, normalizedText, intentClassifier, minClassifierConfidence)
         }
 
-        // Longest-match rule (SkillRegistry.ROUTING_MATCH_RULE == "longest_match").
-        val maxLen = matches.maxOf { it.longestKeyword.length }
-        val topMatches = matches.filter { it.longestKeyword.length == maxLen }
+        val maxLen = matches.maxOf { TextNormalizer.normalize(it.longestKeyword).length }
+        val topMatches = matches.filter { TextNormalizer.normalize(it.longestKeyword).length == maxLen }
 
         val winner = if (topMatches.size == 1) {
             topMatches.first()
@@ -65,6 +92,30 @@ object SkillPreRouter {
             }
         }
 
+        // Explicit specs beat presets: passport-like commands with size/ratio/KB but no country route to resize/compress.
+        if (winner.skill.id == SkillRegistry.ID_PASSPORT_PHOTO) {
+            val passportSlots = SlotExtractor.extract(winner.skill, prompt)
+            if (passportSlots["preset_id"] == null) {
+                val resizeSlots = SlotExtractor.extract(SkillRegistry.RESIZE_COMPRESS_PHOTO, prompt)
+                val hasExplicitSpec = resizeSlots.containsKey("width") ||
+                    resizeSlots.containsKey("height") ||
+                    resizeSlots.containsKey("aspect_ratio") ||
+                    resizeSlots.containsKey("max_kb")
+                if (hasExplicitSpec) {
+                    return SlotCompletenessGate.evaluate(
+                        skill = SkillRegistry.RESIZE_COMPRESS_PHOTO,
+                        extractedSlots = resizeSlots,
+                        matchedKeyword = winner.longestKeyword
+                    )
+                }
+            }
+            return SlotCompletenessGate.evaluate(
+                skill = winner.skill,
+                extractedSlots = passportSlots,
+                matchedKeyword = winner.longestKeyword
+            )
+        }
+
         val extractedSlots = SlotExtractor.extract(winner.skill, prompt)
         return SlotCompletenessGate.evaluate(
             skill = winner.skill,
@@ -73,33 +124,86 @@ object SkillPreRouter {
         )
     }
 
-    private fun findUnsupportedMatch(rawPrompt: String, normalized: String): UnsupportedCapability? {
+    private fun handleNoMatch(
+        rawPrompt: String,
+        normalizedText: String,
+        intentClassifier: IntentClassifier?,
+        minClassifierConfidence: Float
+    ): RoutingResult {
+        if (intentClassifier == null) {
+            return RoutingResult.NoConfidentMatch("No confident skill keyword match")
+        }
+
+        val prediction = intentClassifier.classify(normalizedText)
+        if (prediction.confidence < minClassifierConfidence) {
+            return RoutingResult.NoConfidentMatch(
+                reason = "Classifier confidence ${prediction.confidence} below threshold $minClassifierConfidence",
+                fallbackPrediction = prediction
+            )
+        }
+
+        if (prediction.skillId == SkillRegistry.ID_ASK_CLARIFICATION) {
+            val optionLabels = prediction.alternatives.mapNotNull { alt ->
+                SkillRegistry.findById(alt.skillId)?.displayName ?: alt.skillId
+            }
+            return RoutingResult.NeedClarification(
+                question = "Which action would you like to perform?",
+                options = optionLabels
+            )
+        }
+
+        val targetSkill = SkillRegistry.findById(prediction.skillId)
+        if (targetSkill == null || targetSkill.id == SkillRegistry.ID_UNSUPPORTED) {
+            return RoutingResult.NoConfidentMatch(
+                reason = "Classifier returned non-action skill '${prediction.skillId}'",
+                fallbackPrediction = prediction
+            )
+        }
+
+        val extracted = SlotExtractor.extract(targetSkill, rawPrompt)
+        return SlotCompletenessGate.evaluate(
+            skill = targetSkill,
+            extractedSlots = extracted,
+            matchedKeyword = "classifier:${prediction.skillId}"
+        )
+    }
+
+    private fun isWeakKeywordCorroborated(
+        skill: SkillDefinition,
+        rawPrompt: String,
+        textTokens: List<String>
+    ): Boolean = when (skill.id) {
+        SkillRegistry.ID_RECOLOR_GARMENT -> {
+            SlotExtractor.extractColor(rawPrompt) != null ||
+                GARMENT_CORROBORATORS.any { TextNormalizer.containsPhrase(textTokens, it) }
+        }
+        SkillRegistry.ID_INPAINT_BLEMISH -> {
+            SlotExtractor.extractBoundingBox(rawPrompt) != null ||
+                BLEMISH_CORROBORATORS.any { TextNormalizer.containsPhrase(textTokens, it) }
+        }
+        else -> false
+    }
+
+    private fun findUnsupportedMatch(rawPrompt: String, textTokens: List<String>): UnsupportedCapability? {
         val isFileSizeRange = FileSizeParser.parse(rawPrompt) is FileSizeParseResult.Range
         var best: Pair<UnsupportedCapability, Int>? = null
 
         for (capability in UnsupportedCapabilityTable.ALL) {
             val triggers = capability.triggersEn + capability.triggersHinglish
             for (trigger in triggers) {
-                val normTrigger = normalize(trigger)
-                if (normTrigger.isEmpty()) continue
-                if (capability.id == "amount_range_search" && normTrigger == "between" && isFileSizeRange) {
+                val triggerTokens = TextNormalizer.normalizeToTokens(trigger)
+                if (triggerTokens.isEmpty()) continue
+                if (capability.id == "amount_range_search" && triggerTokens == listOf("between") && isFileSizeRange) {
                     continue
                 }
-                if (containsPhrase(normalized, normTrigger)) {
-                    if (best == null || normTrigger.length > best.second) {
-                        best = capability to normTrigger.length
+                if (TextNormalizer.containsPhrase(textTokens, trigger)) {
+                    val triggerLen = triggerTokens.joinToString(" ").length
+                    if (best == null || triggerLen > best.second) {
+                        best = capability to triggerLen
                     }
                 }
             }
         }
         return best?.first
     }
-
-    private fun containsPhrase(normalizedText: String, normalizedPhrase: String): Boolean {
-        val pattern = Regex("""(?<!\w)${Regex.escape(normalizedPhrase)}(?!\w)""")
-        return pattern.containsMatchIn(normalizedText)
-    }
-
-    private fun normalize(text: String): String =
-        text.lowercase().replace(Regex("\\s+"), " ").trim()
 }
