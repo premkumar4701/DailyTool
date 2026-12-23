@@ -29,8 +29,8 @@ The **Offline AI Productivity Toolkit** is a privacy-first, 100% on-device Andro
   * Person and clothing segmentation.
   * Clothing color adjustments (HSL/tinting via `ColorMatrixColorFilter`).
   * Background removal and solid-color/image replacement.
-  * Classical transformations: crop, arbitrary aspect ratio (1:1, 3:5), custom pixel scaling (e.g., 120×120 px).
-  * **Bounded File Size Compression:** Target KB compression using a binary-search quality optimization loop (maximum 7 iterations, $\pm 5\%$ tolerance window) to prevent infinite oscillation.
+  * Classical transformations (`skill_resize_compress_photo`): crop, pad, or stretch (`fit_mode: crop_to_fill | pad | stretch`, `pad_color`), arbitrary aspect ratio (`1:1`, `3:5`), custom pixel/physical dimensions (`px`/`mm`/`cm`/`in`, converted to pixels at default `300 DPI`), and preset passport/visa photo wrapping (`skill_create_passport_photo` reusing the same executor with optional size/KB overrides).
+  * **Bounded File Size Compression:** Target KB (`max_kb`, optional `min_kb`) compression using a binary-search quality optimization loop (maximum 7 iterations, $\pm 5\%$ tolerance window) to prevent infinite oscillation.
   * Classical patch-cloning / inpainting for minor blemishes and object removal using OpenCV Navier-Stokes/Telea algorithms.
 * **FR-05 (Document Studio Operations & Export Fidelity):**
   * Text extraction from digital PDFs, DOCX, Markdown, and TXT files.
@@ -308,13 +308,14 @@ Your job is to understand user requests regarding the currently attached file an
 4. If an instruction is critically ambiguous (e.g., "remove everything"), call "tool_ask_clarification". If a request is outside supported capabilities, call "tool_unsupported".
 
 [AVAILABLE SKILLS]
-- skill_create_passport_photo(background_color: string, aspect_ratio: string, target_width_px: int, target_height_px: int, max_file_size_kb: int)
+- skill_resize_compress_photo(width: string?, height: string?, aspect_ratio: string?, max_kb: int?, min_kb: int?, fit_mode: "crop_to_fill" | "pad" | "stretch", pad_color: string?)  # Requires at least one of width/height, aspect_ratio, or max_kb; mm/cm/in converted at 300 DPI
+- skill_create_passport_photo(preset_id: "us" | "india" | "uk" | "schengen_eu", background_color: string?, max_kb: int?)  # Preset wrapper over skill_resize_compress_photo; pixel dimensions derived from preset (never emitted by SLM)
 - skill_recolor_garment(target_color: string)
 - skill_remove_background(replacement_color: string, replacement_image_id: string?)
 - skill_inpaint_blemish(bounding_box: [int, int, int, int])
 - skill_summarize_document(depth: "brief" | "detailed", focus_section: string?)
 - skill_search_document(query: string, search_type: "exact" | "regex")  # Note: numeric comparisons (e.g. "> $5,000") require Phase 2 amount_range extension + doc_amounts side table (see Section 14.1)
-- skill_create_smart_patch(target_paragraph: int, replacement_text: string)
+- skill_create_smart_patch(target_paragraph: int, replacement_text: string, page: int?)
 - tool_ask_clarification(question: string, options: string[])
 - tool_unsupported(reason: string, supported_alternatives: string[])
 
@@ -720,6 +721,7 @@ flowchart TD
    * **Onboarding disk-persisted prompt state:** Pre-evaluate and persist the `22.79 MiB` registry-generated system-prompt state (`llama_state_seq_get_data`) to disk during onboarding / post-model-download, keyed by **`(model SHA-256, prompt hash, n_ctx, llama.cpp version)`**, restoring in `~77 ms` instead of `42.9–55.8 s` cold prefill at `repack=OFF`.
    * **Ordered Task 8 implementation ladder (build in this exact sequence BEFORE running the sealed 40-prompt test):**
      1. **`SkillRegistry` (`:domain:skills`) + Kotlin pre-router + slot-completeness gate + `tool_unsupported`:** Single source of truth per skill (keywords/synonyms incl. Hinglish, required/optional slots with defaults, allowed values, color-name $\rightarrow$ hex & passport preset tables, unsupported notes). Drives deterministic pre-routing, slot-completeness checking (deciding whether to ask for clarification or decline via `tool_unsupported`), and prompt/GBNF generation.
+        * *Progress — Step 1 & 1b of 7 (in review on branch `feat/phase1-task8-skill-registry`, NOT marked done):* Pure-Kotlin `SkillRegistry` data model added in `:domain:skills` under `registry/` (`model/`, `table/`, `parser/`, `ColorLookupResult.kt`, `SkillRegistry.kt`) covering 8 action skills (incl. `skill_resize_compress_photo` + `skill_create_passport_photo` as preset wrapper sharing `IMAGE_TRANSFORM`) + `tool_ask_clarification` + `tool_unsupported`, deterministic `DimensionParser` (`DEFAULT_DPI = 300.0`) and `FileSizeParser`, Spike 5c schema fixes (derived passport pixels, optional `smart_patch.page`, `summarize.depth` default `"brief"` + optional `focus_section`, `search_type` restricted to `exact|regex`), keyword hygiene (removed standalone generic words; `longest_match` routing rule noted for step 2), explicit R8-safe `SkillExecutorRef`, India preset left `UNVERIFIED` pending manual PDF check (CGI Toronto PDF Cloudflare-blocked; 2×2 in vs 35×45 mm conflict), and JVM unit tests. Router, slot gate, prompt/GBNF generator, validator, and LLM wiring are deferred to subsequent steps.
      2. **Optional GBNF parameters + Kotlin defaults:** Generate compact GBNF grammars from `SkillRegistry` where non-required parameters are optional (`~15`-token outputs) and `SkillValidator` populates canonical Kotlin defaults.
      3. **Skill-token confidence gate:** Reject low-confidence SLM dispatches and escalate to clarification.
      4. **UI action / refinement chips:** Surface structured clarification and refinement chips in Compose.
@@ -816,3 +818,12 @@ flowchart TD
 * **Task 5.3:** Implement `PinnedFileHeader` Compose component showing active file thumbnail, file details, and action menu.
 * **Task 5.4:** Build `ChatTimeline` displaying user messages, assistant rationale, and interactive `ResultCard` components with 48dp a11y targets.
 * **Task 5.5:** Implement expandable `StudioInspectionSheet` featuring an interactive Before/After split comparison slider for images and side-by-side diff view for documents.
+
+---
+
+## 18. "Make It Good" Backlog (Non-Blocking)
+Items intentionally deferred out of the Task 8 routing gate so they do not block progress:
+* **Verify India passport/visa preset (`PassportPresetTable.INDIA`):** Currently marked `UNVERIFIED` (CGI Toronto PDF returned a Cloudflare challenge; conflicting specs across North America missions `2×2 in / 51×51 mm` vs Passport Seva/CGI Auckland `35×45 mm / 630×810 px` vs Indian Visa Online `1:1 350–1000 px`). User will verify official pages manually and decide whether to split into separate presets.
+* **Mask quality on light-on-light clothing:** Revisit LiteRT `1.4.2` jeans/background patchiness during the dependency-upgrade task (upscale class probabilities before alpha ramp; evaluate LiteRT 2.x).
+* **Head-aware crop (`PassportPhotoSkill`):** Use `hair` + `face-skin` segmentation classes so head framing hits target percentages with headroom margin instead of naive center crop.
+* **Extra photo operations (v1.0 candidates):** Rotate (90°/180°/270°), horizontal/vertical flip, and grayscale/B&W conversion.
