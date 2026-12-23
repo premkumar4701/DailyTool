@@ -45,6 +45,8 @@ import io.github.premkumar4701.dailytool.core.modeldelivery.ModelDeliveryManager
 import io.github.premkumar4701.dailytool.core.modeldelivery.SafModelImporter
 import io.github.premkumar4701.dailytool.core.modeldelivery.model.PadDeliveryState
 import io.github.premkumar4701.dailytool.domain.skills.PassportPhotoSkill
+import io.github.premkumar4701.dailytool.domain.skills.registry.router.RoutingResult
+import io.github.premkumar4701.dailytool.domain.skills.registry.router.SkillPreRouter
 import io.github.premkumar4701.dailytool.engine.image.CanvasTransformTool
 import io.github.premkumar4701.dailytool.engine.image.ImageSegmenterEngine
 import io.github.premkumar4701.dailytool.engine.image.SyntheticPortraitGenerator
@@ -58,12 +60,15 @@ import io.github.premkumar4701.dailytool.spike5.Spike5GrammarAndPrompts
 import io.github.premkumar4701.dailytool.telemetry.MemoryTelemetry
 import io.github.premkumar4701.dailytool.telemetry.MemoryTelemetryCollector
 import io.github.premkumar4701.dailytool.telemetry.model.MemoryTelemetrySnapshot
+import io.github.premkumar4701.dailytool.ui.spikelab.components.CommandExecutionPreview
+import io.github.premkumar4701.dailytool.ui.spikelab.components.CommandLabSection
 import io.github.premkumar4701.dailytool.ui.spikelab.components.Fts5SpikeSection
 import io.github.premkumar4701.dailytool.ui.spikelab.components.MemoryTelemetryCard
 import io.github.premkumar4701.dailytool.ui.spikelab.components.PadStatusSection
 import io.github.premkumar4701.dailytool.ui.spikelab.components.PassportSpikeSection
 import io.github.premkumar4701.dailytool.ui.spikelab.components.StatusCard
 import io.github.premkumar4701.dailytool.ui.spikelab.components.ToolCallingSpikeSection
+import io.github.premkumar4701.dailytool.ui.spikelab.components.executeDispatchedImageSkill
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.flow.catch
 import kotlinx.coroutines.launch
@@ -86,7 +91,14 @@ fun SpikeLabScreen(
     val scope = rememberCoroutineScope()
     val passportSkill = remember(imageSegmenterEngine) { PassportPhotoSkill(imageSegmenterEngine) }
 
-    var activeTab by remember { mutableStateOf(SpikeTab.SPIKE_1) }
+    var activeTab by remember { mutableStateOf(SpikeTab.COMMAND) }
+    var commandText by remember { mutableStateOf("US visa photo white bg under 240kb") }
+    var commandFileUri by remember { mutableStateOf<Uri?>(null) }
+    var commandFileName by remember { mutableStateOf<String?>(null) }
+    var commandFileIsImage by remember { mutableStateOf(false) }
+    var commandRoutingResult by remember { mutableStateOf<RoutingResult?>(null) }
+    var commandExecutionPreview by remember { mutableStateOf<CommandExecutionPreview?>(null) }
+    var commandExecutionError by remember { mutableStateOf<String?>(null) }
     var statusText by remember { mutableStateOf("Ready to load model (.gguf)") }
     var loadedModelPath by remember { mutableStateOf<String?>(null) }
     var copyProgress by remember { mutableFloatStateOf(0f) }
@@ -242,6 +254,28 @@ fun SpikeLabScreen(
         runPassportOnUri(uri)
     }
 
+    val commandPhotoPickerLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.OpenDocument()
+    ) { uri: Uri? ->
+        if (uri == null) return@rememberLauncherForActivityResult
+        commandFileUri = uri
+        commandFileIsImage = true
+        commandFileName = CanvasTransformTool.resolveDisplayName(context, uri)
+        commandExecutionPreview = null
+        commandExecutionError = null
+    }
+
+    val commandDocPickerLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.OpenDocument()
+    ) { uri: Uri? ->
+        if (uri == null) return@rememberLauncherForActivityResult
+        commandFileUri = uri
+        commandFileIsImage = false
+        commandFileName = CanvasTransformTool.resolveDisplayName(context, uri)
+        commandExecutionPreview = null
+        commandExecutionError = null
+    }
+
     Column(modifier = modifier.fillMaxSize()) {
         PrimaryScrollableTabRow(selectedTabIndex = activeTab.ordinal) {
             SpikeTab.entries.forEach { tab ->
@@ -269,6 +303,71 @@ fun SpikeLabScreen(
             )
 
             when (activeTab) {
+                SpikeTab.COMMAND -> {
+                    CommandLabSection(
+                        commandText = commandText,
+                        selectedFileName = commandFileName,
+                        selectedIsImage = commandFileIsImage,
+                        routingResult = commandRoutingResult,
+                        executionPreview = commandExecutionPreview,
+                        executionError = commandExecutionError,
+                        isBusy = isBusy,
+                        onCommandChange = {
+                            commandText = it
+                            commandExecutionError = null
+                        },
+                        onRouteCommand = {
+                            commandExecutionPreview = null
+                            commandExecutionError = null
+                            val routed = SkillPreRouter.route(commandText)
+                            commandRoutingResult = routed
+                            statusText = when (routed) {
+                                is RoutingResult.Dispatch -> "Routed -> Dispatch (${routed.skillId})"
+                                is RoutingResult.NeedClarification -> "Routed -> NeedClarification"
+                                is RoutingResult.Unsupported -> "Routed -> Unsupported (${routed.capability.id})"
+                                is RoutingResult.NoConfidentMatch -> "Routed -> NoConfidentMatch"
+                            }
+                        },
+                        onPickPhoto = { commandPhotoPickerLauncher.launch(arrayOf("image/*")) },
+                        onPickDocument = {
+                            commandDocPickerLauncher.launch(
+                                arrayOf(
+                                    "application/pdf",
+                                    "text/*",
+                                    "application/vnd.openxmlformats-officedocument.wordprocessingml.document"
+                                )
+                            )
+                        },
+                        onRunExecutor = {
+                            val dispatch = commandRoutingResult as? RoutingResult.Dispatch ?: return@CommandLabSection
+                            val uri = commandFileUri ?: return@CommandLabSection
+                            scope.launch {
+                                isBusy = true
+                                commandExecutionError = null
+                                statusText = "Running ${dispatch.skillId}..."
+                                val outcome = withContext(Dispatchers.Default) {
+                                    executeDispatchedImageSkill(
+                                        context = context,
+                                        imageUri = uri,
+                                        dispatch = dispatch,
+                                        passportSkill = passportSkill,
+                                        segmenterEngine = imageSegmenterEngine
+                                    )
+                                }
+                                outcome.onSuccess { preview ->
+                                    commandExecutionPreview = preview
+                                    statusText = preview.summary
+                                }.onFailure { err ->
+                                    commandExecutionError = "Execution failed: ${err.message ?: err::class.simpleName}"
+                                    statusText = commandExecutionError ?: "Execution failed"
+                                }
+                                refreshMemory()
+                                isBusy = false
+                            }
+                        }
+                    )
+                }
+
                 SpikeTab.SPIKE_1 -> {
                     Spike1Controls(
                         isBusy = isBusy,
@@ -692,6 +791,19 @@ fun SpikeLabScreen(
 @Composable
 private fun SpikeHeader(activeTab: SpikeTab) {
     when (activeTab) {
+        SpikeTab.COMMAND -> {
+            Text(
+                text = "Task 8 - Command Router Lab (Debug Only)",
+                style = MaterialTheme.typography.headlineSmall,
+                fontWeight = FontWeight.Bold
+            )
+            Text(
+                text = "Tests deterministic SkillPreRouter + SlotExtractor + SlotCompletenessGate (no LLM) and executes supported image skills.",
+                style = MaterialTheme.typography.bodyMedium,
+                color = MaterialTheme.colorScheme.onSurfaceVariant
+            )
+        }
+
         SpikeTab.SPIKE_1 -> {
             Text(
                 text = "Phase 0 - Spike 1: llama.cpp NDK",
