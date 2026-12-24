@@ -43,8 +43,11 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.arm.aichat.AiChat
 import io.github.premkumar4701.dailytool.core.common.SkillExecutionResult
+import io.github.premkumar4701.dailytool.core.modeldelivery.DefaultModelRepository
 import io.github.premkumar4701.dailytool.core.modeldelivery.ModelDeliveryManager
-import io.github.premkumar4701.dailytool.core.modeldelivery.SafModelImporter
+import io.github.premkumar4701.dailytool.core.modeldelivery.ModelImportResult
+import io.github.premkumar4701.dailytool.core.modeldelivery.Sha256Verifier
+import io.github.premkumar4701.dailytool.core.modeldelivery.model.ModelState
 import io.github.premkumar4701.dailytool.core.modeldelivery.model.PadDeliveryState
 import io.github.premkumar4701.dailytool.domain.skills.PassportPhotoSkill
 import io.github.premkumar4701.dailytool.domain.skills.registry.model.FileKind
@@ -98,6 +101,9 @@ fun SpikeLabScreen(
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
     val passportSkill = remember(imageSegmenterEngine) { PassportPhotoSkill(imageSegmenterEngine) }
+    val modelRepository = remember(context, modelDeliveryManager) {
+        DefaultModelRepository(context = context.applicationContext, deliveryManager = modelDeliveryManager)
+    }
 
     var activeTab by remember { mutableStateOf(SpikeTab.COMMAND) }
     var commandText by remember { mutableStateOf("US visa photo white bg under 240kb") }
@@ -147,12 +153,17 @@ fun SpikeLabScreen(
         refreshMemory()
     }
 
-    DisposableEffect(modelDeliveryManager) {
-        modelDeliveryManager.registerListener()
-        onDispose { modelDeliveryManager.unregisterListener() }
+    DisposableEffect(modelRepository) {
+        modelRepository.start()
+        onDispose { modelRepository.close() }
+    }
+
+    LaunchedEffect(modelRepository) {
+        modelRepository.checkStartupState()
     }
 
     val padState by modelDeliveryManager.state.collectAsState()
+    val repoModelState by modelRepository.state.collectAsState()
     val segmenterModelState by imageSegmenterEngine.modelState.collectAsState()
 
     val confirmationLauncher = rememberLauncherForActivityResult(
@@ -182,6 +193,22 @@ fun SpikeLabScreen(
         }
     }
 
+    LaunchedEffect(repoModelState) {
+        when (val ms = repoModelState) {
+            is ModelState.Importing -> {
+                isCopying = true
+                copyProgress = ms.progress
+            }
+            is ModelState.Verifying -> {
+                isCopying = false
+                statusText = ms.message
+            }
+            else -> {
+                isCopying = false
+            }
+        }
+    }
+
     val modelPickerLauncher = rememberLauncherForActivityResult(
         contract = ActivityResultContracts.OpenDocument()
     ) { uri: Uri? ->
@@ -190,21 +217,29 @@ fun SpikeLabScreen(
             isBusy = true
             isCopying = true
             copyProgress = 0f
-            statusText = "Importing model file to local storage..."
+            statusText = "Importing model via ModelRepository (SAF + SHA-256)..."
 
-            val localPath = withContext(Dispatchers.IO) {
-                SafModelImporter.importToInternalStorage(context, uri) { progress ->
-                    copyProgress = progress
-                }
-            }
+            val importResult = modelRepository.importFromUri(uri)
             isCopying = false
 
-            if (localPath != null) {
-                isBusy = false
-                loadModelFromPosixPath(localPath, "SAF internal")
-            } else {
-                statusText = "Failed to copy model file."
-                isBusy = false
+            when (importResult) {
+                is ModelImportResult.Success -> {
+                    val mb = importResult.sizeBytes / (1024 * 1024)
+                    val speed = String.format(java.util.Locale.US, "%.1f MB/s", importResult.throughputMbPerSec)
+                    statusText = "Imported ${importResult.modelId} ($mb MB) in ${importResult.durationMs}ms ($speed). Loading..."
+                    isBusy = false
+                    loadModelFromPosixPath(importResult.path, "ModelRepository SAF")
+                }
+
+                ModelImportResult.Cancelled -> {
+                    statusText = "Model import cancelled (temp files cleaned)."
+                    isBusy = false
+                }
+
+                is ModelImportResult.Failure -> {
+                    statusText = "Import failed: ${importResult.reason.message}"
+                    isBusy = false
+                }
             }
         }
     }
@@ -483,8 +518,10 @@ fun SpikeLabScreen(
                 SpikeTab.SPIKE_1 -> {
                     Spike1Controls(
                         isBusy = isBusy,
+                        isCopying = isCopying,
                         hasLoadedModel = loadedModelPath != null,
                         onPickModel = { modelPickerLauncher.launch(arrayOf("*/*")) },
+                        onCancelImport = { modelRepository.cancelImport() },
                         onRunBenchmark = {
                             if (loadedModelPath == null) {
                                 Toast.makeText(context, "Please pick a model first", Toast.LENGTH_SHORT).show()
@@ -517,6 +554,50 @@ fun SpikeLabScreen(
                         }
                     }
 
+                    val readyState = repoModelState as? ModelState.Ready
+                    Text(
+                        text = "ModelRepository: ${repoModelState::class.simpleName}" +
+                            (readyState?.let { " (${it.modelId})" } ?: ""),
+                        fontSize = 12.sp,
+                        fontFamily = FontFamily.Monospace
+                    )
+                    if (readyState != null) {
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.spacedBy(8.dp)
+                        ) {
+                            OutlinedButton(
+                                onClick = {
+                                    scope.launch {
+                                        isBusy = true
+                                        statusText = "Measuring full SHA-256 hash on device..."
+                                        val res = withContext(Dispatchers.IO) {
+                                            runCatching { Sha256Verifier.computeSha256(File(readyState.path)) }
+                                        }
+                                        res.onSuccess { h ->
+                                            val speed = String.format(java.util.Locale.US, "%.1f MB/s", h.throughputMbPerSec)
+                                            statusText = "Full SHA-256: ${h.durationMs}ms ($speed)\n${h.sha256}\nPath: ${readyState.path}"
+                                        }.onFailure { err ->
+                                            statusText = "Hash failed: ${err.message}"
+                                        }
+                                        isBusy = false
+                                    }
+                                },
+                                enabled = !isBusy,
+                                modifier = Modifier.weight(1f)
+                            ) {
+                                Text("Time Full Hash")
+                            }
+                            Button(
+                                onClick = { loadModelFromPosixPath(readyState.path, "ModelRepository Ready") },
+                                enabled = !isBusy,
+                                modifier = Modifier.weight(1f)
+                            ) {
+                                Text("Load Ready")
+                            }
+                        }
+                    }
+
                     PadStatusSection(
                         packName = modelDeliveryManager.packName,
                         padState = padState,
@@ -524,6 +605,7 @@ fun SpikeLabScreen(
                         isBusy = isBusy,
                         onCheckLocation = { modelDeliveryManager.checkPackLocation() },
                         onFetchPack = { modelDeliveryManager.fetchPack() },
+                        onCancelPack = { modelDeliveryManager.cancelPack() },
                         onConfirmDialog = { modelDeliveryManager.launchConfirmationDialog(confirmationLauncher) },
                         onVerifyMmap = { targetPath ->
                             scope.launch {
@@ -999,28 +1081,40 @@ private fun SpikeHeader(activeTab: SpikeTab) {
 @Composable
 private fun Spike1Controls(
     isBusy: Boolean,
+    isCopying: Boolean,
     hasLoadedModel: Boolean,
     onPickModel: () -> Unit,
+    onCancelImport: () -> Unit,
     onRunBenchmark: () -> Unit
 ) {
-    Row(
-        modifier = Modifier.fillMaxWidth(),
-        horizontalArrangement = Arrangement.spacedBy(8.dp)
-    ) {
-        Button(
-            onClick = onPickModel,
-            enabled = !isBusy,
-            modifier = Modifier.weight(1f)
+    Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            horizontalArrangement = Arrangement.spacedBy(8.dp)
         ) {
-            Text("Pick .gguf Model")
-        }
+            Button(
+                onClick = onPickModel,
+                enabled = !isBusy,
+                modifier = Modifier.weight(1f)
+            ) {
+                Text("Import .gguf Model")
+            }
 
-        Button(
-            onClick = onRunBenchmark,
-            enabled = !isBusy && hasLoadedModel,
-            modifier = Modifier.weight(1f)
-        ) {
-            Text("Run Benchmark")
+            Button(
+                onClick = onRunBenchmark,
+                enabled = !isBusy && hasLoadedModel,
+                modifier = Modifier.weight(1f)
+            ) {
+                Text("Run Benchmark")
+            }
+        }
+        if (isCopying) {
+            OutlinedButton(
+                onClick = onCancelImport,
+                modifier = Modifier.fillMaxWidth()
+            ) {
+                Text("Cancel Import")
+            }
         }
     }
 }

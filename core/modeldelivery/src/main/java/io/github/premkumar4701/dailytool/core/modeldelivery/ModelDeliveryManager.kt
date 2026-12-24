@@ -16,5 +16,6 @@ interface ModelDeliveryManager {
     fun unregisterListener()
     fun checkPackLocation()
     fun fetchPack()
+    fun cancelPack()
     fun launchConfirmationDialog(launcher: ActivityResultLauncher<IntentSenderRequest>)
 }
