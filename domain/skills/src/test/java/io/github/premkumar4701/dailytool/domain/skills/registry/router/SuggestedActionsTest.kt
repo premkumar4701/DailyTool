@@ -89,4 +89,54 @@ class SuggestedActionsTest {
         assertEquals(SkillRegistry.ID_SEARCH_DOCUMENT, (mention as RoutingResult.Dispatch).skillId)
         assertEquals("penalty", mention.slots["query"])
     }
+
+    @Test
+    fun `generic weak synonyms must not false-dispatch on vague sentences`() {
+        val cases = listOf(
+            "is there any way to fix this" to FileKind.DOCUMENT,
+            "is there any way to fix this" to FileKind.IMAGE,
+            "paint a picture of it" to FileKind.IMAGE,
+            "scale it up somehow" to FileKind.IMAGE,
+            "what is the wording of this?" to FileKind.IMAGE,
+            "nice studio background" to FileKind.IMAGE
+        )
+        for ((prompt, kind) in cases) {
+            val result = SkillPreRouter.route(prompt, fileType = kind)
+            assertTrue(
+                "Prompt '$prompt' ($kind) must NOT dispatch, got $result",
+                result is RoutingResult.NeedClarification && result.skillId == null
+            )
+        }
+    }
+
+    @Test
+    fun `file kind guards prevent cross-type dispatch and return attached file chips`() {
+        val docSkillOnImage = SkillPreRouter.route("summarize this contract", fileType = FileKind.IMAGE)
+        assertTrue(docSkillOnImage is RoutingResult.NeedClarification)
+        val imgClarify = docSkillOnImage as RoutingResult.NeedClarification
+        assertEquals(SuggestedActions.IMAGE_ACTIONS, imgClarify.suggestedActions)
+        assertTrue(imgClarify.question.contains("document", ignoreCase = true))
+        assertTrue(imgClarify.question.contains("image", ignoreCase = true))
+
+        val imgSkillOnDoc = SkillPreRouter.route("resize to 120x120 under 50kb", fileType = FileKind.DOCUMENT)
+        assertTrue(imgSkillOnDoc is RoutingResult.NeedClarification)
+        val docClarify = imgSkillOnDoc as RoutingResult.NeedClarification
+        assertEquals(SuggestedActions.DOCUMENT_ACTIONS, docClarify.suggestedActions)
+        assertTrue(docClarify.question.contains("image", ignoreCase = true))
+        assertTrue(docClarify.question.contains("document", ignoreCase = true))
+
+        val explicitSpecOnDoc = SkillPreRouter.route("120x120", fileType = FileKind.DOCUMENT)
+        assertTrue(explicitSpecOnDoc is RoutingResult.NeedClarification)
+        assertEquals(SuggestedActions.DOCUMENT_ACTIONS, (explicitSpecOnDoc as RoutingResult.NeedClarification).suggestedActions)
+
+        val wrongChip = SuggestedActions.startSkill(SkillRegistry.ID_SUMMARIZE_DOCUMENT, "", FileKind.IMAGE)
+        assertTrue(wrongChip is RoutingResult.NeedClarification)
+        assertEquals(SuggestedActions.IMAGE_ACTIONS, (wrongChip as RoutingResult.NeedClarification).suggestedActions)
+    }
+
+    @Test
+    fun `unclosed trailing quote in smart patch still extracts replacement text`() {
+        val extracted = SlotExtractor.extractReplacementText("swap paragraph 2 with \"Notice period is 30 calendar days.")
+        assertEquals("Notice period is 30 calendar days.", extracted)
+    }
 }

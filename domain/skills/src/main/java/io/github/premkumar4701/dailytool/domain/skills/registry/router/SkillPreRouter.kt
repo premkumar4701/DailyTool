@@ -17,8 +17,14 @@ object SkillPreRouter {
         "watermark", "daag", "nishan", "saaf"
     )
     private val GARMENT_CORROBORATORS = listOf(
-        "recolor", "recolour", "dye", "paint", "tint", "garment", "shirt", "jacket", "blazer", "sweater", "coat",
+        "recolor", "recolour", "dye", "garment", "shirt", "jacket", "blazer", "sweater", "coat",
         "kurta", "dress", "clothes", "kapde", "kapda", "rang"
+    )
+    private val BG_ACTION_CORROBORATORS = listOf(
+        "remove", "replace", "change", "put", "set", "make", "add", "give", "badlo", "hatao"
+    )
+    private val VAGUE_SEARCH_QUERY_PREFIXES = listOf(
+        "way to", "ways to", "thing", "problem", "issue", "this", "that", "it"
     )
 
     private data class SkillMatch(
@@ -58,7 +64,7 @@ object SkillPreRouter {
             val weakHits = if (strongHits.isEmpty()) {
                 skill.weakKeywords.filter { keyword ->
                     TextNormalizer.containsPhrase(textTokens, keyword) &&
-                        isWeakKeywordCorroborated(skill, prompt, textTokens)
+                        isWeakKeywordCorroborated(skill, prompt, textTokens, fileType)
                 }
             } else {
                 emptyList()
@@ -79,6 +85,9 @@ object SkillPreRouter {
                 resizeSlots.containsKey("aspect_ratio") ||
                 resizeSlots.containsKey("max_kb")
             if (hasExplicitResizeSpec) {
+                if (!isSupportedForFileKind(SkillRegistry.RESIZE_COMPRESS_PHOTO, fileType)) {
+                    return fileKindMismatch(SkillRegistry.RESIZE_COMPRESS_PHOTO, fileType)
+                }
                 return evaluateWithUnusedCheck(
                     skill = SkillRegistry.RESIZE_COMPRESS_PHOTO,
                     prompt = prompt,
@@ -105,6 +114,10 @@ object SkillPreRouter {
                     options = byCount.map { it.skill.displayName }
                 )
             }
+        }
+
+        if (!isSupportedForFileKind(winner.skill, fileType)) {
+            return fileKindMismatch(winner.skill, fileType)
         }
 
         // Explicit specs beat presets: passport-like commands with size/ratio/KB but no country route to resize/compress.
@@ -222,14 +235,49 @@ object SkillPreRouter {
         )
     }
 
+    private fun isSupportedForFileKind(skill: SkillDefinition, fileType: FileKind): Boolean =
+        fileType == FileKind.UNKNOWN || skill.supportedFileKinds.isEmpty() || fileType in skill.supportedFileKinds
+
+    private fun fileKindMismatch(skill: SkillDefinition, fileType: FileKind): RoutingResult.NeedClarification {
+        val actions = SuggestedActions.forFileType(fileType)
+        val expectedLabel = skill.supportedFileKinds.joinToString("/") { it.name.lowercase() }
+        val actualLabel = fileType.name.lowercase()
+        return RoutingResult.NeedClarification(
+            question = "${skill.displayName} works on $expectedLabel files, not $actualLabel files. Choose an action for this $actualLabel:",
+            options = actions.map { it.label },
+            suggestedActions = actions
+        )
+    }
+
     private fun isWeakKeywordCorroborated(
         skill: SkillDefinition,
         rawPrompt: String,
-        textTokens: List<String>
+        textTokens: List<String>,
+        fileType: FileKind
     ): Boolean = when (skill.id) {
+        SkillRegistry.ID_RESIZE_COMPRESS_PHOTO -> {
+            val slots = SlotExtractor.extract(skill, rawPrompt)
+            slots.containsKey("width") ||
+                slots.containsKey("height") ||
+                slots.containsKey("aspect_ratio") ||
+                slots.containsKey("max_kb")
+        }
         SkillRegistry.ID_RECOLOR_GARMENT -> {
             SlotExtractor.extractColor(rawPrompt) != null ||
                 GARMENT_CORROBORATORS.any { TextNormalizer.containsPhrase(textTokens, it) }
+        }
+        SkillRegistry.ID_REMOVE_BACKGROUND -> {
+            SlotExtractor.extractColor(rawPrompt) != null ||
+                BG_ACTION_CORROBORATORS.any { TextNormalizer.containsPhrase(textTokens, it) }
+        }
+        SkillRegistry.ID_SEARCH_DOCUMENT -> {
+            if (fileType == FileKind.IMAGE) {
+                false
+            } else {
+                val query = SlotExtractor.extractSearchQuery(rawPrompt)?.trim()?.lowercase()
+                !query.isNullOrBlank() &&
+                    VAGUE_SEARCH_QUERY_PREFIXES.none { query == it || query.startsWith("$it ") }
+            }
         }
         SkillRegistry.ID_INPAINT_BLEMISH -> {
             SlotExtractor.extractBoundingBox(rawPrompt) != null ||

@@ -26,9 +26,26 @@ object SuggestedActions {
         FileKind.UNKNOWN -> IMAGE_ACTIONS + DOCUMENT_ACTIONS
     }
 
-    fun startSkill(skillId: String, rawPrompt: String = ""): RoutingResult {
+    fun startSkill(
+        skillId: String,
+        rawPrompt: String = "",
+        fileType: FileKind = FileKind.UNKNOWN
+    ): RoutingResult {
         val skill = SkillRegistry.findById(skillId)
             ?: return RoutingResult.NoConfidentMatch("Unknown skill '$skillId'")
+        if (fileType != FileKind.UNKNOWN &&
+            skill.supportedFileKinds.isNotEmpty() &&
+            fileType !in skill.supportedFileKinds
+        ) {
+            val actions = forFileType(fileType)
+            val expectedLabel = skill.supportedFileKinds.joinToString("/") { it.name.lowercase() }
+            val actualLabel = fileType.name.lowercase()
+            return RoutingResult.NeedClarification(
+                question = "${skill.displayName} works on $expectedLabel files, not $actualLabel files. Choose an action for this $actualLabel:",
+                options = actions.map { it.label },
+                suggestedActions = actions
+            )
+        }
         val extracted = if (rawPrompt.isBlank()) {
             emptyMap()
         } else {

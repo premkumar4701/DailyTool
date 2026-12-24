@@ -1,5 +1,6 @@
 package io.github.premkumar4701.dailytool.domain.skills.registry
 
+import io.github.premkumar4701.dailytool.domain.skills.registry.model.FileKind
 import io.github.premkumar4701.dailytool.domain.skills.registry.model.FitMode
 import io.github.premkumar4701.dailytool.domain.skills.registry.model.PromptExample
 import io.github.premkumar4701.dailytool.domain.skills.registry.model.SkillCategory
@@ -31,6 +32,7 @@ object SkillRegistry {
         description = "Resizes, crops/pads/stretches, optionally replaces background, or compresses an image to size/KB limits.",
         category = SkillCategory.ACTION,
         executor = SkillExecutorRef.IMAGE_TRANSFORM,
+        supportedFileKinds = setOf(FileKind.IMAGE),
         keywordsEn = listOf(
             "resize",
             "resize photo",
@@ -49,7 +51,6 @@ object SkillRegistry {
             "aspect ratio",
             "file size",
             "make smaller",
-            "scale to",
             "lower file size",
             "lower kb"
         ),
@@ -67,6 +68,7 @@ object SkillRegistry {
             "compress karo",
             "size ghatao"
         ),
+        weakKeywords = listOf("scale to"),
         slots = listOf(
             SlotDefinition(
                 name = "width",
@@ -156,6 +158,7 @@ object SkillRegistry {
         description = "Formats a portrait photo to a country passport/visa preset (sizes, colors, KB extracted by Kotlin).",
         category = SkillCategory.ACTION,
         executor = SkillExecutorRef.IMAGE_TRANSFORM,
+        supportedFileKinds = setOf(FileKind.IMAGE),
         wrapsSkillId = ID_RESIZE_COMPRESS_PHOTO,
         keywordsEn = listOf(
             "passport",
@@ -256,6 +259,7 @@ object SkillRegistry {
         description = "Recolors clothing/garment regions to a target solid color (color extracted by Kotlin).",
         category = SkillCategory.ACTION,
         executor = SkillExecutorRef.GARMENT_RECOLOR,
+        supportedFileKinds = setOf(FileKind.IMAGE),
         keywordsEn = listOf(
             "recolor",
             "recolour",
@@ -269,9 +273,7 @@ object SkillRegistry {
             "kurta",
             "dress",
             "clothes",
-            "dye",
-            "paint",
-            "tint"
+            "dye"
         ),
         keywordsHinglish = listOf(
             "kapde",
@@ -284,7 +286,7 @@ object SkillRegistry {
             "shirt ko",
             "kurta ko"
         ),
-        weakKeywords = listOf("top"),
+        weakKeywords = listOf("top", "paint", "tint"),
         slots = listOf(
             SlotDefinition(
                 name = "target_color",
@@ -315,6 +317,7 @@ object SkillRegistry {
         description = "Replaces the image background with a solid color (color extracted by Kotlin).",
         category = SkillCategory.ACTION,
         executor = SkillExecutorRef.REMOVE_BACKGROUND,
+        supportedFileKinds = setOf(FileKind.IMAGE),
         keywordsEn = listOf(
             "remove background",
             "replace background",
@@ -323,7 +326,6 @@ object SkillRegistry {
             "change bg",
             "put background",
             "plain background",
-            "studio background",
             "behind me",
             "backdrop",
             "cut out",
@@ -339,6 +341,7 @@ object SkillRegistry {
             "backdrop badlo",
             "parda hatao"
         ),
+        weakKeywords = listOf("studio background"),
         slots = listOf(
             SlotDefinition(
                 name = "replacement_color",
@@ -377,6 +380,7 @@ object SkillRegistry {
         description = "Heals a small blemish, pimple, or scratch inside a box (coordinates extracted by Kotlin).",
         category = SkillCategory.ACTION,
         executor = SkillExecutorRef.INPAINT_BLEMISH,
+        supportedFileKinds = setOf(FileKind.IMAGE),
         keywordsEn = listOf(
             "inpaint",
             "blemish",
@@ -425,6 +429,7 @@ object SkillRegistry {
         description = "Summarizes the attached document or an optional named section.",
         category = SkillCategory.ACTION,
         executor = SkillExecutorRef.DOCUMENT_SUMMARY,
+        supportedFileKinds = setOf(FileKind.DOCUMENT),
         keywordsEn = listOf(
             "summarize",
             "summarise",
@@ -484,6 +489,7 @@ object SkillRegistry {
         description = "Searches the attached document using exact text or regex.",
         category = SkillCategory.ACTION,
         executor = SkillExecutorRef.DOCUMENT_SEARCH,
+        supportedFileKinds = setOf(FileKind.DOCUMENT),
         keywordsEn = listOf(
             "search",
             "find",
@@ -491,12 +497,9 @@ object SkillRegistry {
             "locate",
             "where does it mention",
             "does it mention",
-            "is there any",
-            "mentioned",
             "mention",
             "check for",
             "check wording",
-            "wording",
             "find all",
             "match",
             "regex",
@@ -513,6 +516,7 @@ object SkillRegistry {
             "search karo",
             "milao"
         ),
+        weakKeywords = listOf("is there any", "mentioned", "wording"),
         slots = listOf(
             SlotDefinition(
                 name = "query",
@@ -549,6 +553,7 @@ object SkillRegistry {
         description = "Replaces a paragraph in the document with new text (paragraph/page numbers extracted by Kotlin).",
         category = SkillCategory.ACTION,
         executor = SkillExecutorRef.SMART_PATCH,
+        supportedFileKinds = setOf(FileKind.DOCUMENT),
         keywordsEn = listOf(
             "smart patch",
             "replace paragraph",

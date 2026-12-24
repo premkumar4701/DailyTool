@@ -51,6 +51,7 @@ data class SkillDefinition(
     val keywordsEn: List<String>,
     val keywordsHinglish: List<String>,
     val weakKeywords: List<String> = emptyList(),
+    val supportedFileKinds: Set<FileKind> = emptySet(),
     val slots: List<SlotDefinition>,
     val anyOfRequiredSlotGroups: List<List<String>> = emptyList(),
     val wrapsSkillId: String? = null,
