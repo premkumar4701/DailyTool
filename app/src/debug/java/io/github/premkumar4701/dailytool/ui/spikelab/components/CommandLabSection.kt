@@ -2,9 +2,6 @@ package io.github.premkumar4701.dailytool.ui.spikelab.components
 
 import android.content.Context
 import android.graphics.Bitmap
-import android.graphics.Canvas
-import android.graphics.Paint
-import android.graphics.Rect
 import android.net.Uri
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
@@ -39,19 +36,14 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import io.github.premkumar4701.dailytool.core.common.SkillExecutionResult
 import io.github.premkumar4701.dailytool.domain.skills.PassportPhotoSkill
-import io.github.premkumar4701.dailytool.domain.skills.registry.SkillRegistry
+import io.github.premkumar4701.dailytool.domain.skills.executors.ImageSkillOutput
+import io.github.premkumar4701.dailytool.domain.skills.executors.createImageSkillDispatcher
+import io.github.premkumar4701.dailytool.domain.skills.registry.dispatch.SkillDispatcher
 import io.github.premkumar4701.dailytool.domain.skills.registry.model.FileKind
-import io.github.premkumar4701.dailytool.domain.skills.registry.model.FitMode
 import io.github.premkumar4701.dailytool.domain.skills.registry.model.SuggestedAction
 import io.github.premkumar4701.dailytool.domain.skills.registry.router.RoutingResult
 import io.github.premkumar4701.dailytool.domain.skills.registry.router.SuggestedActions
-import io.github.premkumar4701.dailytool.domain.skills.registry.table.PassportPresetTable
-import io.github.premkumar4701.dailytool.engine.image.CanvasTransformTool
 import io.github.premkumar4701.dailytool.engine.image.ImageSegmenterEngine
-import io.github.premkumar4701.dailytool.engine.image.model.PassportPhotoPreset
-import kotlin.math.min
-import kotlin.math.roundToInt
-import android.graphics.Color as AndroidColor
 
 data class CommandExecutionPreview(
     val beforeBitmap: Bitmap,
@@ -63,18 +55,13 @@ private val SAMPLE_COMMANDS = listOf(
     "US visa photo white bg under 240kb",
     "resize photo to 120x120 under 50kb",
     "remove background light blue",
+    "change my shirt to maroon",
     "translate this pdf into tamil",
     "fix the photo"
 )
 
-private val EXECUTABLE_IMAGE_SKILLS = setOf(
-    SkillRegistry.ID_PASSPORT_PHOTO,
-    SkillRegistry.ID_RESIZE_COMPRESS_PHOTO,
-    SkillRegistry.ID_REMOVE_BACKGROUND
-)
-
-fun canExecuteImageSkill(routing: RoutingResult?): Boolean =
-    routing is RoutingResult.Dispatch && routing.skillId in EXECUTABLE_IMAGE_SKILLS
+fun canExecuteDispatchedSkill(routing: RoutingResult?): Boolean =
+    routing is RoutingResult.Dispatch
 
 @Composable
 fun CommandLabSection(
@@ -83,6 +70,7 @@ fun CommandLabSection(
     selectedIsImage: Boolean,
     routingResult: RoutingResult?,
     executionPreview: CommandExecutionPreview?,
+    executionWarnings: List<String>,
     executionError: String?,
     isBusy: Boolean,
     onCommandChange: (String) -> Unit,
@@ -167,7 +155,7 @@ fun CommandLabSection(
             ) {
                 Text("Route Command")
             }
-            if (canExecuteImageSkill(routingResult) && selectedIsImage && selectedFileName != null) {
+            if (canExecuteDispatchedSkill(routingResult)) {
                 Button(
                     onClick = onRunExecutor,
                     enabled = !isBusy,
@@ -205,6 +193,21 @@ fun CommandLabSection(
                 onActionChipClick = onActionChipClick,
                 onOptionChipClick = onOptionChipClick
             )
+        }
+
+        if (executionWarnings.isNotEmpty()) {
+            Card(
+                colors = CardDefaults.cardColors(containerColor = Color(0xFFFFF8E1)),
+                modifier = Modifier.fillMaxWidth()
+            ) {
+                Text(
+                    text = executionWarnings.joinToString("\n") { "Warning: $it" },
+                    color = Color(0xFF5D4037),
+                    fontSize = 12.sp,
+                    fontFamily = FontFamily.Monospace,
+                    modifier = Modifier.padding(10.dp)
+                )
+            }
         }
 
         if (!executionError.isNullOrBlank()) {
@@ -369,136 +372,51 @@ private fun RoutingDecisionCard(
     }
 }
 
-suspend fun executeDispatchedImageSkill(
+data class CommandDispatchUiResult(
+    val preview: CommandExecutionPreview? = null,
+    val warnings: List<String> = emptyList(),
+    val error: String? = null,
+    val status: String
+)
+
+suspend fun executeDispatchedSkill(
     context: Context,
-    imageUri: Uri,
+    imageUri: Uri?,
+    imageSelected: Boolean,
     dispatch: RoutingResult.Dispatch,
     passportSkill: PassportPhotoSkill,
     segmenterEngine: ImageSegmenterEngine
-): Result<CommandExecutionPreview> = runCatching {
-    when (dispatch.skillId) {
-        SkillRegistry.ID_PASSPORT_PHOTO -> {
-            val presetId = dispatch.slots["preset_id"] as? String ?: "us"
-            val spec = PassportPresetTable.findById(presetId) ?: PassportPresetTable.US
-            val bgHex = dispatch.slots["background_color"] as? String ?: spec.defaultBackgroundHex
-            val maxKb = (dispatch.slots["max_kb"] as? Number)?.toInt() ?: spec.maxFileSizeKb ?: 240
-            val preset = PassportPhotoPreset(
-                name = spec.displayName,
-                aspectWidth = spec.aspectWidth,
-                aspectHeight = spec.aspectHeight,
-                targetWidthPx = spec.targetWidthPx,
-                targetHeightPx = spec.targetHeightPx,
-                backgroundColor = AndroidColor.parseColor(bgHex),
-                maxFileSizeKb = maxKb
-            )
-            when (val outcome = passportSkill.execute(context, imageUri, preset, requirePersonDetected = false)) {
-                is SkillExecutionResult.Success -> CommandExecutionPreview(
-                    beforeBitmap = outcome.data.beforePreviewBitmap,
-                    afterBitmap = outcome.data.afterBitmap,
-                    summary = outcome.summary
-                )
-                is SkillExecutionResult.PartialFailure -> error(outcome.reason)
-                is SkillExecutionResult.Unrecoverable -> error(outcome.userMessage)
-            }
-        }
-
-        SkillRegistry.ID_RESIZE_COMPRESS_PHOTO -> {
-            val startNs = System.nanoTime()
-            val decoded = CanvasTransformTool.decodeBitmapWithExif(context, imageUri)
-            val before = CanvasTransformTool.createPreviewThumbnail(decoded)
-            val bgColorHex = dispatch.slots["background_color"] as? String
-            var bgInfo = "seg=no"
-            val source = if (bgColorHex != null) {
-                val maskResult = segmenterEngine.segmentForegroundMask(decoded)
-                val replaced = CanvasTransformTool.replaceBackground(
-                    source = decoded,
-                    alphaMask = maskResult.maskBitmap,
-                    backgroundColor = AndroidColor.parseColor(bgColorHex)
-                )
-                decoded.recycle()
-                maskResult.maskBitmap.recycle()
-                bgInfo = "seg=yes($bgColorHex, fg=${(maskResult.foregroundCoverage * 100).toInt()}%)"
-                replaced
-            } else {
-                decoded
-            }
-            val targetW = (dispatch.slots["width"] as? String)?.removeSuffix("px")?.toIntOrNull()
-            val targetH = (dispatch.slots["height"] as? String)?.removeSuffix("px")?.toIntOrNull()
-            val ratio = (dispatch.slots["aspect_ratio"] as? String)?.split(":")?.mapNotNull { it.toIntOrNull() }
-            val fitMode = (dispatch.slots["fit_mode"] as? String) ?: FitMode.CROP_TO_FILL.wireName
-            val padColorHex = (dispatch.slots["pad_color"] as? String) ?: "#FFFFFF"
-            val maxKb = (dispatch.slots["max_kb"] as? Number)?.toInt()
-
-            val outW = targetW ?: source.width
-            val outH = targetH ?: source.height
-            val transformed = when {
-                targetW != null && targetH != null && fitMode == FitMode.STRETCH.wireName -> {
-                    Bitmap.createScaledBitmap(source, outW, outH, true)
-                }
-                targetW != null && targetH != null && fitMode == FitMode.PAD.wireName -> {
-                    padAndScale(source, outW, outH, AndroidColor.parseColor(padColorHex))
-                }
-                ratio != null && ratio.size == 2 -> {
-                    val crop = CanvasTransformTool.calculateCenterCropRect(source.width, source.height, ratio[0], ratio[1])
-                    val w = targetW ?: crop.width
-                    val h = targetH ?: crop.height
-                    CanvasTransformTool.cropAndScale(source, ratio[0], ratio[1], w, h)
-                }
-                targetW != null && targetH != null -> {
-                    CanvasTransformTool.cropAndScale(source, outW, outH, outW, outH)
-                }
-                else -> source.copy(Bitmap.Config.ARGB_8888, false)
-            }
-            if (transformed !== source) source.recycle()
-
-            val summary = if (maxKb != null) {
-                val compressed = CanvasTransformTool.compressJpegBinarySearch(transformed, maxKb)
-                val ms = (System.nanoTime() - startNs) / 1_000_000L
-                "Resize/Compress: ${transformed.width}x${transformed.height} | $bgInfo (${String.format("%.1f", compressed.sizeKb)} KB @ Q=${compressed.quality}, ${compressed.iterations} iters, budget<=${maxKb}KB=${compressed.withinTargetBudget}) in ${ms}ms"
-            } else {
-                val ms = (System.nanoTime() - startNs) / 1_000_000L
-                "Resize: ${transformed.width}x${transformed.height} ($fitMode) | $bgInfo in ${ms}ms"
-            }
-            CommandExecutionPreview(
-                beforeBitmap = before,
-                afterBitmap = transformed,
-                summary = summary
-            )
-        }
-
-        SkillRegistry.ID_REMOVE_BACKGROUND -> {
-            val startNs = System.nanoTime()
-            val bgHex = dispatch.slots["replacement_color"] as? String ?: "#FFFFFF"
-            val source = CanvasTransformTool.decodeBitmapWithExif(context, imageUri)
-            val before = CanvasTransformTool.createPreviewThumbnail(source)
-            val maskResult = segmenterEngine.segmentForegroundMask(source)
-            val replaced = CanvasTransformTool.replaceBackground(source, maskResult.maskBitmap, AndroidColor.parseColor(bgHex))
-            val after = CanvasTransformTool.createPreviewThumbnail(replaced)
-            source.recycle()
-            maskResult.maskBitmap.recycle()
-            replaced.recycle()
-            val ms = (System.nanoTime() - startNs) / 1_000_000L
-            CommandExecutionPreview(
-                beforeBitmap = before,
-                afterBitmap = after,
-                summary = "Remove BG -> $bgHex (fg=${(maskResult.foregroundCoverage * 100).toInt()}%) in ${ms}ms"
-            )
-        }
-
-        else -> error("Executor not wired yet for ${dispatch.skillId}")
+): CommandDispatchUiResult {
+    val dispatcher = if (imageUri != null && imageSelected) {
+        createImageSkillDispatcher(context, imageUri, passportSkill, segmenterEngine)
+    } else {
+        SkillDispatcher.Builder().build()
     }
-}
-
-private fun padAndScale(source: Bitmap, targetW: Int, targetH: Int, padColor: Int): Bitmap {
-    val output = Bitmap.createBitmap(targetW, targetH, Bitmap.Config.ARGB_8888)
-    val canvas = Canvas(output)
-    canvas.drawColor(padColor)
-    val scale = min(targetW.toFloat() / source.width, targetH.toFloat() / source.height)
-    val drawW = (source.width * scale).roundToInt().coerceAtLeast(1)
-    val drawH = (source.height * scale).roundToInt().coerceAtLeast(1)
-    val left = (targetW - drawW) / 2
-    val top = (targetH - drawH) / 2
-    val paint = Paint(Paint.ANTI_ALIAS_FLAG or Paint.FILTER_BITMAP_FLAG)
-    canvas.drawBitmap(source, Rect(0, 0, source.width, source.height), Rect(left, top, left + drawW, top + drawH), paint)
-    return output
+    val output = dispatcher.dispatch(dispatch)
+    return when (val result = output.result) {
+        is SkillExecutionResult.Success -> {
+            val imageData = result.data as? ImageSkillOutput
+            CommandDispatchUiResult(
+                preview = imageData?.let {
+                    CommandExecutionPreview(
+                        beforeBitmap = it.beforePreviewBitmap,
+                        afterBitmap = it.afterBitmap,
+                        summary = it.summary
+                    )
+                },
+                warnings = output.warnings,
+                status = result.summary
+            )
+        }
+        is SkillExecutionResult.PartialFailure -> CommandDispatchUiResult(
+            warnings = output.warnings,
+            error = result.reason,
+            status = result.reason
+        )
+        is SkillExecutionResult.Unrecoverable -> CommandDispatchUiResult(
+            warnings = output.warnings,
+            error = result.userMessage,
+            status = result.userMessage
+        )
+    }
 }

@@ -1,0 +1,156 @@
+package io.github.premkumar4701.dailytool.domain.skills.registry.dispatch
+
+import io.github.premkumar4701.dailytool.core.common.RecoveryAction
+import io.github.premkumar4701.dailytool.core.common.SkillExecutionResult
+import io.github.premkumar4701.dailytool.domain.skills.registry.SkillRegistry
+import io.github.premkumar4701.dailytool.domain.skills.registry.request.SkillExecutionRequest
+import io.github.premkumar4701.dailytool.domain.skills.registry.router.RoutingResult
+import kotlin.coroutines.Continuation
+import kotlin.coroutines.EmptyCoroutineContext
+import kotlin.coroutines.startCoroutine
+import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
+import org.junit.Assert.assertTrue
+import org.junit.Test
+
+class SkillDispatcherTest {
+
+    private fun <T> runSuspend(block: suspend () -> T): T {
+        var result: Result<T>? = null
+        block.startCoroutine(object : Continuation<T> {
+            override val context = EmptyCoroutineContext
+            override fun resumeWith(outcome: Result<T>) {
+                result = outcome
+            }
+        })
+        return checkNotNull(result) { "Suspend block did not complete synchronously" }.getOrThrow()
+    }
+
+    @Test
+    fun `dispatches bound image skills with typed validated requests`() = runSuspend {
+        var capturedResize: SkillExecutionRequest.ResizeCompressPhoto? = null
+        var capturedPassport: SkillExecutionRequest.PassportPhoto? = null
+        var capturedRemoveBg: SkillExecutionRequest.RemoveBackground? = null
+
+        val dispatcher = SkillDispatcher.Builder()
+            .bindResizeCompress { req ->
+                capturedResize = req
+                SkillExecutionResult.Success("resize-ok", "Resized")
+            }
+            .bindPassportPhoto { req ->
+                capturedPassport = req
+                SkillExecutionResult.Success("passport-ok", "Passport ready")
+            }
+            .bindRemoveBackground { req ->
+                capturedRemoveBg = req
+                SkillExecutionResult.Success("bg-ok", "BG replaced")
+            }
+            .build()
+
+        assertTrue(dispatcher.hasExecutor(SkillRegistry.ID_RESIZE_COMPRESS_PHOTO))
+        assertTrue(dispatcher.hasExecutor(SkillRegistry.ID_PASSPORT_PHOTO))
+        assertTrue(dispatcher.hasExecutor(SkillRegistry.ID_REMOVE_BACKGROUND))
+        assertFalse(dispatcher.hasExecutor(SkillRegistry.ID_RECOLOR_GARMENT))
+
+        val resizeOut = dispatcher.dispatch(
+            RoutingResult.Dispatch(
+                skillId = SkillRegistry.ID_RESIZE_COMPRESS_PHOTO,
+                slots = mapOf("width" to "35mm", "height" to "45mm", "max_kb" to 50, "background_color" to "white"),
+                matchedKeyword = "resize"
+            )
+        )
+        assertTrue(resizeOut.result is SkillExecutionResult.Success)
+        assertEquals(413, capturedResize?.widthPx)
+        assertEquals(531, capturedResize?.heightPx)
+        assertEquals("#FFFFFF", capturedResize?.backgroundColorHex)
+        assertTrue(resizeOut.warnings.isEmpty())
+
+        val passportOut = dispatcher.dispatch(
+            RoutingResult.Dispatch(
+                skillId = SkillRegistry.ID_PASSPORT_PHOTO,
+                slots = mapOf("preset_id" to "us", "fit_mode" to "pad"),
+                matchedKeyword = "visa photo"
+            )
+        )
+        assertTrue(passportOut.result is SkillExecutionResult.Success)
+        assertEquals(600, capturedPassport?.widthPx)
+        assertEquals(1, passportOut.warnings.size)
+        assertTrue(passportOut.warnings.first().contains("fit_mode"))
+
+        val bgOut = dispatcher.dispatch(
+            RoutingResult.Dispatch(
+                skillId = SkillRegistry.ID_REMOVE_BACKGROUND,
+                slots = mapOf("replacement_color" to "light blue"),
+                matchedKeyword = "remove background"
+            )
+        )
+        assertTrue(bgOut.result is SkillExecutionResult.Success)
+        assertEquals("#ADD8E6", capturedRemoveBg?.replacementColorHex)
+    }
+
+    @Test
+    fun `unbound skills return clear not available yet result and preserve warnings`() = runSuspend {
+        val dispatcher = SkillDispatcher.Builder().build()
+        val unbound = listOf(
+            RoutingResult.Dispatch(SkillRegistry.ID_RECOLOR_GARMENT, mapOf("target_color" to "maroon"), "shirt"),
+            RoutingResult.Dispatch(SkillRegistry.ID_INPAINT_BLEMISH, mapOf("bounding_box" to listOf(1, 2, 10, 20)), "pimple"),
+            RoutingResult.Dispatch(SkillRegistry.ID_SUMMARIZE_DOCUMENT, mapOf("depth" to "brief", "extra_hint" to "abc"), "summary"),
+            RoutingResult.Dispatch(SkillRegistry.ID_SEARCH_DOCUMENT, mapOf("query" to "gstin"), "search"),
+            RoutingResult.Dispatch(SkillRegistry.ID_SMART_PATCH, mapOf("target_paragraph" to 1, "replacement_text" to "ok"), "para")
+        )
+        for (dispatch in unbound) {
+            val out = dispatcher.dispatch(dispatch)
+            assertTrue("Expected PartialFailure for ${dispatch.skillId}", out.result is SkillExecutionResult.PartialFailure)
+            val fail = out.result as SkillExecutionResult.PartialFailure
+            assertTrue("Expected 'not available yet' in '${fail.reason}'", fail.reason.contains("not available yet"))
+            assertEquals(RecoveryAction.PROMPT_USER_FOR_PARAMS, fail.recoveryAction)
+            if (dispatch.skillId == SkillRegistry.ID_SUMMARIZE_DOCUMENT) {
+                assertEquals(1, out.warnings.size)
+                assertTrue(out.warnings.first().contains("extra_hint"))
+            }
+        }
+    }
+
+    @Test
+    fun `invalid request returns validation failure without calling executor`() = runSuspend {
+        var called = false
+        val dispatcher = SkillDispatcher.Builder()
+            .bindResizeCompress {
+                called = true
+                SkillExecutionResult.Success("ok", "ok")
+            }
+            .build()
+
+        val out = dispatcher.dispatch(
+            RoutingResult.Dispatch(
+                skillId = SkillRegistry.ID_RESIZE_COMPRESS_PHOTO,
+                slots = mapOf("min_kb" to 100, "max_kb" to 50),
+                matchedKeyword = "compress"
+            )
+        )
+        assertFalse(called)
+        assertTrue(out.result is SkillExecutionResult.PartialFailure)
+        val fail = out.result as SkillExecutionResult.PartialFailure
+        assertTrue(fail.reason.contains("min_kb"))
+        assertEquals(RecoveryAction.PROMPT_USER_FOR_PARAMS, fail.recoveryAction)
+    }
+
+    @Test
+    fun `executor exception maps to Unrecoverable`() = runSuspend {
+        val dispatcher = SkillDispatcher.Builder()
+            .bindRemoveBackground {
+                error("boom")
+            }
+            .build()
+
+        val out = dispatcher.dispatch(
+            RoutingResult.Dispatch(
+                skillId = SkillRegistry.ID_REMOVE_BACKGROUND,
+                slots = mapOf("replacement_color" to "white"),
+                matchedKeyword = "remove background"
+            )
+        )
+        assertTrue(out.result is SkillExecutionResult.Unrecoverable)
+        assertTrue((out.result as SkillExecutionResult.Unrecoverable).userMessage.contains("boom"))
+    }
+}

@@ -76,7 +76,7 @@ import io.github.premkumar4701.dailytool.ui.spikelab.components.PadStatusSection
 import io.github.premkumar4701.dailytool.ui.spikelab.components.PassportSpikeSection
 import io.github.premkumar4701.dailytool.ui.spikelab.components.StatusCard
 import io.github.premkumar4701.dailytool.ui.spikelab.components.ToolCallingSpikeSection
-import io.github.premkumar4701.dailytool.ui.spikelab.components.executeDispatchedImageSkill
+import io.github.premkumar4701.dailytool.ui.spikelab.components.executeDispatchedSkill
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.flow.catch
 import kotlinx.coroutines.launch
@@ -106,6 +106,7 @@ fun SpikeLabScreen(
     var commandFileIsImage by remember { mutableStateOf(false) }
     var commandRoutingResult by remember { mutableStateOf<RoutingResult?>(null) }
     var commandExecutionPreview by remember { mutableStateOf<CommandExecutionPreview?>(null) }
+    var commandExecutionWarnings by remember { mutableStateOf<List<String>>(emptyList()) }
     var commandExecutionError by remember { mutableStateOf<String?>(null) }
     var task8ReportText by remember { mutableStateOf("") }
     var statusText by remember { mutableStateOf("Ready to load model (.gguf)") }
@@ -318,14 +319,17 @@ fun SpikeLabScreen(
                         selectedIsImage = commandFileIsImage,
                         routingResult = commandRoutingResult,
                         executionPreview = commandExecutionPreview,
+                        executionWarnings = commandExecutionWarnings,
                         executionError = commandExecutionError,
                         isBusy = isBusy,
                         onCommandChange = {
                             commandText = it
+                            commandExecutionWarnings = emptyList()
                             commandExecutionError = null
                         },
                         onRouteCommand = {
                             commandExecutionPreview = null
+                            commandExecutionWarnings = emptyList()
                             commandExecutionError = null
                             val fileKind = when {
                                 commandFileName == null -> FileKind.UNKNOWN
@@ -353,6 +357,7 @@ fun SpikeLabScreen(
                         },
                         onActionChipClick = { action ->
                             commandExecutionPreview = null
+                            commandExecutionWarnings = emptyList()
                             commandExecutionError = null
                             val started = SuggestedActions.startSkill(action.skillId, commandText)
                             commandRoutingResult = started
@@ -377,27 +382,26 @@ fun SpikeLabScreen(
                         },
                         onRunExecutor = {
                             val dispatch = commandRoutingResult as? RoutingResult.Dispatch ?: return@CommandLabSection
-                            val uri = commandFileUri ?: return@CommandLabSection
                             scope.launch {
                                 isBusy = true
+                                commandExecutionPreview = null
+                                commandExecutionWarnings = emptyList()
                                 commandExecutionError = null
                                 statusText = "Running ${dispatch.skillId}..."
                                 val outcome = withContext(Dispatchers.Default) {
-                                    executeDispatchedImageSkill(
+                                    executeDispatchedSkill(
                                         context = context,
-                                        imageUri = uri,
+                                        imageUri = commandFileUri,
+                                        imageSelected = commandFileIsImage && commandFileName != null,
                                         dispatch = dispatch,
                                         passportSkill = passportSkill,
                                         segmenterEngine = imageSegmenterEngine
                                     )
                                 }
-                                outcome.onSuccess { preview ->
-                                    commandExecutionPreview = preview
-                                    statusText = preview.summary
-                                }.onFailure { err ->
-                                    commandExecutionError = "Execution failed: ${err.message ?: err::class.simpleName}"
-                                    statusText = commandExecutionError ?: "Execution failed"
-                                }
+                                commandExecutionPreview = outcome.preview
+                                commandExecutionWarnings = outcome.warnings
+                                commandExecutionError = outcome.error
+                                statusText = outcome.status
                                 refreshMemory()
                                 isBusy = false
                             }
