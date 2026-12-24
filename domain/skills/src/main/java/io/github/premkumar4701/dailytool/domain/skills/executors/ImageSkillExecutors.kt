@@ -1,0 +1,218 @@
+package io.github.premkumar4701.dailytool.domain.skills.executors
+
+import android.content.Context
+import android.graphics.Bitmap
+import android.graphics.Canvas
+import android.graphics.Color
+import android.graphics.Paint
+import android.graphics.Rect
+import android.net.Uri
+import io.github.premkumar4701.dailytool.core.common.RecoveryAction
+import io.github.premkumar4701.dailytool.core.common.SkillExecutionResult
+import io.github.premkumar4701.dailytool.domain.skills.PassportPhotoSkill
+import io.github.premkumar4701.dailytool.domain.skills.registry.dispatch.SkillDispatcher
+import io.github.premkumar4701.dailytool.domain.skills.registry.dispatch.SkillExecutor
+import io.github.premkumar4701.dailytool.domain.skills.registry.model.FitMode
+import io.github.premkumar4701.dailytool.domain.skills.registry.request.SkillExecutionRequest
+import io.github.premkumar4701.dailytool.engine.image.CanvasTransformTool
+import io.github.premkumar4701.dailytool.engine.image.ImageSegmenterEngine
+import io.github.premkumar4701.dailytool.engine.image.SegmentationModelUnavailableException
+import io.github.premkumar4701.dailytool.engine.image.model.PassportPhotoPreset
+import kotlin.math.min
+import kotlin.math.roundToInt
+
+data class ImageSkillOutput(
+    val beforePreviewBitmap: Bitmap,
+    val afterBitmap: Bitmap,
+    val summary: String
+)
+
+class PassportPhotoSkillExecutor(
+    private val context: Context,
+    private val imageUri: Uri,
+    private val passportSkill: PassportPhotoSkill,
+    private val requirePersonDetected: Boolean = false
+) : SkillExecutor<SkillExecutionRequest.PassportPhoto, ImageSkillOutput> {
+
+    override suspend fun execute(
+        request: SkillExecutionRequest.PassportPhoto
+    ): SkillExecutionResult<ImageSkillOutput> {
+        val preset = PassportPhotoPreset(
+            name = request.preset.displayName,
+            aspectWidth = request.aspectRatio.width,
+            aspectHeight = request.aspectRatio.height,
+            targetWidthPx = request.widthPx,
+            targetHeightPx = request.heightPx,
+            backgroundColor = Color.parseColor(request.backgroundColorHex),
+            maxFileSizeKb = request.maxKb ?: request.preset.maxFileSizeKb ?: 240
+        )
+        return when (val outcome = passportSkill.execute(context, imageUri, preset, requirePersonDetected)) {
+            is SkillExecutionResult.Success -> SkillExecutionResult.Success(
+                data = ImageSkillOutput(
+                    beforePreviewBitmap = outcome.data.beforePreviewBitmap,
+                    afterBitmap = outcome.data.afterBitmap,
+                    summary = outcome.summary
+                ),
+                summary = outcome.summary
+            )
+            is SkillExecutionResult.PartialFailure -> outcome
+            is SkillExecutionResult.Unrecoverable -> outcome
+        }
+    }
+}
+
+class ResizeCompressSkillExecutor(
+    private val context: Context,
+    private val imageUri: Uri,
+    private val segmenterEngine: ImageSegmenterEngine
+) : SkillExecutor<SkillExecutionRequest.ResizeCompressPhoto, ImageSkillOutput> {
+
+    override suspend fun execute(
+        request: SkillExecutionRequest.ResizeCompressPhoto
+    ): SkillExecutionResult<ImageSkillOutput> = try {
+        val startNs = System.nanoTime()
+        val decoded = CanvasTransformTool.decodeBitmapWithExif(context, imageUri)
+        val before = CanvasTransformTool.createPreviewThumbnail(decoded)
+
+        var bgInfo = "seg=no"
+        val source = if (request.backgroundColorHex != null) {
+            val maskResult = segmenterEngine.segmentForegroundMask(decoded)
+            val replaced = CanvasTransformTool.replaceBackground(
+                source = decoded,
+                alphaMask = maskResult.maskBitmap,
+                backgroundColor = Color.parseColor(request.backgroundColorHex)
+            )
+            decoded.recycle()
+            maskResult.maskBitmap.recycle()
+            bgInfo = "seg=yes(${request.backgroundColorHex}, fg=${(maskResult.foregroundCoverage * 100).toInt()}%)"
+            replaced
+        } else {
+            decoded
+        }
+
+        val outW = request.widthPx ?: source.width
+        val outH = request.heightPx ?: source.height
+        val ratio = request.aspectRatio
+        val transformed = when {
+            request.widthPx != null && request.heightPx != null && request.fitMode == FitMode.STRETCH -> {
+                Bitmap.createScaledBitmap(source, outW, outH, true)
+            }
+            request.widthPx != null && request.heightPx != null && request.fitMode == FitMode.PAD -> {
+                padAndScale(source, outW, outH, Color.parseColor(request.padColorHex))
+            }
+            ratio != null -> {
+                val crop = CanvasTransformTool.calculateCenterCropRect(source.width, source.height, ratio.width, ratio.height)
+                val w = request.widthPx ?: crop.width
+                val h = request.heightPx ?: crop.height
+                CanvasTransformTool.cropAndScale(source, ratio.width, ratio.height, w, h)
+            }
+            request.widthPx != null && request.heightPx != null -> {
+                CanvasTransformTool.cropAndScale(source, outW, outH, outW, outH)
+            }
+            else -> source.copy(Bitmap.Config.ARGB_8888, false)
+        }
+        if (transformed !== source) source.recycle()
+
+        val maxKb = request.maxKb
+        val summary = if (maxKb != null) {
+            val compressed = CanvasTransformTool.compressJpegBinarySearch(transformed, maxKb)
+            val ms = (System.nanoTime() - startNs) / 1_000_000L
+            "Resize/Compress: ${transformed.width}x${transformed.height} | $bgInfo " +
+                "(${String.format("%.1f", compressed.sizeKb)} KB @ Q=${compressed.quality}, ${compressed.iterations} iters, budget<=${maxKb}KB=${compressed.withinTargetBudget}) in ${ms}ms"
+        } else {
+            val ms = (System.nanoTime() - startNs) / 1_000_000L
+            "Resize: ${transformed.width}x${transformed.height} (${request.fitMode.wireName}) | $bgInfo in ${ms}ms"
+        }
+
+        SkillExecutionResult.Success(
+            data = ImageSkillOutput(
+                beforePreviewBitmap = before,
+                afterBitmap = transformed,
+                summary = summary
+            ),
+            summary = summary
+        )
+    } catch (e: SegmentationModelUnavailableException) {
+        SkillExecutionResult.PartialFailure(
+            rollbackState = null,
+            reason = e.diagnostic,
+            recoveryAction = RecoveryAction.MODEL_PACK_UNAVAILABLE
+        )
+    } catch (t: Throwable) {
+        SkillExecutionResult.Unrecoverable(
+            cause = t,
+            userMessage = "Resize/Compress failed: ${t.message ?: "unexpected error"}"
+        )
+    }
+}
+
+class RemoveBackgroundSkillExecutor(
+    private val context: Context,
+    private val imageUri: Uri,
+    private val segmenterEngine: ImageSegmenterEngine
+) : SkillExecutor<SkillExecutionRequest.RemoveBackground, ImageSkillOutput> {
+
+    override suspend fun execute(
+        request: SkillExecutionRequest.RemoveBackground
+    ): SkillExecutionResult<ImageSkillOutput> = try {
+        val startNs = System.nanoTime()
+        val source = CanvasTransformTool.decodeBitmapWithExif(context, imageUri)
+        val before = CanvasTransformTool.createPreviewThumbnail(source)
+        val maskResult = segmenterEngine.segmentForegroundMask(source)
+        val replaced = CanvasTransformTool.replaceBackground(
+            source = source,
+            alphaMask = maskResult.maskBitmap,
+            backgroundColor = Color.parseColor(request.replacementColorHex)
+        )
+        val after = CanvasTransformTool.createPreviewThumbnail(replaced)
+        source.recycle()
+        maskResult.maskBitmap.recycle()
+        replaced.recycle()
+        val ms = (System.nanoTime() - startNs) / 1_000_000L
+        val summary = "Remove BG -> ${request.replacementColorHex} (fg=${(maskResult.foregroundCoverage * 100).toInt()}%) in ${ms}ms"
+        SkillExecutionResult.Success(
+            data = ImageSkillOutput(
+                beforePreviewBitmap = before,
+                afterBitmap = after,
+                summary = summary
+            ),
+            summary = summary
+        )
+    } catch (e: SegmentationModelUnavailableException) {
+        SkillExecutionResult.PartialFailure(
+            rollbackState = null,
+            reason = e.diagnostic,
+            recoveryAction = RecoveryAction.MODEL_PACK_UNAVAILABLE
+        )
+    } catch (t: Throwable) {
+        SkillExecutionResult.Unrecoverable(
+            cause = t,
+            userMessage = "Remove background failed: ${t.message ?: "unexpected error"}"
+        )
+    }
+}
+
+fun createImageSkillDispatcher(
+    context: Context,
+    imageUri: Uri,
+    passportSkill: PassportPhotoSkill,
+    segmenterEngine: ImageSegmenterEngine
+): SkillDispatcher = SkillDispatcher.Builder()
+    .bindPassportPhoto(PassportPhotoSkillExecutor(context, imageUri, passportSkill))
+    .bindResizeCompress(ResizeCompressSkillExecutor(context, imageUri, segmenterEngine))
+    .bindRemoveBackground(RemoveBackgroundSkillExecutor(context, imageUri, segmenterEngine))
+    .build()
+
+private fun padAndScale(source: Bitmap, targetW: Int, targetH: Int, padColor: Int): Bitmap {
+    val output = Bitmap.createBitmap(targetW, targetH, Bitmap.Config.ARGB_8888)
+    val canvas = Canvas(output)
+    canvas.drawColor(padColor)
+    val scale = min(targetW.toFloat() / source.width, targetH.toFloat() / source.height)
+    val drawW = (source.width * scale).roundToInt().coerceAtLeast(1)
+    val drawH = (source.height * scale).roundToInt().coerceAtLeast(1)
+    val left = (targetW - drawW) / 2
+    val top = (targetH - drawH) / 2
+    val paint = Paint(Paint.ANTI_ALIAS_FLAG or Paint.FILTER_BITMAP_FLAG)
+    canvas.drawBitmap(source, Rect(0, 0, source.width, source.height), Rect(left, top, left + drawW, top + drawH), paint)
+    return output
+}

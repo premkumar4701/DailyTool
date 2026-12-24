@@ -19,6 +19,7 @@ import androidx.compose.material3.Card
 import androidx.compose.material3.CardDefaults
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.PrimaryScrollableTabRow
 import androidx.compose.material3.Tab
@@ -40,30 +41,42 @@ import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import com.arm.aichat.AiChat
 import io.github.premkumar4701.dailytool.core.common.SkillExecutionResult
 import io.github.premkumar4701.dailytool.core.modeldelivery.ModelDeliveryManager
 import io.github.premkumar4701.dailytool.core.modeldelivery.SafModelImporter
 import io.github.premkumar4701.dailytool.core.modeldelivery.model.PadDeliveryState
 import io.github.premkumar4701.dailytool.domain.skills.PassportPhotoSkill
+import io.github.premkumar4701.dailytool.domain.skills.registry.model.FileKind
+import io.github.premkumar4701.dailytool.domain.skills.registry.router.RoutingResult
+import io.github.premkumar4701.dailytool.domain.skills.registry.router.SkillPreRouter
+import io.github.premkumar4701.dailytool.domain.skills.registry.router.SuggestedActions
 import io.github.premkumar4701.dailytool.engine.image.CanvasTransformTool
 import io.github.premkumar4701.dailytool.engine.image.ImageSegmenterEngine
 import io.github.premkumar4701.dailytool.engine.image.SyntheticPortraitGenerator
 import io.github.premkumar4701.dailytool.engine.image.model.PassportPhotoPreset
 import io.github.premkumar4701.dailytool.engine.image.model.PassportPhotoResult
 import io.github.premkumar4701.dailytool.engine.llm.LlmEngine
+import io.github.premkumar4701.dailytool.engine.llm.model.LlmGenerateParams
+import io.github.premkumar4701.dailytool.engine.llm.model.MmapProbeResult
 import io.github.premkumar4701.dailytool.spike4.Spike4Fts5Benchmark
 import io.github.premkumar4701.dailytool.spike4.Spike4Report
 import io.github.premkumar4701.dailytool.spike5.Spike5BenchmarkRunner
 import io.github.premkumar4701.dailytool.spike5.Spike5GrammarAndPrompts
+import io.github.premkumar4701.dailytool.spike8.Task8Step4Runner
+import io.github.premkumar4701.dailytool.spike8.Task8Step6Runner
 import io.github.premkumar4701.dailytool.telemetry.MemoryTelemetry
 import io.github.premkumar4701.dailytool.telemetry.MemoryTelemetryCollector
 import io.github.premkumar4701.dailytool.telemetry.model.MemoryTelemetrySnapshot
+import io.github.premkumar4701.dailytool.ui.spikelab.components.CommandExecutionPreview
+import io.github.premkumar4701.dailytool.ui.spikelab.components.CommandLabSection
 import io.github.premkumar4701.dailytool.ui.spikelab.components.Fts5SpikeSection
 import io.github.premkumar4701.dailytool.ui.spikelab.components.MemoryTelemetryCard
 import io.github.premkumar4701.dailytool.ui.spikelab.components.PadStatusSection
 import io.github.premkumar4701.dailytool.ui.spikelab.components.PassportSpikeSection
 import io.github.premkumar4701.dailytool.ui.spikelab.components.StatusCard
 import io.github.premkumar4701.dailytool.ui.spikelab.components.ToolCallingSpikeSection
+import io.github.premkumar4701.dailytool.ui.spikelab.components.executeDispatchedSkill
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.flow.catch
 import kotlinx.coroutines.launch
@@ -86,7 +99,16 @@ fun SpikeLabScreen(
     val scope = rememberCoroutineScope()
     val passportSkill = remember(imageSegmenterEngine) { PassportPhotoSkill(imageSegmenterEngine) }
 
-    var activeTab by remember { mutableStateOf(SpikeTab.SPIKE_1) }
+    var activeTab by remember { mutableStateOf(SpikeTab.COMMAND) }
+    var commandText by remember { mutableStateOf("US visa photo white bg under 240kb") }
+    var commandFileUri by remember { mutableStateOf<Uri?>(null) }
+    var commandFileName by remember { mutableStateOf<String?>(null) }
+    var commandFileIsImage by remember { mutableStateOf(false) }
+    var commandRoutingResult by remember { mutableStateOf<RoutingResult?>(null) }
+    var commandExecutionPreview by remember { mutableStateOf<CommandExecutionPreview?>(null) }
+    var commandExecutionWarnings by remember { mutableStateOf<List<String>>(emptyList()) }
+    var commandExecutionError by remember { mutableStateOf<String?>(null) }
+    var task8ReportText by remember { mutableStateOf("") }
     var statusText by remember { mutableStateOf("Ready to load model (.gguf)") }
     var loadedModelPath by remember { mutableStateOf<String?>(null) }
     var copyProgress by remember { mutableFloatStateOf(0f) }
@@ -145,14 +167,13 @@ fun SpikeLabScreen(
             statusText = "Loading model via $sourceLabel mmap...\n$modelPath"
             val loadStartMs = System.currentTimeMillis()
             val loadResult = withContext(Dispatchers.IO) {
-                llmEngine.loadModel(modelPath)
+                llmEngine.load(modelPath)
             }
             val loadElapsedMs = System.currentTimeMillis() - loadStartMs
             loadResult.onSuccess {
-                llmEngine.setSystemPrompt("You are a helpful assistant. Answer concisely.")
                 loadedModelPath = modelPath
                 val fileSizeMb = File(modelPath).length() / (1024 * 1024)
-                statusText = "Model loaded ($sourceLabel) in ${loadElapsedMs}ms!\nPath: $modelPath ($fileSizeMb MB)\nSystem prompt: Initialized"
+                statusText = "Model loaded ($sourceLabel, locked Q4_K_M repack=OFF n_ctx=2048 n_batch=512) in ${loadElapsedMs}ms!\nPath: $modelPath ($fileSizeMb MB)"
             }.onFailure { err ->
                 statusText = "Failed to load model: ${err.message ?: err::class.simpleName}"
             }
@@ -242,6 +263,28 @@ fun SpikeLabScreen(
         runPassportOnUri(uri)
     }
 
+    val commandPhotoPickerLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.OpenDocument()
+    ) { uri: Uri? ->
+        if (uri == null) return@rememberLauncherForActivityResult
+        commandFileUri = uri
+        commandFileIsImage = true
+        commandFileName = CanvasTransformTool.resolveDisplayName(context, uri)
+        commandExecutionPreview = null
+        commandExecutionError = null
+    }
+
+    val commandDocPickerLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.OpenDocument()
+    ) { uri: Uri? ->
+        if (uri == null) return@rememberLauncherForActivityResult
+        commandFileUri = uri
+        commandFileIsImage = false
+        commandFileName = CanvasTransformTool.resolveDisplayName(context, uri)
+        commandExecutionPreview = null
+        commandExecutionError = null
+    }
+
     Column(modifier = modifier.fillMaxSize()) {
         PrimaryScrollableTabRow(selectedTabIndex = activeTab.ordinal) {
             SpikeTab.entries.forEach { tab ->
@@ -269,6 +312,174 @@ fun SpikeLabScreen(
             )
 
             when (activeTab) {
+                SpikeTab.COMMAND -> {
+                    CommandLabSection(
+                        commandText = commandText,
+                        selectedFileName = commandFileName,
+                        selectedIsImage = commandFileIsImage,
+                        routingResult = commandRoutingResult,
+                        executionPreview = commandExecutionPreview,
+                        executionWarnings = commandExecutionWarnings,
+                        executionError = commandExecutionError,
+                        isBusy = isBusy,
+                        onCommandChange = {
+                            commandText = it
+                            commandExecutionWarnings = emptyList()
+                            commandExecutionError = null
+                        },
+                        onRouteCommand = {
+                            commandExecutionPreview = null
+                            commandExecutionWarnings = emptyList()
+                            commandExecutionError = null
+                            val fileKind = when {
+                                commandFileName == null -> FileKind.UNKNOWN
+                                commandFileIsImage -> FileKind.IMAGE
+                                else -> FileKind.DOCUMENT
+                            }
+                            val routed = SkillPreRouter.route(commandText, fileType = fileKind)
+                            commandRoutingResult = routed
+                            statusText = when (routed) {
+                                is RoutingResult.Dispatch -> "Routed -> Dispatch (${routed.skillId})"
+                                is RoutingResult.NeedClarification -> "Routed -> NeedClarification"
+                                is RoutingResult.Unsupported -> "Routed -> Unsupported (${routed.capability.id})"
+                                is RoutingResult.NoConfidentMatch -> "Routed -> NoConfidentMatch"
+                            }
+                        },
+                        onPickPhoto = { commandPhotoPickerLauncher.launch(arrayOf("image/*")) },
+                        onPickDocument = {
+                            commandDocPickerLauncher.launch(
+                                arrayOf(
+                                    "application/pdf",
+                                    "text/*",
+                                    "application/vnd.openxmlformats-officedocument.wordprocessingml.document"
+                                )
+                            )
+                        },
+                        onActionChipClick = { action ->
+                            commandExecutionPreview = null
+                            commandExecutionWarnings = emptyList()
+                            commandExecutionError = null
+                            val started = SuggestedActions.startSkill(action.skillId, commandText)
+                            commandRoutingResult = started
+                            statusText = "Chip -> ${action.label}"
+                        },
+                        onOptionChipClick = { option ->
+                            val updated = if (commandText.isBlank()) option else "$commandText $option"
+                            commandText = updated
+                            val skillId = (commandRoutingResult as? RoutingResult.NeedClarification)?.skillId
+                            val next = if (skillId != null) {
+                                SuggestedActions.startSkill(skillId, updated)
+                            } else {
+                                val fileKind = when {
+                                    commandFileName == null -> FileKind.UNKNOWN
+                                    commandFileIsImage -> FileKind.IMAGE
+                                    else -> FileKind.DOCUMENT
+                                }
+                                SkillPreRouter.route(updated, fileType = fileKind)
+                            }
+                            commandRoutingResult = next
+                            statusText = "Option -> $option"
+                        },
+                        onRunExecutor = {
+                            val dispatch = commandRoutingResult as? RoutingResult.Dispatch ?: return@CommandLabSection
+                            scope.launch {
+                                isBusy = true
+                                commandExecutionPreview = null
+                                commandExecutionWarnings = emptyList()
+                                commandExecutionError = null
+                                statusText = "Running ${dispatch.skillId}..."
+                                val outcome = withContext(Dispatchers.Default) {
+                                    executeDispatchedSkill(
+                                        context = context,
+                                        imageUri = commandFileUri,
+                                        imageSelected = commandFileIsImage && commandFileName != null,
+                                        dispatch = dispatch,
+                                        passportSkill = passportSkill,
+                                        segmenterEngine = imageSegmenterEngine
+                                    )
+                                }
+                                commandExecutionPreview = outcome.preview
+                                commandExecutionWarnings = outcome.warnings
+                                commandExecutionError = outcome.error
+                                statusText = outcome.status
+                                refreshMemory()
+                                isBusy = false
+                            }
+                        }
+                    )
+
+                    OutlinedButton(
+                        onClick = {
+                            scope.launch {
+                                isBusy = true
+                                statusText = "Running Task 8 Step 6 (LlmEngine benchmark)..."
+                                val outcome = withContext(Dispatchers.IO) {
+                                    runCatching {
+                                        Task8Step6Runner.runBenchmark(context) { msg ->
+                                            statusText = msg
+                                        }
+                                    }
+                                }
+                                outcome.onSuccess { text ->
+                                    task8ReportText = text
+                                    statusText = "Task 8 Step 6 complete (saved task8_step6_report.txt)"
+                                }.onFailure { err ->
+                                    statusText = "Task 8 Step 6 failed: ${err.message ?: "unknown error"}"
+                                }
+                                refreshMemory()
+                                isBusy = false
+                            }
+                        },
+                        enabled = !isBusy,
+                        modifier = Modifier.fillMaxWidth()
+                    ) {
+                        Text("Run Task 8 Step 6 (LlmEngine Benchmark)")
+                    }
+
+                    OutlinedButton(
+                        onClick = {
+                            scope.launch {
+                                isBusy = true
+                                statusText = "Running Task 8 Step 4 (40 prompts, Q4_K_M repack=OFF)..."
+                                val outcome = withContext(Dispatchers.IO) {
+                                    runCatching {
+                                        Task8Step4Runner.runExperiment(context) { msg ->
+                                            statusText = msg
+                                        }
+                                    }
+                                }
+                                outcome.onSuccess { text ->
+                                    task8ReportText = text
+                                    statusText = "Task 8 Step 4 complete (saved task8_step4_report.txt)"
+                                }.onFailure { err ->
+                                    statusText = "Task 8 Step 4 failed: ${err.message ?: "unknown error"}"
+                                }
+                                refreshMemory()
+                                isBusy = false
+                            }
+                        },
+                        enabled = !isBusy,
+                        modifier = Modifier.fillMaxWidth()
+                    ) {
+                        Text("Run Task 8 Step 4 (40 Prompts)")
+                    }
+
+                    if (task8ReportText.isNotBlank()) {
+                        Card(
+                            colors = CardDefaults.cardColors(containerColor = Color(0xFF1E1E1E)),
+                            modifier = Modifier.fillMaxWidth()
+                        ) {
+                            Text(
+                                text = task8ReportText,
+                                color = Color(0xFF81C784),
+                                fontSize = 10.sp,
+                                fontFamily = FontFamily.Monospace,
+                                modifier = Modifier.padding(10.dp)
+                            )
+                        }
+                    }
+                }
+
                 SpikeTab.SPIKE_1 -> {
                     Spike1Controls(
                         isBusy = isBusy,
@@ -283,7 +494,9 @@ fun SpikeLabScreen(
                                 isBusy = true
                                 benchmarkResult = "Running benchmark (Prompt=512, Gen=128 tokens)..."
                                 val bench = withContext(Dispatchers.IO) {
-                                    llmEngine.runBenchmark(pp = 512, tg = 128)
+                                    runCatching {
+                                        AiChat.getInferenceEngine(context).bench(pp = 512, tg = 128, pl = 1, nr = 1)
+                                    }
                                 }
                                 bench.onSuccess { res ->
                                     benchmarkResult = res
@@ -316,7 +529,12 @@ fun SpikeLabScreen(
                             scope.launch {
                                 isBusy = true
                                 val result = withContext(Dispatchers.IO) {
-                                    llmEngine.verifyPosixMmap(targetPath)
+                                    runCatching {
+                                        val raw = AiChat.getInferenceEngine(context).verifyPosixMmap(targetPath)
+                                        val parsed = MmapProbeResult.parse(targetPath, raw)
+                                        check(parsed.success) { "POSIX mmap verification failed: $raw" }
+                                        parsed
+                                    }
                                 }
                                 result.onSuccess { probe ->
                                     mmapProbeSummary = buildString {
@@ -652,7 +870,13 @@ fun SpikeLabScreen(
                         scope.launch {
                             isBusy = true
                             generatedText = ""
-                            llmEngine.generate(userPrompt, maxTokens = 256)
+                            llmEngine.generate(
+                                prompt = userPrompt,
+                                params = LlmGenerateParams(
+                                    maxTokens = 256,
+                                    systemPrompt = "You are a helpful assistant. Answer concisely."
+                                )
+                            )
                                 .catch { err ->
                                     generatedText = "Generation error: ${err.message}"
                                     isBusy = false
@@ -692,6 +916,19 @@ fun SpikeLabScreen(
 @Composable
 private fun SpikeHeader(activeTab: SpikeTab) {
     when (activeTab) {
+        SpikeTab.COMMAND -> {
+            Text(
+                text = "Task 8 - Command Router Lab (Debug Only)",
+                style = MaterialTheme.typography.headlineSmall,
+                fontWeight = FontWeight.Bold
+            )
+            Text(
+                text = "Tests deterministic SkillPreRouter + SlotExtractor + SlotCompletenessGate (no LLM) and executes supported image skills.",
+                style = MaterialTheme.typography.bodyMedium,
+                color = MaterialTheme.colorScheme.onSurfaceVariant
+            )
+        }
+
         SpikeTab.SPIKE_1 -> {
             Text(
                 text = "Phase 0 - Spike 1: llama.cpp NDK",

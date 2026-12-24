@@ -4,6 +4,7 @@ package io.github.premkumar4701.dailytool.ui.spikelab
  * Available hardware validation tabs in the Phase 0 Spike Lab screen.
  */
 enum class SpikeTab(val label: String) {
+    COMMAND("Command"),
     SPIKE_1("Spike 1: SAF + Bench"),
     SPIKE_2("Spike 2: PAD mmap"),
     SPIKE_3("Spike 3: Passport"),

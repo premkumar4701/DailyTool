@@ -1,24 +1,28 @@
 package io.github.premkumar4701.dailytool.engine.llm
 
-import io.github.premkumar4701.dailytool.engine.llm.model.MmapProbeResult
+import io.github.premkumar4701.dailytool.engine.llm.model.LlmGenerateParams
+import io.github.premkumar4701.dailytool.engine.llm.model.LlmLoadConfig
+import io.github.premkumar4701.dailytool.engine.llm.model.LlmState
 import kotlinx.coroutines.flow.Flow
+import kotlinx.coroutines.flow.StateFlow
 
-/**
- * Abstract interface for local on-device LLM inference.
- * Decouples the application from the underlying runtime (llama.cpp, LiteRT, etc.)
- */
 interface LlmEngine {
-    val isInitialized: Boolean
+    val state: StateFlow<LlmState>
 
-    suspend fun loadModel(modelPath: String): Result<Unit>
+    suspend fun load(modelPath: String): Result<Unit>
 
-    suspend fun setSystemPrompt(systemPrompt: String): Result<Unit>
+    fun generate(
+        prompt: String,
+        params: LlmGenerateParams = LlmGenerateParams()
+    ): Flow<String>
 
-    fun generate(userPrompt: String, maxTokens: Int = 512): Flow<String>
+    suspend fun freeContext()
 
-    suspend fun runBenchmark(pp: Int = 512, tg: Int = 128): Result<String>
+    suspend fun unload()
 
-    suspend fun verifyPosixMmap(filePath: String): Result<MmapProbeResult>
-
-    fun unload()
+    suspend fun prepareForHighResImage(pixelCount: Long) {
+        if (pixelCount > LlmLoadConfig.HIGH_RES_IMAGE_PIXEL_THRESHOLD) {
+            unload()
+        }
+    }
 }

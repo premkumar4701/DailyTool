@@ -93,6 +93,11 @@ interface InferenceEngine {
     suspend fun verifyPosixMmap(filePath: String): String
 
     /**
+     * Scores candidate classification options via exact grammar-trie log-probabilities.
+     */
+    suspend fun classifyWithGrammar(userPrompt: String, options: List<String>): String
+
+    /**
      * Unloads the currently loaded model.
      */
     fun cleanUp()

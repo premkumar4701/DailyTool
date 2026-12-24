@@ -1,0 +1,422 @@
+package io.github.premkumar4701.dailytool.ui.spikelab.components
+
+import android.content.Context
+import android.graphics.Bitmap
+import android.net.Uri
+import androidx.compose.foundation.Image
+import androidx.compose.foundation.background
+import androidx.compose.foundation.horizontalScroll
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.aspectRatio
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.material3.AssistChip
+import androidx.compose.material3.Button
+import androidx.compose.material3.Card
+import androidx.compose.material3.CardDefaults
+import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.OutlinedButton
+import androidx.compose.material3.OutlinedTextField
+import androidx.compose.material3.Text
+import androidx.compose.runtime.Composable
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.asImageBitmap
+import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.text.font.FontFamily
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
+import io.github.premkumar4701.dailytool.core.common.SkillExecutionResult
+import io.github.premkumar4701.dailytool.domain.skills.PassportPhotoSkill
+import io.github.premkumar4701.dailytool.domain.skills.executors.ImageSkillOutput
+import io.github.premkumar4701.dailytool.domain.skills.executors.createImageSkillDispatcher
+import io.github.premkumar4701.dailytool.domain.skills.registry.dispatch.SkillDispatcher
+import io.github.premkumar4701.dailytool.domain.skills.registry.model.FileKind
+import io.github.premkumar4701.dailytool.domain.skills.registry.model.SuggestedAction
+import io.github.premkumar4701.dailytool.domain.skills.registry.router.RoutingResult
+import io.github.premkumar4701.dailytool.domain.skills.registry.router.SuggestedActions
+import io.github.premkumar4701.dailytool.engine.image.ImageSegmenterEngine
+
+data class CommandExecutionPreview(
+    val beforeBitmap: Bitmap,
+    val afterBitmap: Bitmap,
+    val summary: String
+)
+
+private val SAMPLE_COMMANDS = listOf(
+    "US visa photo white bg under 240kb",
+    "resize photo to 120x120 under 50kb",
+    "remove background light blue",
+    "change my shirt to maroon",
+    "translate this pdf into tamil",
+    "fix the photo"
+)
+
+fun canExecuteDispatchedSkill(routing: RoutingResult?): Boolean =
+    routing is RoutingResult.Dispatch
+
+@Composable
+fun CommandLabSection(
+    commandText: String,
+    selectedFileName: String?,
+    selectedIsImage: Boolean,
+    routingResult: RoutingResult?,
+    executionPreview: CommandExecutionPreview?,
+    executionWarnings: List<String>,
+    executionError: String?,
+    isBusy: Boolean,
+    onCommandChange: (String) -> Unit,
+    onRouteCommand: () -> Unit,
+    onPickPhoto: () -> Unit,
+    onPickDocument: () -> Unit,
+    onActionChipClick: (SuggestedAction) -> Unit,
+    onOptionChipClick: (String) -> Unit,
+    onRunExecutor: () -> Unit,
+    modifier: Modifier = Modifier
+) {
+    val fileKind = when {
+        selectedFileName == null -> FileKind.UNKNOWN
+        selectedIsImage -> FileKind.IMAGE
+        else -> FileKind.DOCUMENT
+    }
+    val chips = SuggestedActions.forFileType(fileKind)
+
+    Column(
+        modifier = modifier.fillMaxWidth(),
+        verticalArrangement = Arrangement.spacedBy(12.dp)
+    ) {
+        OutlinedTextField(
+            value = commandText,
+            onValueChange = onCommandChange,
+            label = { Text("Command (English or Hinglish)") },
+            modifier = Modifier.fillMaxWidth(),
+            enabled = !isBusy
+        )
+
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .horizontalScroll(rememberScrollState()),
+            horizontalArrangement = Arrangement.spacedBy(8.dp)
+        ) {
+            SAMPLE_COMMANDS.forEach { sample ->
+                AssistChip(
+                    onClick = { onCommandChange(sample) },
+                    label = { Text(sample, fontSize = 11.sp) }
+                )
+            }
+        }
+
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            horizontalArrangement = Arrangement.spacedBy(8.dp)
+        ) {
+            OutlinedButton(
+                onClick = onPickPhoto,
+                enabled = !isBusy,
+                modifier = Modifier.weight(1f)
+            ) {
+                Text("Pick Photo")
+            }
+            OutlinedButton(
+                onClick = onPickDocument,
+                enabled = !isBusy,
+                modifier = Modifier.weight(1f)
+            ) {
+                Text("Pick Document")
+            }
+        }
+
+        if (!selectedFileName.isNullOrBlank()) {
+            val kind = if (selectedIsImage) "Image" else "Document"
+            Text(
+                text = "Attached ($kind): $selectedFileName",
+                fontSize = 12.sp,
+                fontFamily = FontFamily.Monospace
+            )
+        }
+
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            horizontalArrangement = Arrangement.spacedBy(8.dp)
+        ) {
+            Button(
+                onClick = onRouteCommand,
+                enabled = !isBusy && commandText.isNotBlank(),
+                modifier = Modifier.weight(1f)
+            ) {
+                Text("Route Command")
+            }
+            if (canExecuteDispatchedSkill(routingResult)) {
+                Button(
+                    onClick = onRunExecutor,
+                    enabled = !isBusy,
+                    modifier = Modifier.weight(1f)
+                ) {
+                    Text("Run Executor")
+                }
+            }
+        }
+
+        Text(
+            text = "Action Chips (${fileKind.name}):",
+            fontSize = 12.sp,
+            fontWeight = FontWeight.SemiBold
+        )
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .horizontalScroll(rememberScrollState()),
+            horizontalArrangement = Arrangement.spacedBy(8.dp)
+        ) {
+            chips.forEach { action ->
+                AssistChip(
+                    onClick = { onActionChipClick(action) },
+                    enabled = !isBusy,
+                    label = { Text(action.label, fontSize = 11.sp) }
+                )
+            }
+        }
+
+        if (routingResult != null) {
+            RoutingDecisionCard(
+                routingResult = routingResult,
+                isBusy = isBusy,
+                onActionChipClick = onActionChipClick,
+                onOptionChipClick = onOptionChipClick
+            )
+        }
+
+        if (executionWarnings.isNotEmpty()) {
+            Card(
+                colors = CardDefaults.cardColors(containerColor = Color(0xFFFFF8E1)),
+                modifier = Modifier.fillMaxWidth()
+            ) {
+                Text(
+                    text = executionWarnings.joinToString("\n") { "Warning: $it" },
+                    color = Color(0xFF5D4037),
+                    fontSize = 12.sp,
+                    fontFamily = FontFamily.Monospace,
+                    modifier = Modifier.padding(10.dp)
+                )
+            }
+        }
+
+        if (!executionError.isNullOrBlank()) {
+            Text(
+                text = executionError,
+                fontSize = 12.sp,
+                fontFamily = FontFamily.Monospace,
+                color = MaterialTheme.colorScheme.error
+            )
+        }
+
+        if (executionPreview != null) {
+            Card(
+                colors = CardDefaults.cardColors(containerColor = Color(0xFF1E1E1E)),
+                modifier = Modifier.fillMaxWidth()
+            ) {
+                Text(
+                    text = executionPreview.summary,
+                    color = Color(0xFF81C784),
+                    fontSize = 12.sp,
+                    fontFamily = FontFamily.Monospace,
+                    modifier = Modifier.padding(10.dp)
+                )
+            }
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.spacedBy(8.dp)
+            ) {
+                Column(
+                    modifier = Modifier.weight(1f),
+                    horizontalAlignment = Alignment.CenterHorizontally
+                ) {
+                    Text("Before", fontSize = 12.sp, fontWeight = FontWeight.Medium)
+                    Spacer(modifier = Modifier.height(4.dp))
+                    Box(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .aspectRatio(1f)
+                            .background(Color.LightGray)
+                    ) {
+                        Image(
+                            bitmap = executionPreview.beforeBitmap.asImageBitmap(),
+                            contentDescription = "Before image",
+                            contentScale = ContentScale.Fit,
+                            modifier = Modifier.fillMaxWidth().aspectRatio(1f)
+                        )
+                    }
+                }
+                Column(
+                    modifier = Modifier.weight(1f),
+                    horizontalAlignment = Alignment.CenterHorizontally
+                ) {
+                    Text("After", fontSize = 12.sp, fontWeight = FontWeight.Medium)
+                    Spacer(modifier = Modifier.height(4.dp))
+                    Box(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .aspectRatio(1f)
+                            .background(Color.White)
+                    ) {
+                        Image(
+                            bitmap = executionPreview.afterBitmap.asImageBitmap(),
+                            contentDescription = "After image",
+                            contentScale = ContentScale.Fit,
+                            modifier = Modifier.fillMaxWidth().aspectRatio(1f)
+                        )
+                    }
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun RoutingDecisionCard(
+    routingResult: RoutingResult,
+    isBusy: Boolean,
+    onActionChipClick: (SuggestedAction) -> Unit,
+    onOptionChipClick: (String) -> Unit
+) {
+    val container = when (routingResult) {
+        is RoutingResult.Dispatch -> Color(0xFFE8F5E9)
+        is RoutingResult.NeedClarification -> Color(0xFFFFF8E1)
+        is RoutingResult.Unsupported -> Color(0xFFFFEBEE)
+        is RoutingResult.NoConfidentMatch -> MaterialTheme.colorScheme.surfaceVariant
+    }
+    val text = when (routingResult) {
+        is RoutingResult.Dispatch -> buildString {
+            appendLine("DISPATCH: ${routingResult.skillId}")
+            appendLine("Matched keyword: \"${routingResult.matchedKeyword}\"")
+            append("Slots: ${routingResult.slots}")
+        }
+        is RoutingResult.NeedClarification -> buildString {
+            appendLine("NEED CLARIFICATION${routingResult.skillId?.let { " ($it)" } ?: ""}")
+            appendLine("Question: ${routingResult.question}")
+            if (routingResult.missingSlots.isNotEmpty()) {
+                appendLine("Missing: ${routingResult.missingSlots.joinToString(", ")}")
+            }
+            if (routingResult.partialSlots.isNotEmpty()) {
+                append("Partial slots: ${routingResult.partialSlots}")
+            }
+        }
+        is RoutingResult.Unsupported -> buildString {
+            appendLine("UNSUPPORTED (${routingResult.capability.id})")
+            appendLine(routingResult.capability.userMessage)
+            append("Alternatives: ${routingResult.alternatives.joinToString(" | ")}")
+        }
+        is RoutingResult.NoConfidentMatch -> buildString {
+            appendLine("NO CONFIDENT MATCH")
+            append(routingResult.reason)
+        }
+    }
+
+    Card(
+        colors = CardDefaults.cardColors(containerColor = container),
+        modifier = Modifier.fillMaxWidth()
+    ) {
+        Column(
+            modifier = Modifier.padding(12.dp),
+            verticalArrangement = Arrangement.spacedBy(8.dp)
+        ) {
+            Text(
+                text = text,
+                color = Color(0xFF1A1A1A),
+                fontSize = 12.sp,
+                fontFamily = FontFamily.Monospace
+            )
+            if (routingResult is RoutingResult.NeedClarification) {
+                if (routingResult.suggestedActions.isNotEmpty()) {
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .horizontalScroll(rememberScrollState()),
+                        horizontalArrangement = Arrangement.spacedBy(8.dp)
+                    ) {
+                        routingResult.suggestedActions.forEach { action ->
+                            AssistChip(
+                                onClick = { onActionChipClick(action) },
+                                enabled = !isBusy,
+                                label = { Text(action.label, fontSize = 11.sp) }
+                            )
+                        }
+                    }
+                } else if (routingResult.options.isNotEmpty()) {
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .horizontalScroll(rememberScrollState()),
+                        horizontalArrangement = Arrangement.spacedBy(8.dp)
+                    ) {
+                        routingResult.options.forEach { opt ->
+                            AssistChip(
+                                onClick = { onOptionChipClick(opt) },
+                                enabled = !isBusy,
+                                label = { Text(opt, fontSize = 11.sp) }
+                            )
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
+data class CommandDispatchUiResult(
+    val preview: CommandExecutionPreview? = null,
+    val warnings: List<String> = emptyList(),
+    val error: String? = null,
+    val status: String
+)
+
+suspend fun executeDispatchedSkill(
+    context: Context,
+    imageUri: Uri?,
+    imageSelected: Boolean,
+    dispatch: RoutingResult.Dispatch,
+    passportSkill: PassportPhotoSkill,
+    segmenterEngine: ImageSegmenterEngine
+): CommandDispatchUiResult {
+    val dispatcher = if (imageUri != null && imageSelected) {
+        createImageSkillDispatcher(context, imageUri, passportSkill, segmenterEngine)
+    } else {
+        SkillDispatcher.Builder().build()
+    }
+    val output = dispatcher.dispatch(dispatch)
+    return when (val result = output.result) {
+        is SkillExecutionResult.Success -> {
+            val imageData = result.data as? ImageSkillOutput
+            CommandDispatchUiResult(
+                preview = imageData?.let {
+                    CommandExecutionPreview(
+                        beforeBitmap = it.beforePreviewBitmap,
+                        afterBitmap = it.afterBitmap,
+                        summary = it.summary
+                    )
+                },
+                warnings = output.warnings,
+                status = result.summary
+            )
+        }
+        is SkillExecutionResult.PartialFailure -> CommandDispatchUiResult(
+            warnings = output.warnings,
+            error = result.reason,
+            status = result.reason
+        )
+        is SkillExecutionResult.Unrecoverable -> CommandDispatchUiResult(
+            warnings = output.warnings,
+            error = result.userMessage,
+            status = result.userMessage
+        )
+    }
+}
