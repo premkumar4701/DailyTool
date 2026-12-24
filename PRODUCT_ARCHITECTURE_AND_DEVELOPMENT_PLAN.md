@@ -747,6 +747,14 @@ flowchart TD
      * **`>= 75%` of `CLEAR` commands handled without chips**
      * **Every vague (`AMBIGUOUS`) command reaches a question or chips**
      * **Routing latency:** **`< 50 ms`** (NFR-03; deterministic router + slot gate + chips, zero LLM).
+   * **Task 8 Sealed 40-Prompt Result (COMMIT `c5d3851`, READ-ONLY, `FileKind.UNKNOWN`, NO TUNING — SET IS NOW USED UP; Task 8 NOT marked done):**
+     * **Overall verdict: `FAIL` (2/4 criteria passed, 2/4 failed):**
+       * Wrong dispatches: **`2/40`** (`FAIL`, bar `<= 1`) — `#1`, `#11` dispatched `skill_resize_compress_photo` instead of `skill_create_passport_photo` (**0** wrong dispatches on vague/unsupported).
+       * `CLEAR` commands without chips: **`15/31` (`48.4%`)** (`FAIL`, bar `>= 75%`; `15/28` / `53.6%` excluding 3 scene-background prompts `#14`, `#24`, `#34` whose table labels conflict with unsupported-scene rules).
+       * Vague (`ask`) reaching question/chips: **`9/9` (`100%`)** (`PASS`, bar `100%`).
+       * Routing latency: **`avg 2.76 ms` / `max 42.73 ms`** cold JVM first call, warm `0.45–6.00 ms` (`PASS`, bar `< 50 ms`).
+     * Strict `PASS`: **`24/40`**. Failure buckets: 2 passport-vs-resize misses (`#1`, `#11`), 1 Hinglish `"se kam"` false-positive unsupported trigger (`#12`), 3 scene-background label mismatches (`#14`, `#24`, `#34`), 7 missing keyword/Hinglish synonyms (`#5`, `#8`, `#18`, `#25`, `#27`, `#33`, `#38`), 1 missing platform preset (`#2` WhatsApp), 2 paragraph-index extraction gaps (`#9` `"2nd para"`, `#29` `"opening para"`/`"sheet 1"`). Subtle slot misses on PASS rows: `#7`, `#17`, `#28`, `#37`.
+     * **Recount with corrected labels (for record only — `#14`, `#24`, `#34` unsupported/ask; `#2` ask accepted; `c5d3851` unchanged):** **`PASS 28/40`**, **`WRONG_DISPATCHES 2/40`** (`#1`, `#11` — still `FAIL` vs `<= 1`), **`CLEAR_NO_CHIPS 15/27 (55.6%)`** (still `FAIL` vs `>= 75%`), **`ASK_OR_UNSUP 13/13 (100%)`** (`PASS`).
    * **Fallback path:** If the 1.5B SLM + Task 8 ladder still misses `>= 90%` skill or `>= 75%` ambiguous, promote the **deterministic `SkillRegistry` keyword router + slot gate + UI action chips as the primary dispatch path**.
 9. [ ] **Implement `:core:modeldelivery` and `:core:storage`** (PAD listener, SAF `.gguf` importer with SHA-256 verification, `SessionCacheManager`, and direct `requery` FTS5 store with `AmountQueryNormalizer`).
 
