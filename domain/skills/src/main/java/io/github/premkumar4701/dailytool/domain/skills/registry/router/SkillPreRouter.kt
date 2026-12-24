@@ -1,6 +1,7 @@
 package io.github.premkumar4701.dailytool.domain.skills.registry.router
 
 import io.github.premkumar4701.dailytool.domain.skills.registry.SkillRegistry
+import io.github.premkumar4701.dailytool.domain.skills.registry.model.FileKind
 import io.github.premkumar4701.dailytool.domain.skills.registry.model.SkillDefinition
 import io.github.premkumar4701.dailytool.domain.skills.registry.model.UnsupportedCapability
 import io.github.premkumar4701.dailytool.domain.skills.registry.parser.FileSizeParseResult
@@ -16,7 +17,7 @@ object SkillPreRouter {
         "watermark", "daag", "nishan", "saaf"
     )
     private val GARMENT_CORROBORATORS = listOf(
-        "recolor", "dye", "garment", "shirt", "jacket", "blazer", "sweater", "coat",
+        "recolor", "recolour", "dye", "paint", "tint", "garment", "shirt", "jacket", "blazer", "sweater", "coat",
         "kurta", "dress", "clothes", "kapde", "kapda", "rang"
     )
 
@@ -28,17 +29,18 @@ object SkillPreRouter {
 
     fun route(
         rawPrompt: String,
+        fileType: FileKind = FileKind.UNKNOWN,
         intentClassifier: IntentClassifier? = null,
         minClassifierConfidence: Float = DEFAULT_MIN_CLASSIFIER_CONFIDENCE
     ): RoutingResult {
         val prompt = rawPrompt.trim()
         if (prompt.isEmpty()) {
-            return RoutingResult.NoConfidentMatch("Empty command")
+            return chipClarification(fileType, "What would you like to do with this file?")
         }
 
         val textTokens = TextNormalizer.normalizeToTokens(prompt)
         if (textTokens.isEmpty()) {
-            return RoutingResult.NoConfidentMatch("Command contained only filler or punctuation")
+            return chipClarification(fileType, "What would you like to do with this file?")
         }
         val normalizedText = textTokens.joinToString(" ")
 
@@ -84,7 +86,7 @@ object SkillPreRouter {
                     matchedKeyword = "explicit_spec"
                 )
             }
-            return handleNoMatch(prompt, normalizedText, intentClassifier, minClassifierConfidence)
+            return handleNoMatch(prompt, normalizedText, fileType, intentClassifier, minClassifierConfidence)
         }
 
         val maxLen = matches.maxOf { TextNormalizer.normalize(it.longestKeyword).length }
@@ -169,11 +171,12 @@ object SkillPreRouter {
     private fun handleNoMatch(
         rawPrompt: String,
         normalizedText: String,
+        fileType: FileKind,
         intentClassifier: IntentClassifier?,
         minClassifierConfidence: Float
     ): RoutingResult {
         if (intentClassifier == null) {
-            return RoutingResult.NoConfidentMatch("No confident skill keyword match")
+            return chipClarification(fileType, "I'm not sure which action you want. Choose an option:")
         }
 
         val prediction = intentClassifier.classify(normalizedText)
@@ -207,6 +210,15 @@ object SkillPreRouter {
             skill = targetSkill,
             extractedSlots = extracted,
             matchedKeyword = "classifier:${prediction.skillId}"
+        )
+    }
+
+    private fun chipClarification(fileType: FileKind, question: String): RoutingResult.NeedClarification {
+        val actions = SuggestedActions.forFileType(fileType)
+        return RoutingResult.NeedClarification(
+            question = question,
+            options = actions.map { it.label },
+            suggestedActions = actions
         )
     }
 

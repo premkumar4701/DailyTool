@@ -20,7 +20,19 @@ object UnsupportedCapabilityTable {
         UnsupportedCapability(
             id = "email_send",
             label = "Send email or share directly",
-            triggersEn = listOf("email", "send email", "mail this", "forward to", "send to hr"),
+            triggersEn = listOf(
+                "email",
+                "send email",
+                "send pdf",
+                "send file",
+                "send document",
+                "mail this",
+                "forward to",
+                "forward attachment",
+                "share via email",
+                "email attachment",
+                "send to hr"
+            ),
             triggersHinglish = listOf("email bhejo", "mail kar do", "bhej do"),
             userMessage = "DailyTool works completely offline and cannot send emails or upload files.",
             supportedAlternatives = listOf(
@@ -56,7 +68,21 @@ object UnsupportedCapabilityTable {
         UnsupportedCapability(
             id = "blurred_or_scene_background",
             label = "Blurred or custom-scene background",
-            triggersEn = listOf("blurred", "blur background", "bokeh", "portrait blur", "office background", "scenic background", "beach background"),
+            triggersEn = listOf(
+                "blurred",
+                "blur",
+                "blur background",
+                "portrait mode",
+                "bokeh",
+                "portrait blur",
+                "office background",
+                "scenic background",
+                "beach background",
+                "beach",
+                "sunset",
+                "mountain",
+                "custom scene"
+            ),
             triggersHinglish = listOf("background blur", "blur office", "peeche blur karo"),
             userMessage = "Blurred or AI-generated custom scene backgrounds are not supported; only solid background colors are available.",
             supportedAlternatives = listOf(

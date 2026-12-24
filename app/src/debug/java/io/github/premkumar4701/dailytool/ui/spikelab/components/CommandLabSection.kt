@@ -40,8 +40,11 @@ import androidx.compose.ui.unit.sp
 import io.github.premkumar4701.dailytool.core.common.SkillExecutionResult
 import io.github.premkumar4701.dailytool.domain.skills.PassportPhotoSkill
 import io.github.premkumar4701.dailytool.domain.skills.registry.SkillRegistry
+import io.github.premkumar4701.dailytool.domain.skills.registry.model.FileKind
 import io.github.premkumar4701.dailytool.domain.skills.registry.model.FitMode
+import io.github.premkumar4701.dailytool.domain.skills.registry.model.SuggestedAction
 import io.github.premkumar4701.dailytool.domain.skills.registry.router.RoutingResult
+import io.github.premkumar4701.dailytool.domain.skills.registry.router.SuggestedActions
 import io.github.premkumar4701.dailytool.domain.skills.registry.table.PassportPresetTable
 import io.github.premkumar4701.dailytool.engine.image.CanvasTransformTool
 import io.github.premkumar4701.dailytool.engine.image.ImageSegmenterEngine
@@ -86,9 +89,18 @@ fun CommandLabSection(
     onRouteCommand: () -> Unit,
     onPickPhoto: () -> Unit,
     onPickDocument: () -> Unit,
+    onActionChipClick: (SuggestedAction) -> Unit,
+    onOptionChipClick: (String) -> Unit,
     onRunExecutor: () -> Unit,
     modifier: Modifier = Modifier
 ) {
+    val fileKind = when {
+        selectedFileName == null -> FileKind.UNKNOWN
+        selectedIsImage -> FileKind.IMAGE
+        else -> FileKind.DOCUMENT
+    }
+    val chips = SuggestedActions.forFileType(fileKind)
+
     Column(
         modifier = modifier.fillMaxWidth(),
         verticalArrangement = Arrangement.spacedBy(12.dp)
@@ -166,8 +178,33 @@ fun CommandLabSection(
             }
         }
 
+        Text(
+            text = "Action Chips (${fileKind.name}):",
+            fontSize = 12.sp,
+            fontWeight = FontWeight.SemiBold
+        )
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .horizontalScroll(rememberScrollState()),
+            horizontalArrangement = Arrangement.spacedBy(8.dp)
+        ) {
+            chips.forEach { action ->
+                AssistChip(
+                    onClick = { onActionChipClick(action) },
+                    enabled = !isBusy,
+                    label = { Text(action.label, fontSize = 11.sp) }
+                )
+            }
+        }
+
         if (routingResult != null) {
-            RoutingDecisionCard(routingResult = routingResult)
+            RoutingDecisionCard(
+                routingResult = routingResult,
+                isBusy = isBusy,
+                onActionChipClick = onActionChipClick,
+                onOptionChipClick = onOptionChipClick
+            )
         }
 
         if (!executionError.isNullOrBlank()) {
@@ -242,7 +279,12 @@ fun CommandLabSection(
 }
 
 @Composable
-private fun RoutingDecisionCard(routingResult: RoutingResult) {
+private fun RoutingDecisionCard(
+    routingResult: RoutingResult,
+    isBusy: Boolean,
+    onActionChipClick: (SuggestedAction) -> Unit,
+    onOptionChipClick: (String) -> Unit
+) {
     val container = when (routingResult) {
         is RoutingResult.Dispatch -> Color(0xFFE8F5E9)
         is RoutingResult.NeedClarification -> Color(0xFFFFF8E1)
@@ -261,9 +303,6 @@ private fun RoutingDecisionCard(routingResult: RoutingResult) {
             if (routingResult.missingSlots.isNotEmpty()) {
                 appendLine("Missing: ${routingResult.missingSlots.joinToString(", ")}")
             }
-            if (routingResult.options.isNotEmpty()) {
-                appendLine("Options: ${routingResult.options.joinToString(" | ")}")
-            }
             if (routingResult.partialSlots.isNotEmpty()) {
                 append("Partial slots: ${routingResult.partialSlots}")
             }
@@ -274,7 +313,7 @@ private fun RoutingDecisionCard(routingResult: RoutingResult) {
             append("Alternatives: ${routingResult.alternatives.joinToString(" | ")}")
         }
         is RoutingResult.NoConfidentMatch -> buildString {
-            appendLine("NO CONFIDENT MATCH (would fall through to SLM)")
+            appendLine("NO CONFIDENT MATCH")
             append(routingResult.reason)
         }
     }
@@ -283,13 +322,50 @@ private fun RoutingDecisionCard(routingResult: RoutingResult) {
         colors = CardDefaults.cardColors(containerColor = container),
         modifier = Modifier.fillMaxWidth()
     ) {
-        Text(
-            text = text,
-            color = Color(0xFF1A1A1A),
-            fontSize = 12.sp,
-            fontFamily = FontFamily.Monospace,
-            modifier = Modifier.padding(12.dp)
-        )
+        Column(
+            modifier = Modifier.padding(12.dp),
+            verticalArrangement = Arrangement.spacedBy(8.dp)
+        ) {
+            Text(
+                text = text,
+                color = Color(0xFF1A1A1A),
+                fontSize = 12.sp,
+                fontFamily = FontFamily.Monospace
+            )
+            if (routingResult is RoutingResult.NeedClarification) {
+                if (routingResult.suggestedActions.isNotEmpty()) {
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .horizontalScroll(rememberScrollState()),
+                        horizontalArrangement = Arrangement.spacedBy(8.dp)
+                    ) {
+                        routingResult.suggestedActions.forEach { action ->
+                            AssistChip(
+                                onClick = { onActionChipClick(action) },
+                                enabled = !isBusy,
+                                label = { Text(action.label, fontSize = 11.sp) }
+                            )
+                        }
+                    }
+                } else if (routingResult.options.isNotEmpty()) {
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .horizontalScroll(rememberScrollState()),
+                        horizontalArrangement = Arrangement.spacedBy(8.dp)
+                    ) {
+                        routingResult.options.forEach { opt ->
+                            AssistChip(
+                                onClick = { onOptionChipClick(opt) },
+                                enabled = !isBusy,
+                                label = { Text(opt, fontSize = 11.sp) }
+                            )
+                        }
+                    }
+                }
+            }
+        }
     }
 }
 

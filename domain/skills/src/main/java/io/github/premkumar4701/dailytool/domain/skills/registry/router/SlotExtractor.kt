@@ -49,6 +49,7 @@ object SlotExtractor {
     private val COLOR_AFTER_BG_REGEX = Regex("""(?i)\b(?:background|backdrop|bg)\b(?:\s+(?:to|with|as|color|colour|is|:))?\s+(.+)$""")
     private val PAD_CUE_REGEX = Regex("""(?i)\bpad(?:ding|ded)?\b""")
     private val QUOTED_REPLACEMENT_REGEX = Regex(""""([^"]+)"""")
+    private val UNCLOSED_QUOTE_REPLACEMENT_REGEX = Regex("""(?i)\b(?:with|to)\s+"([^"]+)$""")
     private val COLON_REPLACEMENT_REGEX = Regex(
         """(?i)\b(?:with|to\s+read|changing\s+(?:the\s+)?text\s+to|to)\s*:\s*(.+)$"""
     )
@@ -70,6 +71,9 @@ object SlotExtractor {
         Regex("""(?i)\bregex\s+(?:for|matching)\s+(.+)$"""),
         Regex("""(?i)\bexact\s+(?:matches?|occurrences?)\s+(?:for|of)\s+(.+)$"""),
         Regex("""(?i)\b(?:occurrences?|references?)\s+(?:of|to)\s+(.+)$"""),
+        Regex("""(?i)\bsearch\s+(?:the\s+)?(?:document|doc|file|pdf)\s+for\s+(.+)$"""),
+        Regex("""(?i)\bis\s+there\s+(?:any\s+)?(.+?)\s+mentioned\b"""),
+        Regex("""(?i)\bcheck\s+(?:the\s+)?(.+?)\s+wording\b"""),
         Regex("""(?i)\bwhere\s+does\s+it\s+mention\s+(.+)$"""),
         Regex("""(?i)\b(?:check\s+for|look\s+up|locate|search\s+for|find|match)\s+(.+)$""")
     )
@@ -295,6 +299,10 @@ object SlotExtractor {
 
     fun extractReplacementText(prompt: String): String? {
         QUOTED_REPLACEMENT_REGEX.find(prompt)?.let { match ->
+            val text = match.groupValues[1].trim()
+            if (text.isNotEmpty()) return text
+        }
+        UNCLOSED_QUOTE_REPLACEMENT_REGEX.find(prompt)?.let { match ->
             val text = match.groupValues[1].trim()
             if (text.isNotEmpty()) return text
         }

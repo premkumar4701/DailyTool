@@ -46,8 +46,10 @@ import io.github.premkumar4701.dailytool.core.modeldelivery.ModelDeliveryManager
 import io.github.premkumar4701.dailytool.core.modeldelivery.SafModelImporter
 import io.github.premkumar4701.dailytool.core.modeldelivery.model.PadDeliveryState
 import io.github.premkumar4701.dailytool.domain.skills.PassportPhotoSkill
+import io.github.premkumar4701.dailytool.domain.skills.registry.model.FileKind
 import io.github.premkumar4701.dailytool.domain.skills.registry.router.RoutingResult
 import io.github.premkumar4701.dailytool.domain.skills.registry.router.SkillPreRouter
+import io.github.premkumar4701.dailytool.domain.skills.registry.router.SuggestedActions
 import io.github.premkumar4701.dailytool.engine.image.CanvasTransformTool
 import io.github.premkumar4701.dailytool.engine.image.ImageSegmenterEngine
 import io.github.premkumar4701.dailytool.engine.image.SyntheticPortraitGenerator
@@ -322,7 +324,12 @@ fun SpikeLabScreen(
                         onRouteCommand = {
                             commandExecutionPreview = null
                             commandExecutionError = null
-                            val routed = SkillPreRouter.route(commandText)
+                            val fileKind = when {
+                                commandFileName == null -> FileKind.UNKNOWN
+                                commandFileIsImage -> FileKind.IMAGE
+                                else -> FileKind.DOCUMENT
+                            }
+                            val routed = SkillPreRouter.route(commandText, fileType = fileKind)
                             commandRoutingResult = routed
                             statusText = when (routed) {
                                 is RoutingResult.Dispatch -> "Routed -> Dispatch (${routed.skillId})"
@@ -340,6 +347,30 @@ fun SpikeLabScreen(
                                     "application/vnd.openxmlformats-officedocument.wordprocessingml.document"
                                 )
                             )
+                        },
+                        onActionChipClick = { action ->
+                            commandExecutionPreview = null
+                            commandExecutionError = null
+                            val started = SuggestedActions.startSkill(action.skillId, commandText)
+                            commandRoutingResult = started
+                            statusText = "Chip -> ${action.label}"
+                        },
+                        onOptionChipClick = { option ->
+                            val updated = if (commandText.isBlank()) option else "$commandText $option"
+                            commandText = updated
+                            val skillId = (commandRoutingResult as? RoutingResult.NeedClarification)?.skillId
+                            val next = if (skillId != null) {
+                                SuggestedActions.startSkill(skillId, updated)
+                            } else {
+                                val fileKind = when {
+                                    commandFileName == null -> FileKind.UNKNOWN
+                                    commandFileIsImage -> FileKind.IMAGE
+                                    else -> FileKind.DOCUMENT
+                                }
+                                SkillPreRouter.route(updated, fileType = fileKind)
+                            }
+                            commandRoutingResult = next
+                            statusText = "Option -> $option"
                         },
                         onRunExecutor = {
                             val dispatch = commandRoutingResult as? RoutingResult.Dispatch ?: return@CommandLabSection

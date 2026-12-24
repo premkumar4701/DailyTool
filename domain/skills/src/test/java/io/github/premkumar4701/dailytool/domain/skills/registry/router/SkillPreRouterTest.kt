@@ -69,7 +69,9 @@ class SkillPreRouterTest {
     @Test
     fun `weak keywords require corroboration`() {
         val topAmbiguous = SkillPreRouter.route("make it look better yaar, especially the top part")
-        assertTrue("Expected NoConfidentMatch, got $topAmbiguous", topAmbiguous is RoutingResult.NoConfidentMatch)
+        assertTrue("Expected NeedClarification with chips, got $topAmbiguous", topAmbiguous is RoutingResult.NeedClarification)
+        assertTrue((topAmbiguous as RoutingResult.NeedClarification).skillId == null)
+        assertTrue(topAmbiguous.suggestedActions.isNotEmpty())
 
         val topCorroborated = SkillPreRouter.route("make my top maroon instead of grey")
         assertTrue("Expected Dispatch, got $topCorroborated", topCorroborated is RoutingResult.Dispatch)
@@ -77,7 +79,9 @@ class SkillPreRouterTest {
         assertEquals("#800000", topCorroborated.slots["target_color"])
 
         val spotUnrelated = SkillPreRouter.route("nice spot near the window")
-        assertTrue("Expected NoConfidentMatch, got $spotUnrelated", spotUnrelated is RoutingResult.NoConfidentMatch)
+        assertTrue("Expected NeedClarification with chips, got $spotUnrelated", spotUnrelated is RoutingResult.NeedClarification)
+        assertTrue((spotUnrelated as RoutingResult.NeedClarification).skillId == null)
+        assertTrue(spotUnrelated.suggestedActions.isNotEmpty())
 
         val spotCorroborated = SkillPreRouter.route("fix the spot at coords 210 640 255 685")
         assertTrue("Expected Dispatch, got $spotCorroborated", spotCorroborated is RoutingResult.Dispatch)
@@ -227,9 +231,9 @@ class SkillPreRouterTest {
                 )
             )
         )
-        val routed = SkillPreRouter.route("pls give me the gist of this file", intentClassifier = highConfidence)
+        val routed = SkillPreRouter.route("pls give me the main takeaway here", intentClassifier = highConfidence)
         assertEquals(1, highConfidence.callCount)
-        assertEquals("give me gist of file", highConfidence.lastNormalizedText)
+        assertEquals("give me main takeaway here", highConfidence.lastNormalizedText)
         assertTrue("Expected Dispatch via classifier, got $routed", routed is RoutingResult.Dispatch)
         assertEquals(SkillRegistry.ID_SUMMARIZE_DOCUMENT, (routed as RoutingResult.Dispatch).skillId)
 

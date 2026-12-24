@@ -1,6 +1,7 @@
 package io.github.premkumar4701.dailytool.domain.skills.registry.router
 
 import io.github.premkumar4701.dailytool.domain.skills.registry.model.IntentPrediction
+import io.github.premkumar4701.dailytool.domain.skills.registry.model.SuggestedAction
 import io.github.premkumar4701.dailytool.domain.skills.registry.model.UnsupportedCapability
 
 sealed interface RoutingResult {
@@ -15,7 +16,8 @@ sealed interface RoutingResult {
         val options: List<String>,
         val skillId: String? = null,
         val missingSlots: List<String> = emptyList(),
-        val partialSlots: Map<String, Any?> = emptyMap()
+        val partialSlots: Map<String, Any?> = emptyMap(),
+        val suggestedActions: List<SuggestedAction> = emptyList()
     ) : RoutingResult
 
     data class Unsupported(
