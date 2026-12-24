@@ -166,6 +166,7 @@ object SkillRegistry {
             "passport pic",
             "passport picture",
             "passport size",
+            "visa",
             "visa photo",
             "visa pic",
             "visa picture",
@@ -173,8 +174,13 @@ object SkillRegistry {
             "id pic",
             "id picture",
             "headshot",
+            "biometric",
             "biometric photo",
-            "stamp size"
+            "stamp size",
+            "embassy",
+            "consulate",
+            "govt portal",
+            "government portal"
         ),
         keywordsHinglish = listOf(
             "passport banao",
@@ -184,6 +190,7 @@ object SkillRegistry {
             "id photo banao",
             "size photo"
         ),
+        weakKeywords = listOf("portal", "govt", "government", "application"),
         slots = listOf(
             SlotDefinition(
                 name = "preset_id",
@@ -266,11 +273,18 @@ object SkillRegistry {
             "garment",
             "shirt",
             "t-shirt",
+            "hoodie",
+            "hoody",
+            "sweatshirt",
+            "pullover",
             "jacket",
             "blazer",
             "sweater",
             "coat",
             "kurta",
+            "kurti",
+            "saree",
+            "sari",
             "dress",
             "clothes",
             "dye"
@@ -284,9 +298,10 @@ object SkillRegistry {
             "color badlo",
             "colour badlo",
             "shirt ko",
-            "kurta ko"
+            "kurta ko",
+            "kurti ko"
         ),
-        weakKeywords = listOf("top", "paint", "tint"),
+        weakKeywords = listOf("top", "paint", "tint", "shade"),
         slots = listOf(
             SlotDefinition(
                 name = "target_color",
@@ -386,6 +401,10 @@ object SkillRegistry {
             "blemish",
             "pimple",
             "scratch",
+            "speck",
+            "stain",
+            "mole",
+            "scar",
             "dust spot",
             "watermark",
             "erase",
@@ -401,9 +420,11 @@ object SkillRegistry {
             "scratch hatao",
             "nishan hatao",
             "spot saaf karo",
-            "clean karo"
+            "clean karo",
+            "dabba",
+            "mitao"
         ),
-        weakKeywords = listOf("spot"),
+        weakKeywords = listOf("spot", "dot", "mark"),
         slots = listOf(
             SlotDefinition(
                 name = "bounding_box",
@@ -436,6 +457,7 @@ object SkillRegistry {
             "summary",
             "overview",
             "breakdown",
+            "break down",
             "bullet",
             "bullets",
             "tldr",
@@ -471,6 +493,14 @@ object SkillRegistry {
                 defaultValue = null,
                 description = "Optional section or clause heading to focus the summary on.",
                 llmVisible = true
+            ),
+            SlotDefinition(
+                name = "page_range",
+                type = SlotType.STRING,
+                required = false,
+                defaultValue = null,
+                description = "Optional page range extracted by Kotlin (e.g., '1-3').",
+                llmVisible = false
             )
         ),
         unsupportedNotes = listOf(
@@ -493,6 +523,11 @@ object SkillRegistry {
         keywordsEn = listOf(
             "search",
             "find",
+            "ctrl f",
+            "count",
+            "occurrences",
+            "how many times",
+            "show every line",
             "look up",
             "locate",
             "where does it mention",

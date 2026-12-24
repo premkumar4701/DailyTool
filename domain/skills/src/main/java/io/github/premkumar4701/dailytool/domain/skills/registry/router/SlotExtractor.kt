@@ -31,18 +31,21 @@ object SlotExtractor {
         """(?i)\bx1\s*=\s*(\d+)\s*,?\s*y1\s*=\s*(\d+)\s*,?\s*x2\s*=\s*(\d+)\s*,?\s*y2\s*=\s*(\d+)\b"""
     )
     private val FOUR_NUM_BOX_REGEX = Regex(
-        """(?i)(?:\[\s*(\d+)\s*,\s*(\d+)\s*,\s*(\d+)\s*,\s*(\d+)\s*\]|(?:box|coords?|coordinates|rectangle|at)\s+(\d+)[\s,]+(\d+)[\s,]+(\d+)[\s,]+(\d+)\b)"""
+        """(?i)(?:\[\s*(\d+)\s*,\s*(\d+)\s*,\s*(\d+)\s*,\s*(\d+)\s*\]|(?:box|coords?|coordinates|rectangle|at)\s+(\d+)[\s,]+(\d+)[\s,]+(\d+)[\s,]+(\d+)\b|(?<!\w)(\d+)\s*,\s*(\d+)\s*,\s*(\d+)\s*,\s*(\d+)(?!\w))"""
     )
 
     private val PARAGRAPH_NUM_REGEX = Regex("""(?i)\b(?:paragraph|para)\s*#?\s*(\d+)\b""")
+    private val NUMERIC_ORDINAL_PARA_REGEX = Regex("""(?i)\b(\d+)(?:st|nd|rd|th)\s+(?:paragraph|para)\b""")
     private val ORDINAL_WORDS = mapOf(
-        "first" to 1, "second" to 2, "third" to 3, "fourth" to 4, "fifth" to 5,
+        "opening" to 1, "initial" to 1, "first" to 1, "second" to 2, "third" to 3, "fourth" to 4, "fifth" to 5,
         "sixth" to 6, "seventh" to 7, "eighth" to 8, "ninth" to 9, "tenth" to 10
     )
     private val ORDINAL_PARA_REGEX = Regex(
-        """(?i)\b(first|second|third|fourth|fifth|sixth|seventh|eighth|ninth|tenth)\s+(?:paragraph|para)\b"""
+        """(?i)\b(opening|initial|first|second|third|fourth|fifth|sixth|seventh|eighth|ninth|tenth)\s+(?:paragraph|para)\b"""
     )
-    private val PAGE_NUM_REGEX = Regex("""(?i)\b(?:page|pg)\s*#?\s*(\d+)\b""")
+    private val LAST_PARA_REGEX = Regex("""(?i)\b(last|final|closing)\s+(?:paragraph|para)\b""")
+    private val PAGE_NUM_REGEX = Regex("""(?i)\b(?:page|pg|sheet|slide)\s*#?\s*(\d+)\b""")
+    private val PAGE_RANGE_REGEX = Regex("""(?i)\bpages?\s*(\d+)\s*(?:to|-|–|through)\s*(\d+)\b""")
 
     private val BACKGROUND_CUE_REGEX = Regex("""(?i)\b(?:background|backdrop|bg)\b""")
     private val COLOR_BEFORE_BG_REGEX = Regex("""(?i)(.+?)\s+\b(?:background|backdrop|bg)\b""")
@@ -56,9 +59,11 @@ object SlotExtractor {
 
     private val DETAILED_REGEX = Regex("""(?i)\b(detailed|comprehensive|in\s+detail|detail\s+mein|breakdown|thorough)\b""")
     private val FOCUS_SECTION_PATTERNS = listOf(
-        Regex("""(?i)\bfocus(?:ing)?\s+on\s+(?:the\s+)?([a-z0-9 &_-]+?)(?:\s+(?:section|clause|part))?(?:[.,!?]|$)"""),
-        Regex("""(?i)\b(?:of|for)\s+(?:the\s+)?([a-z0-9 &_-]+?)\s+(?:section|clause)\b"""),
-        Regex("""(?i)\bsummari[sz]e\s+(?:the\s+)?([a-z0-9 &_-]+?)(?:\s+(?:section|clause))?\s+(?:in\s+detail|briefly)\b""")
+        Regex("""(?i)\bfocus(?:ing)?\s+on\s+(?:the\s+)?([a-z0-9 &_-]+?)(?:\s+(?:section|clause|part|chapter))?(?:[.,!?]|$)"""),
+        Regex("""(?i)\bof\s+(?:the\s+)?([a-z0-9 &_-]+?)\s+(?:section|clause|part|chapter)\b"""),
+        Regex("""(?i)\bfor\s+(?:the\s+)?([a-z0-9 &_-]+?)\s+(?:section|clause|part|chapter)\b"""),
+        Regex("""(?i)\bsummari[sz]e\s+(?:the\s+)?([a-z0-9 &_-]+?)(?:\s+(?:section|clause|part))?\s+(?:in\s+detail|briefly)\b"""),
+        Regex("""(?i)\b(?:gist|summary|saransh|recap)\s+(?:dedo|do|batao)\s+([a-z0-9 &_-]+?)\s+ka\b""")
     )
     private val GENERIC_WHOLE_DOC_PHRASES = setOf(
         "this document", "the document", "this file", "the file",
@@ -70,6 +75,10 @@ object SlotExtractor {
     private val SEARCH_QUERY_PATTERNS = listOf(
         Regex("""(?i)\bregex\s+(?:for|matching)\s+(.+)$"""),
         Regex("""(?i)\bexact\s+(?:matches?|occurrences?)\s+(?:for|of)\s+(.+)$"""),
+        Regex("""(?i)\b(?:ctrl\s*\+?\s*f)\s+(?:for\s+)?(.+)$"""),
+        Regex("""(?i)\b(?:how\s+many\s+times)\s+(.+?)(?:\s+(?:shows?\s+up|appears?|occurs?))?[?.!]*$"""),
+        Regex("""(?i)\b(?:show\s+)?(?:every|all)\s+lines?\s+(?:with|containing)\s+(.+)$"""),
+        Regex("""(?i)\b(?:any\s+)?mentions?\s+of\s+(.+)$"""),
         Regex("""(?i)\b(?:occurrences?|references?)\s+(?:of|to)\s+(.+)$"""),
         Regex("""(?i)\bsearch\s+(?:the\s+)?(?:document|doc|file|pdf)\s+for\s+(.+)$"""),
         Regex("""(?i)\bis\s+there\s+(?:any\s+)?(.+?)\s+mentioned\b"""),
@@ -77,8 +86,11 @@ object SlotExtractor {
         Regex("""(?i)\bwhere\s+does\s+it\s+mention\s+(.+)$"""),
         Regex("""(?i)\b(?:check\s+for|look\s+up|locate|search\s+for|find|match)\s+(.+)$""")
     )
+    private val SEARCH_LEADING_NOISE = Regex(
+        """(?i)^(?:any\s+mention\s+of|mentions?\s+of|every\s+line\s+with|lines?\s+with|lines?\s+containing|how\s+many\s+times|occurrences?\s+of)\s+"""
+    )
     private val SEARCH_TRAILING_NOISE = Regex(
-        """(?i)\s+(?:in\s+(?:this|the)\s+(?:contract|document|doc|file|pdf))\s*[?.!]*$"""
+        """(?i)\s+(?:shows?\s+up|appears?|in\s+(?:this|the)\s+(?:contract|document|doc|file|pdf))\s*[?.!]*$"""
     )
 
     fun extract(skill: SkillDefinition, prompt: String): Map<String, Any?> {
@@ -157,6 +169,7 @@ object SlotExtractor {
     private fun extractSummarize(prompt: String, slots: MutableMap<String, Any?>) {
         slots["depth"] = if (DETAILED_REGEX.containsMatchIn(prompt)) "detailed" else "brief"
         extractFocusSection(prompt)?.let { slots["focus_section"] = it }
+        extractPageRange(prompt)?.let { slots["page_range"] = it }
     }
 
     private fun extractSearch(prompt: String, slots: MutableMap<String, Any?>) {
@@ -282,20 +295,28 @@ object SlotExtractor {
             if (bracketGroup.size == 4) return bracketGroup
             val keywordGroup = (5..8).mapNotNull { match.groupValues[it].toIntOrNull() }
             if (keywordGroup.size == 4) return keywordGroup
+            val commaGroup = (9..12).mapNotNull { match.groupValues[it].toIntOrNull() }
+            if (commaGroup.size == 4) return commaGroup
         }
         return null
     }
 
     fun extractParagraphNumber(prompt: String): Int? {
         PARAGRAPH_NUM_REGEX.find(prompt)?.let { return it.groupValues[1].toIntOrNull() }
+        NUMERIC_ORDINAL_PARA_REGEX.find(prompt)?.let { return it.groupValues[1].toIntOrNull() }
         ORDINAL_PARA_REGEX.find(prompt)?.let { match ->
             return ORDINAL_WORDS[match.groupValues[1].lowercase()]
         }
         return null
     }
 
+    fun isLastParagraphReference(prompt: String): Boolean = LAST_PARA_REGEX.containsMatchIn(prompt)
+
     fun extractPageNumber(prompt: String): Int? =
         PAGE_NUM_REGEX.find(prompt)?.groupValues?.get(1)?.toIntOrNull()
+
+    fun extractPageRange(prompt: String): String? =
+        PAGE_RANGE_REGEX.find(prompt)?.let { "${it.groupValues[1]}-${it.groupValues[2]}" }
 
     fun extractReplacementText(prompt: String): String? {
         QUOTED_REPLACEMENT_REGEX.find(prompt)?.let { match ->
@@ -327,6 +348,7 @@ object SlotExtractor {
         for (pattern in SEARCH_QUERY_PATTERNS) {
             val candidate = pattern.find(prompt)?.groupValues?.get(1) ?: continue
             val cleaned = candidate
+                .replace(SEARCH_LEADING_NOISE, "")
                 .replace(SEARCH_TRAILING_NOISE, "")
                 .trim()
                 .trimEnd('?', '.', '!')

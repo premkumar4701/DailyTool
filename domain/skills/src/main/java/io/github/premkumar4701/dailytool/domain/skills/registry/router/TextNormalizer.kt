@@ -23,6 +23,9 @@ object TextNormalizer {
         listOf("batado") to listOf("batao"),
         listOf("bana", "do") to listOf("banao"),
         listOf("banado") to listOf("banao"),
+        listOf("mita", "do") to listOf("mitao"),
+        listOf("mitado") to listOf("mitao"),
+        listOf("de", "do") to listOf("dedo"),
         listOf("dhundo") to listOf("dhoondo"),
         listOf("chhota") to listOf("chota")
     )

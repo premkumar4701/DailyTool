@@ -100,23 +100,22 @@ class SkillPreRouterTest {
     }
 
     @Test
-    fun `explicit specs beat presets on passport-like commands without country`() {
+    fun `passport-like commands without country ask for country instead of generic resize`() {
         val withSizeAndKb = SkillPreRouter.route("Format my headshot as a 600x600 square ID photo with a white background under 240 KB")
-        assertTrue("Expected Dispatch(resize_compress), got $withSizeAndKb", withSizeAndKb is RoutingResult.Dispatch)
-        val d1 = withSizeAndKb as RoutingResult.Dispatch
-        assertEquals(SkillRegistry.ID_RESIZE_COMPRESS_PHOTO, d1.skillId)
-        assertEquals("600px", d1.slots["width"])
-        assertEquals("600px", d1.slots["height"])
-        assertEquals(240, d1.slots["max_kb"])
-        assertEquals("#FFFFFF", d1.slots["background_color"])
+        assertTrue("Expected NeedClarification(passport), got $withSizeAndKb", withSizeAndKb is RoutingResult.NeedClarification)
+        val c1 = withSizeAndKb as RoutingResult.NeedClarification
+        assertEquals(SkillRegistry.ID_PASSPORT_PHOTO, c1.skillId)
+        assertEquals(PassportPresetTable.ALL_IDS, c1.options)
+        assertEquals("#FFFFFF", c1.partialSlots["background_color"])
+        assertEquals(240, c1.partialSlots["max_kb"])
 
         val withRatioAndKb = SkillPreRouter.route("Convert this portrait into a 1:1 visa picture, max 200 KB, white background")
-        assertTrue("Expected Dispatch(resize_compress), got $withRatioAndKb", withRatioAndKb is RoutingResult.Dispatch)
-        val d2 = withRatioAndKb as RoutingResult.Dispatch
-        assertEquals(SkillRegistry.ID_RESIZE_COMPRESS_PHOTO, d2.skillId)
-        assertEquals("1:1", d2.slots["aspect_ratio"])
-        assertEquals(200, d2.slots["max_kb"])
-        assertEquals("#FFFFFF", d2.slots["background_color"])
+        assertTrue("Expected NeedClarification(passport), got $withRatioAndKb", withRatioAndKb is RoutingResult.NeedClarification)
+        val c2 = withRatioAndKb as RoutingResult.NeedClarification
+        assertEquals(SkillRegistry.ID_PASSPORT_PHOTO, c2.skillId)
+        assertEquals(PassportPresetTable.ALL_IDS, c2.options)
+        assertEquals("#FFFFFF", c2.partialSlots["background_color"])
+        assertEquals(200, c2.partialSlots["max_kb"])
 
         val neitherSpecNorCountry = SkillPreRouter.route("make this a passport photo")
         assertTrue("Expected NeedClarification, got $neitherSpecNorCountry", neitherSpecNorCountry is RoutingResult.NeedClarification)
@@ -270,12 +269,15 @@ class SkillPreRouterTest {
         assertFalse("background_color must be absent when not requested", dNoSeg.slots.containsKey("background_color"))
 
         val withSeg = SkillPreRouter.route("120x120 with white background")
-        assertTrue("Expected Dispatch, got $withSeg", withSeg is RoutingResult.Dispatch)
-        val dWithSeg = withSeg as RoutingResult.Dispatch
-        assertEquals(SkillRegistry.ID_RESIZE_COMPRESS_PHOTO, dWithSeg.skillId)
-        assertEquals("120px", dWithSeg.slots["width"])
-        assertEquals("120px", dWithSeg.slots["height"])
-        assertEquals("#FFFFFF", dWithSeg.slots["background_color"])
+        assertTrue("Expected NeedClarification with confirmation chips, got $withSeg", withSeg is RoutingResult.NeedClarification)
+        val cWithSeg = withSeg as RoutingResult.NeedClarification
+        assertEquals("120px", cWithSeg.partialSlots["width"])
+        assertEquals("120px", cWithSeg.partialSlots["height"])
+        assertEquals("#FFFFFF", cWithSeg.partialSlots["background_color"])
+        assertEquals(
+            listOf(SkillRegistry.ID_RESIZE_COMPRESS_PHOTO, SkillRegistry.ID_PASSPORT_PHOTO),
+            cWithSeg.suggestedActions.map { it.skillId }
+        )
     }
 
     @Test

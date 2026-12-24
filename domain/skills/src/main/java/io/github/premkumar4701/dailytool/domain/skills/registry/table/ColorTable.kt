@@ -32,6 +32,7 @@ object ColorTable {
         "pure white" to "#FFFFFF",
         "off white" to "#FAF9F6",
         "off-white" to "#FAF9F6",
+        "offwhite" to "#FAF9F6",
         "ivory" to "#FFFFF0",
         "cream" to "#FFFDD0",
         "light blue" to "#ADD8E6",

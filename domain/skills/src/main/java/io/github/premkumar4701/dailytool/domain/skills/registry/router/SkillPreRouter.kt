@@ -3,6 +3,7 @@ package io.github.premkumar4701.dailytool.domain.skills.registry.router
 import io.github.premkumar4701.dailytool.domain.skills.registry.SkillRegistry
 import io.github.premkumar4701.dailytool.domain.skills.registry.model.FileKind
 import io.github.premkumar4701.dailytool.domain.skills.registry.model.SkillDefinition
+import io.github.premkumar4701.dailytool.domain.skills.registry.model.SuggestedAction
 import io.github.premkumar4701.dailytool.domain.skills.registry.model.UnsupportedCapability
 import io.github.premkumar4701.dailytool.domain.skills.registry.parser.FileSizeParseResult
 import io.github.premkumar4701.dailytool.domain.skills.registry.parser.FileSizeParser
@@ -13,18 +14,32 @@ object SkillPreRouter {
     const val DEFAULT_MIN_CLASSIFIER_CONFIDENCE = 0.6f
 
     private val BLEMISH_CORROBORATORS = listOf(
-        "blemish", "pimple", "scratch", "dust", "erase", "clean up", "clean karo",
-        "watermark", "daag", "nishan", "saaf"
+        "blemish", "pimple", "scratch", "speck", "stain", "mole", "scar", "dust",
+        "erase", "clean up", "clean karo", "wipe", "clear", "remove", "watermark",
+        "daag", "nishan", "saaf", "dabba", "mitao", "hatao"
     )
     private val GARMENT_CORROBORATORS = listOf(
-        "recolor", "recolour", "dye", "garment", "shirt", "jacket", "blazer", "sweater", "coat",
-        "kurta", "dress", "clothes", "kapde", "kapda", "rang"
+        "recolor", "recolour", "dye", "garment", "shirt", "hoodie", "hoody", "sweatshirt",
+        "pullover", "jacket", "blazer", "sweater", "coat", "kurta", "kurti", "saree", "sari",
+        "dress", "clothes", "kapde", "kapda", "rang"
     )
     private val BG_ACTION_CORROBORATORS = listOf(
         "remove", "replace", "change", "put", "set", "make", "add", "give", "badlo", "hatao"
     )
+    private val PASSPORT_CORROBORATORS = listOf(
+        "photo", "pic", "picture", "headshot", "portrait", "visa", "passport", "id"
+    )
     private val VAGUE_SEARCH_QUERY_PREFIXES = listOf(
         "way to", "ways to", "thing", "problem", "issue", "this", "that", "it"
+    )
+    private val BOX_VERB_CORROBORATORS = listOf(
+        "remove", "erase", "clean", "wipe", "clear", "hatao", "mitao", "saaf", "dabba"
+    )
+    private val AMOUNT_MARKERS = Regex(
+        """(?i)(?:₹|\$|\b(?:rs|inr|usd|eur|gbp|amount|amounts|price|prices|invoice|cost|salary|value|greater\s+than|less\s+than|more\s+than)\b)"""
+    )
+    private val STRONG_PASSPORT_CUES = listOf(
+        "portal", "embassy", "consulate", "govt", "government", "visa", "passport", "biometric", "id photo", "id pic", "id picture"
     )
 
     private data class SkillMatch(
@@ -50,10 +65,31 @@ object SkillPreRouter {
         }
         val normalizedText = textTokens.joinToString(" ")
 
-        findUnsupportedMatch(prompt, textTokens)?.let { capability ->
+        // Parse dimensions and file sizes BEFORE unsupported checks so "300 kb se kam" is not mistaken for amount range.
+        val parsedSize = FileSizeParser.parse(prompt)
+        val hasDimensionOrSize = SlotExtractor.extractExplicitDimensions(prompt) != null ||
+            SlotExtractor.extractAspectRatio(prompt) != null ||
+            parsedSize is FileSizeParseResult.Max ||
+            parsedSize is FileSizeParseResult.Range
+
+        findUnsupportedMatch(prompt, textTokens, parsedSize, hasDimensionOrSize)?.let { capability ->
             return RoutingResult.Unsupported(
                 capability = capability,
                 alternatives = capability.supportedAlternatives
+            )
+        }
+
+        // Four coordinates (or x1= y1= x2= y2=) plus a remove/erase/clean verb routes to blemish inpainting.
+        val extractedBox = SlotExtractor.extractBoundingBox(prompt)
+        if (extractedBox != null &&
+            fileType != FileKind.DOCUMENT &&
+            BOX_VERB_CORROBORATORS.any { TextNormalizer.containsPhrase(textTokens, it) }
+        ) {
+            return evaluateWithUnusedCheck(
+                skill = SkillRegistry.INPAINT_BLEMISH,
+                prompt = prompt,
+                extractedSlots = mapOf("bounding_box" to extractedBox),
+                matchedKeyword = "box+verb"
             )
         }
 
@@ -64,7 +100,7 @@ object SkillPreRouter {
             val weakHits = if (strongHits.isEmpty()) {
                 skill.weakKeywords.filter { keyword ->
                     TextNormalizer.containsPhrase(textTokens, keyword) &&
-                        isWeakKeywordCorroborated(skill, prompt, textTokens, fileType)
+                        isWeakKeywordCorroborated(skill, prompt, textTokens, fileType, hasDimensionOrSize)
                 }
             } else {
                 emptyList()
@@ -88,12 +124,10 @@ object SkillPreRouter {
                 if (!isSupportedForFileKind(SkillRegistry.RESIZE_COMPRESS_PHOTO, fileType)) {
                     return fileKindMismatch(SkillRegistry.RESIZE_COMPRESS_PHOTO, fileType)
                 }
-                return evaluateWithUnusedCheck(
-                    skill = SkillRegistry.RESIZE_COMPRESS_PHOTO,
-                    prompt = prompt,
-                    extractedSlots = resizeSlots,
-                    matchedKeyword = "explicit_spec"
-                )
+                if (intentClassifier != null) {
+                    return handleNoMatch(prompt, normalizedText, fileType, intentClassifier, minClassifierConfidence)
+                }
+                return explicitSpecConfirmation(resizeSlots)
             }
             return handleNoMatch(prompt, normalizedText, fileType, intentClassifier, minClassifierConfidence)
         }
@@ -109,9 +143,11 @@ object SkillPreRouter {
             if (byCount.size == 1) {
                 byCount.first()
             } else {
+                val actions = byCount.map { SuggestedAction(it.skill.id, it.skill.displayName) }
                 return RoutingResult.NeedClarification(
                     question = "Which action would you like to perform?",
-                    options = byCount.map { it.skill.displayName }
+                    options = actions.map { it.label },
+                    suggestedActions = actions
                 )
             }
         }
@@ -120,24 +156,9 @@ object SkillPreRouter {
             return fileKindMismatch(winner.skill, fileType)
         }
 
-        // Explicit specs beat presets: passport-like commands with size/ratio/KB but no country route to resize/compress.
+        // Passport-like cues always stay on skill_create_passport_photo (never downgrade to generic resize).
         if (winner.skill.id == SkillRegistry.ID_PASSPORT_PHOTO) {
             val passportSlots = SlotExtractor.extract(winner.skill, prompt)
-            if (passportSlots["preset_id"] == null) {
-                val resizeSlots = SlotExtractor.extract(SkillRegistry.RESIZE_COMPRESS_PHOTO, prompt)
-                val hasExplicitSpec = resizeSlots.containsKey("width") ||
-                    resizeSlots.containsKey("height") ||
-                    resizeSlots.containsKey("aspect_ratio") ||
-                    resizeSlots.containsKey("max_kb")
-                if (hasExplicitSpec) {
-                    return evaluateWithUnusedCheck(
-                        skill = SkillRegistry.RESIZE_COMPRESS_PHOTO,
-                        prompt = prompt,
-                        extractedSlots = resizeSlots,
-                        matchedKeyword = winner.longestKeyword
-                    )
-                }
-            }
             return evaluateWithUnusedCheck(
                 skill = winner.skill,
                 prompt = prompt,
@@ -152,6 +173,33 @@ object SkillPreRouter {
             prompt = prompt,
             extractedSlots = extractedSlots,
             matchedKeyword = winner.longestKeyword
+        )
+    }
+
+    private fun explicitSpecConfirmation(resizeSlots: Map<String, Any?>): RoutingResult.NeedClarification {
+        val parts = mutableListOf<String>()
+        val w = resizeSlots["width"] as? String
+        val h = resizeSlots["height"] as? String
+        val ratio = resizeSlots["aspect_ratio"] as? String
+        val maxKb = resizeSlots["max_kb"] as? Int
+        when {
+            w != null && h != null -> parts += "to ${w.removeSuffix("px")}x${h.removeSuffix("px")}"
+            ratio != null -> parts += "to $ratio"
+        }
+        if (maxKb != null) {
+            parts += "under $maxKb KB"
+        }
+        val resizeLabel = if (parts.isEmpty()) "Resize / Compress" else "Resize ${parts.joinToString(", ")}"
+        val passportLabel = "Make a passport photo"
+        val actions = listOf(
+            SuggestedAction(SkillRegistry.ID_RESIZE_COMPRESS_PHOTO, resizeLabel),
+            SuggestedAction(SkillRegistry.ID_PASSPORT_PHOTO, passportLabel)
+        )
+        return RoutingResult.NeedClarification(
+            question = "Do you want to resize/compress or make a passport photo?",
+            options = actions.map { it.label },
+            partialSlots = resizeSlots,
+            suggestedActions = actions
         )
     }
 
@@ -253,8 +301,15 @@ object SkillPreRouter {
         skill: SkillDefinition,
         rawPrompt: String,
         textTokens: List<String>,
-        fileType: FileKind
+        fileType: FileKind,
+        hasDimensionOrSize: Boolean
     ): Boolean = when (skill.id) {
+        SkillRegistry.ID_PASSPORT_PHOTO -> {
+            SlotExtractor.extractPreset(rawPrompt) != null ||
+                hasDimensionOrSize ||
+                PASSPORT_CORROBORATORS.any { TextNormalizer.containsPhrase(textTokens, it) } ||
+                STRONG_PASSPORT_CUES.any { TextNormalizer.containsPhrase(textTokens, it) }
+        }
         SkillRegistry.ID_RESIZE_COMPRESS_PHOTO -> {
             val slots = SlotExtractor.extract(skill, rawPrompt)
             slots.containsKey("width") ||
@@ -286,8 +341,14 @@ object SkillPreRouter {
         else -> false
     }
 
-    private fun findUnsupportedMatch(rawPrompt: String, textTokens: List<String>): UnsupportedCapability? {
-        val isFileSizeRange = FileSizeParser.parse(rawPrompt) is FileSizeParseResult.Range
+    private fun findUnsupportedMatch(
+        rawPrompt: String,
+        textTokens: List<String>,
+        parsedSize: FileSizeParseResult,
+        hasDimensionOrSize: Boolean
+    ): UnsupportedCapability? {
+        val isFileSizeSpec = parsedSize is FileSizeParseResult.Max || parsedSize is FileSizeParseResult.Range
+        val hasAmountMarker = AMOUNT_MARKERS.containsMatchIn(rawPrompt)
         var best: Pair<UnsupportedCapability, Int>? = null
 
         for (capability in UnsupportedCapabilityTable.ALL) {
@@ -295,8 +356,12 @@ object SkillPreRouter {
             for (trigger in triggers) {
                 val triggerTokens = TextNormalizer.normalizeToTokens(trigger)
                 if (triggerTokens.isEmpty()) continue
-                if (capability.id == "amount_range_search" && triggerTokens == listOf("between") && isFileSizeRange) {
-                    continue
+                if (capability.id == "amount_range_search") {
+                    if (isFileSizeSpec && !hasAmountMarker) continue
+                    if (hasDimensionOrSize && !hasAmountMarker) continue
+                    if (triggerTokens.any { it == "kam" || it == "zyada" || it == "between" || it == "above" || it == "below" } && !hasAmountMarker) {
+                        continue
+                    }
                 }
                 if (TextNormalizer.containsPhrase(textTokens, trigger)) {
                     val triggerLen = triggerTokens.joinToString(" ").length

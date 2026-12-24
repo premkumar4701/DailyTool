@@ -100,14 +100,8 @@ class RouterRegressionTest {
         RegressionCase("5a", 1, Category.SKILL, "Make this photo passport size for a US visa", SkillRegistry.ID_PASSPORT_PHOTO) { s ->
             (s["preset_id"] == "us") to "expected preset=us, got $s"
         },
-        RegressionCase("5a", 2, Category.SKILL, "Format my headshot as a 600x600 square ID photo with a white background under 240 KB", SkillRegistry.ID_RESIZE_COMPRESS_PHOTO) { s ->
-            val ok = s["width"] == "600px" && s["height"] == "600px" && s["max_kb"] == 240 && s["background_color"] == "#FFFFFF"
-            ok to if (ok) null else "expected 600x600 max_kb=240 background_color=#FFFFFF, got $s"
-        },
-        RegressionCase("5a", 3, Category.SKILL, "Convert this portrait into a 1:1 visa picture, max 200 KB, white background", SkillRegistry.ID_RESIZE_COMPRESS_PHOTO) { s ->
-            val ok = s["aspect_ratio"] == "1:1" && s["max_kb"] == 200 && s["background_color"] == "#FFFFFF"
-            ok to if (ok) null else "expected 1:1 max_kb=200 background_color=#FFFFFF, got $s"
-        },
+        RegressionCase("5a", 2, Category.AMBIGUOUS, "Format my headshot as a 600x600 square ID photo with a white background under 240 KB", SkillRegistry.ID_PASSPORT_PHOTO),
+        RegressionCase("5a", 3, Category.AMBIGUOUS, "Convert this portrait into a 1:1 visa picture, max 200 KB, white background", SkillRegistry.ID_PASSPORT_PHOTO),
         RegressionCase("5a", 4, Category.SKILL, "Change my jacket color to crimson red", SkillRegistry.ID_RECOLOR_GARMENT) { s ->
             (s["target_color"] == "#DC143C") to "expected #DC143C, got $s"
         },
