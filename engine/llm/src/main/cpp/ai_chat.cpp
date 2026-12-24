@@ -1,5 +1,7 @@
+#include <algorithm>
 #include <android/log.h>
 #include <jni.h>
+#include <map>
 #include <cctype>
 #include <cerrno>
 #include <chrono>
@@ -709,6 +711,226 @@ Java_com_arm_aichat_internal_InferenceEngineImpl_unload(JNIEnv * /*unused*/, job
         llama_model_free(g_model);
         g_model = nullptr;
     }
+}
+
+static std::vector<std::string> split_csv(const std::string &csv) {
+    std::vector<std::string> items;
+    std::stringstream ss(csv);
+    std::string item;
+    while (std::getline(ss, item, ',')) {
+        if (!item.empty()) items.push_back(item);
+    }
+    return items;
+}
+
+struct OptionTrieNode {
+    std::map<llama_token, OptionTrieNode> children;
+    std::vector<int> leaf_option_indices;
+};
+
+static double log_softmax_subset(
+        const float *logits,
+        const std::vector<llama_token> &tokens,
+        std::vector<double> &out_log_probs
+) {
+    out_log_probs.resize(tokens.size());
+    double max_logit = -1e30;
+    for (llama_token tok : tokens) {
+        const double l = static_cast<double>(logits[tok]);
+        if (l > max_logit) max_logit = l;
+    }
+    double sum_exp = 0.0;
+    for (size_t i = 0; i < tokens.size(); i++) {
+        sum_exp += std::exp(static_cast<double>(logits[tokens[i]]) - max_logit);
+    }
+    const double log_z = max_logit + std::log(std::max(sum_exp, 1e-30));
+    for (size_t i = 0; i < tokens.size(); i++) {
+        out_log_probs[i] = static_cast<double>(logits[tokens[i]]) - log_z;
+    }
+    return log_z;
+}
+
+static bool score_option_trie(
+        const OptionTrieNode &node,
+        llama_pos pos,
+        double prefix_log_prob,
+        const float *current_logits,
+        std::vector<double> &option_log_probs,
+        int &eval_nodes
+) {
+    for (int idx : node.leaf_option_indices) {
+        option_log_probs[idx] = prefix_log_prob;
+    }
+    if (node.children.empty()) {
+        return true;
+    }
+
+    if (node.children.size() == 1) {
+        const auto &only = *node.children.begin();
+        const OptionTrieNode &child = only.second;
+        if (child.children.empty()) {
+            return score_option_trie(child, pos, prefix_log_prob, nullptr, option_log_probs, eval_nodes);
+        }
+        // Only decode when a deeper descendant actually branches.
+        g_batch.clear();
+        g_batch.add(only.first, pos, 0, child.children.size() > 1);
+        if (llama_process(g_context, LLAMA_PROCESS_TYPE_DECODE, g_batch.get()) != 0) {
+            return false;
+        }
+        eval_nodes++;
+        const float *next_logits = child.children.size() > 1 ? llama_get_logits_ith(g_context, -1) : nullptr;
+        const bool ok = score_option_trie(child, pos + 1, prefix_log_prob, next_logits, option_log_probs, eval_nodes);
+        llama_memory_seq_rm(llama_get_memory(g_context), 0, pos, -1);
+        return ok;
+    }
+
+    // Branching node: normalize softmax strictly over the valid grammar next-token set.
+    if (current_logits == nullptr) {
+        return false;
+    }
+    std::vector<llama_token> branch_tokens;
+    branch_tokens.reserve(node.children.size());
+    for (const auto &kv : node.children) {
+        branch_tokens.push_back(kv.first);
+    }
+    std::vector<double> branch_log_probs;
+    log_softmax_subset(current_logits, branch_tokens, branch_log_probs);
+
+    size_t b_idx = 0;
+    for (const auto &kv : node.children) {
+        const llama_token tok = kv.first;
+        const OptionTrieNode &child = kv.second;
+        const double child_lp = prefix_log_prob + branch_log_probs[b_idx++];
+
+        if (child.children.empty()) {
+            if (!score_option_trie(child, pos + 1, child_lp, nullptr, option_log_probs, eval_nodes)) {
+                return false;
+            }
+            continue;
+        }
+
+        if (pos >= g_n_ctx - OVERFLOW_HEADROOM) {
+            return false;
+        }
+        g_batch.clear();
+        g_batch.add(tok, pos, 0, child.children.size() > 1);
+        if (llama_process(g_context, LLAMA_PROCESS_TYPE_DECODE, g_batch.get()) != 0) {
+            return false;
+        }
+        eval_nodes++;
+        const float *next_logits = child.children.size() > 1 ? llama_get_logits_ith(g_context, -1) : nullptr;
+        const bool ok = score_option_trie(child, pos + 1, child_lp, next_logits, option_log_probs, eval_nodes);
+        llama_memory_seq_rm(llama_get_memory(g_context), 0, pos, -1);
+        if (!ok) {
+            return false;
+        }
+    }
+    return true;
+}
+
+extern "C"
+JNIEXPORT jstring JNICALL
+Java_com_arm_aichat_internal_InferenceEngineImpl_classifyWithGrammarNative(
+        JNIEnv *env,
+        jobject /*unused*/,
+        jstring juser_prompt,
+        jstring joptions_csv
+) {
+    if (g_context == nullptr || g_model == nullptr) {
+        return env->NewStringUTF("ERR|not_ready");
+    }
+
+    const char *raw_opts = env->GetStringUTFChars(joptions_csv, nullptr);
+    const std::string options_csv(raw_opts ? raw_opts : "");
+    if (raw_opts) env->ReleaseStringUTFChars(joptions_csv, raw_opts);
+
+    const std::vector<std::string> options = split_csv(options_csv);
+    if (options.size() < 2) {
+        return env->NewStringUTF("ERR|need_at_least_2_options");
+    }
+
+    reset_short_term_states();
+    const char *user_prompt = env->GetStringUTFChars(juser_prompt, nullptr);
+    std::string formatted_user_prompt(user_prompt ? user_prompt : "");
+    if (user_prompt) env->ReleaseStringUTFChars(juser_prompt, user_prompt);
+
+    const bool has_chat_template = common_chat_templates_was_explicit(g_chat_templates.get());
+    if (has_chat_template) {
+        formatted_user_prompt = chat_add_and_format(ROLE_USER, formatted_user_prompt);
+    }
+
+    const auto t_prompt_0 = std::chrono::steady_clock::now();
+    auto user_tokens = common_tokenize(g_context, formatted_user_prompt, has_chat_template, has_chat_template);
+    const int max_batch_size = g_n_ctx - OVERFLOW_HEADROOM;
+    if ((int) user_tokens.size() > max_batch_size) {
+        user_tokens.resize(max_batch_size);
+    }
+    if (decode_tokens_in_batches(g_context, g_batch, user_tokens, current_position, true)) {
+        return env->NewStringUTF("ERR|prompt_decode_failed");
+    }
+    current_position += (int) user_tokens.size();
+    const double prompt_ms = std::chrono::duration<double, std::milli>(
+            std::chrono::steady_clock::now() - t_prompt_0
+    ).count();
+
+    const auto t_score_0 = std::chrono::steady_clock::now();
+    OptionTrieNode root;
+    for (size_t i = 0; i < options.size(); i++) {
+        auto toks = common_tokenize(g_context, options[i], false, false);
+        if (toks.empty()) {
+            return env->NewStringUTF("ERR|empty_option_tokens");
+        }
+        OptionTrieNode *cur = &root;
+        for (llama_token t : toks) {
+            cur = &cur->children[t];
+        }
+        cur->leaf_option_indices.push_back(static_cast<int>(i));
+    }
+
+    std::vector<double> option_log_probs(options.size(), -1e30);
+    int eval_nodes = 0;
+    const float *base_logits = llama_get_logits_ith(g_context, -1);
+    if (!score_option_trie(root, current_position, 0.0, base_logits, option_log_probs, eval_nodes)) {
+        return env->NewStringUTF("ERR|trie_scoring_failed");
+    }
+
+    std::vector<std::pair<double, int>> ranked;
+    ranked.reserve(options.size());
+    double sum_p = 0.0;
+    for (size_t i = 0; i < options.size(); i++) {
+        const double p = std::exp(option_log_probs[i]);
+        sum_p += p;
+        ranked.emplace_back(p, static_cast<int>(i));
+    }
+    std::sort(ranked.begin(), ranked.end(), [](const auto &a, const auto &b) {
+        return a.first > b.first;
+    });
+
+    const double score_ms = std::chrono::duration<double, std::milli>(
+            std::chrono::steady_clock::now() - t_score_0
+    ).count();
+
+    const auto fmt_p = [](double v) {
+        std::ostringstream s;
+        s << std::fixed << std::setprecision(4) << v;
+        return s.str();
+    };
+
+    std::ostringstream out;
+    out << "OK"
+        << "|chosen=" << options[ranked[0].second]
+        << "|prob=" << fmt_p(ranked[0].first);
+    if (ranked.size() > 1) {
+        out << "|alt1=" << options[ranked[1].second] << ":" << fmt_p(ranked[1].first);
+    }
+    if (ranked.size() > 2) {
+        out << "|alt2=" << options[ranked[2].second] << ":" << fmt_p(ranked[2].first);
+    }
+    out << "|promptMs=" << fmt_p(prompt_ms)
+        << "|scoreMs=" << fmt_p(score_ms)
+        << "|evalNodes=" << eval_nodes
+        << "|sumProb=" << fmt_p(sum_p);
+    return env->NewStringUTF(out.str().c_str());
 }
 
 extern "C"

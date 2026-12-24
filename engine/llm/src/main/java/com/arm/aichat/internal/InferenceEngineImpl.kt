@@ -138,6 +138,9 @@ internal class InferenceEngineImpl private constructor(
     @FastNative
     private external fun verifyPosixMmapNative(filePath: String): String
 
+    @FastNative
+    private external fun classifyWithGrammarNative(userPrompt: String, optionsCsv: String): String
+
     private val _state =
         MutableStateFlow<InferenceEngine.State>(InferenceEngine.State.Uninitialized)
     override val state: StateFlow<InferenceEngine.State> = _state.asStateFlow()
@@ -468,6 +471,16 @@ internal class InferenceEngineImpl private constructor(
         withContext(llamaDispatcher) {
             check(_nativeLibLoaded) { "Cannot verify POSIX mmap: native library not loaded" }
             verifyPosixMmapNative(filePath)
+        }
+
+    override suspend fun classifyWithGrammar(userPrompt: String, options: List<String>): String =
+        withContext(llamaDispatcher) {
+            check(_state.value is InferenceEngine.State.ModelReady) {
+                "Cannot classify in ${_state.value.javaClass.simpleName}"
+            }
+            require(userPrompt.isNotBlank()) { "User prompt cannot be blank" }
+            require(options.size >= 2) { "Need at least 2 classification options" }
+            classifyWithGrammarNative(userPrompt, options.joinToString(","))
         }
 
     /**

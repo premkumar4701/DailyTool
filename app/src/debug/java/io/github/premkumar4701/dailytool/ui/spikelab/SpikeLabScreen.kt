@@ -19,6 +19,7 @@ import androidx.compose.material3.Card
 import androidx.compose.material3.CardDefaults
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.PrimaryScrollableTabRow
 import androidx.compose.material3.Tab
@@ -57,6 +58,7 @@ import io.github.premkumar4701.dailytool.spike4.Spike4Fts5Benchmark
 import io.github.premkumar4701.dailytool.spike4.Spike4Report
 import io.github.premkumar4701.dailytool.spike5.Spike5BenchmarkRunner
 import io.github.premkumar4701.dailytool.spike5.Spike5GrammarAndPrompts
+import io.github.premkumar4701.dailytool.spike8.Task8Step4Runner
 import io.github.premkumar4701.dailytool.telemetry.MemoryTelemetry
 import io.github.premkumar4701.dailytool.telemetry.MemoryTelemetryCollector
 import io.github.premkumar4701.dailytool.telemetry.model.MemoryTelemetrySnapshot
@@ -99,6 +101,7 @@ fun SpikeLabScreen(
     var commandRoutingResult by remember { mutableStateOf<RoutingResult?>(null) }
     var commandExecutionPreview by remember { mutableStateOf<CommandExecutionPreview?>(null) }
     var commandExecutionError by remember { mutableStateOf<String?>(null) }
+    var task8ReportText by remember { mutableStateOf("") }
     var statusText by remember { mutableStateOf("Ready to load model (.gguf)") }
     var loadedModelPath by remember { mutableStateOf<String?>(null) }
     var copyProgress by remember { mutableFloatStateOf(0f) }
@@ -366,6 +369,49 @@ fun SpikeLabScreen(
                             }
                         }
                     )
+
+                    OutlinedButton(
+                        onClick = {
+                            scope.launch {
+                                isBusy = true
+                                statusText = "Running Task 8 Step 4 (40 prompts, Q4_K_M repack=OFF)..."
+                                val outcome = withContext(Dispatchers.IO) {
+                                    runCatching {
+                                        Task8Step4Runner.runExperiment(context) { msg ->
+                                            statusText = msg
+                                        }
+                                    }
+                                }
+                                outcome.onSuccess { text ->
+                                    task8ReportText = text
+                                    statusText = "Task 8 Step 4 complete (saved task8_step4_report.txt)"
+                                }.onFailure { err ->
+                                    statusText = "Task 8 Step 4 failed: ${err.message ?: "unknown error"}"
+                                }
+                                refreshMemory()
+                                isBusy = false
+                            }
+                        },
+                        enabled = !isBusy,
+                        modifier = Modifier.fillMaxWidth()
+                    ) {
+                        Text("Run Task 8 Step 4 (40 Prompts)")
+                    }
+
+                    if (task8ReportText.isNotBlank()) {
+                        Card(
+                            colors = CardDefaults.cardColors(containerColor = Color(0xFF1E1E1E)),
+                            modifier = Modifier.fillMaxWidth()
+                        ) {
+                            Text(
+                                text = task8ReportText,
+                                color = Color(0xFF81C784),
+                                fontSize = 10.sp,
+                                fontFamily = FontFamily.Monospace,
+                                modifier = Modifier.padding(10.dp)
+                            )
+                        }
+                    }
                 }
 
                 SpikeTab.SPIKE_1 -> {
