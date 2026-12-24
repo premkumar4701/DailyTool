@@ -129,4 +129,30 @@ class RouterFixesTest {
             )
         }
     }
+
+    @Test
+    fun `explicit resize verbs outrank weak passport cues unless preset or strong passport cue is present`() {
+        val collegeApp = SkillPreRouter.route(
+            "compress it for the college application portal under 100kb",
+            fileType = FileKind.IMAGE
+        )
+        assertTrue("Expected Dispatch(resize), got $collegeApp", collegeApp is RoutingResult.Dispatch)
+        assertEquals(SkillRegistry.ID_RESIZE_COMPRESS_PHOTO, (collegeApp as RoutingResult.Dispatch).skillId)
+        assertEquals(100, collegeApp.slots["max_kb"])
+
+        val govtJob = SkillPreRouter.route(
+            "shrink for the govt job portal 50kb",
+            fileType = FileKind.IMAGE
+        )
+        assertTrue("Expected Dispatch(resize), got $govtJob", govtJob is RoutingResult.Dispatch)
+        assertEquals(SkillRegistry.ID_RESIZE_COMPRESS_PHOTO, (govtJob as RoutingResult.Dispatch).skillId)
+        assertEquals(50, govtJob.slots["max_kb"])
+
+        val govtPassport = SkillPreRouter.route(
+            "govt portal passport photo",
+            fileType = FileKind.IMAGE
+        )
+        assertTrue("Expected passport skill routing, got $govtPassport", govtPassport is RoutingResult.NeedClarification)
+        assertEquals(SkillRegistry.ID_PASSPORT_PHOTO, (govtPassport as RoutingResult.NeedClarification).skillId)
+    }
 }

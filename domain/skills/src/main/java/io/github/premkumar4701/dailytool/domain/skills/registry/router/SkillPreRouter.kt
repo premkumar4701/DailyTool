@@ -41,11 +41,21 @@ object SkillPreRouter {
     private val STRONG_PASSPORT_CUES = listOf(
         "portal", "embassy", "consulate", "govt", "government", "visa", "passport", "biometric", "id photo", "id pic", "id picture"
     )
+    private val EXPLICIT_RESIZE_VERBS = listOf(
+        "resize", "compress", "shrink", "scale", "reduce"
+    )
+    private val STRONG_PASSPORT_IDENTITY_CUES = listOf(
+        "passport", "visa", "embassy", "consulate", "biometric"
+    )
+    private val WEAK_PASSPORT_CONTEXT_CUES = setOf(
+        "portal", "application", "govt", "government", "govt portal", "government portal"
+    )
 
     private data class SkillMatch(
         val skill: SkillDefinition,
         val longestKeyword: String,
-        val matchCount: Int
+        val matchCount: Int,
+        val allHitsAreWeakContext: Boolean = false
     )
 
     fun route(
@@ -110,11 +120,32 @@ object SkillPreRouter {
                 null
             } else {
                 val longest = hitKeywords.maxBy { TextNormalizer.normalize(it).length }
-                SkillMatch(skill = skill, longestKeyword = longest, matchCount = hitKeywords.size)
+                val weakOnlyPassport = skill.id == SkillRegistry.ID_PASSPORT_PHOTO &&
+                    hitKeywords.all { it in WEAK_PASSPORT_CONTEXT_CUES }
+                SkillMatch(
+                    skill = skill,
+                    longestKeyword = longest,
+                    matchCount = hitKeywords.size,
+                    allHitsAreWeakContext = weakOnlyPassport
+                )
             }
         }
 
-        if (matches.isEmpty()) {
+        // Explicit resize/compress verbs outrank weak passport context cues unless a preset or strong identity cue is present.
+        val hasExplicitResizeVerb = EXPLICIT_RESIZE_VERBS.any { TextNormalizer.containsPhrase(textTokens, it) }
+        val hasPresetOrStrongPassport = SlotExtractor.extractPreset(prompt) != null ||
+            STRONG_PASSPORT_IDENTITY_CUES.any { TextNormalizer.containsPhrase(textTokens, it) }
+        val effectiveMatches = if (
+            hasExplicitResizeVerb &&
+            !hasPresetOrStrongPassport &&
+            matches.any { it.skill.id == SkillRegistry.ID_RESIZE_COMPRESS_PHOTO }
+        ) {
+            matches.filterNot { it.allHitsAreWeakContext }
+        } else {
+            matches
+        }
+
+        if (effectiveMatches.isEmpty()) {
             val resizeSlots = SlotExtractor.extract(SkillRegistry.RESIZE_COMPRESS_PHOTO, prompt)
             val hasExplicitResizeSpec = resizeSlots.containsKey("width") ||
                 resizeSlots.containsKey("height") ||
@@ -132,8 +163,8 @@ object SkillPreRouter {
             return handleNoMatch(prompt, normalizedText, fileType, intentClassifier, minClassifierConfidence)
         }
 
-        val maxLen = matches.maxOf { TextNormalizer.normalize(it.longestKeyword).length }
-        val topMatches = matches.filter { TextNormalizer.normalize(it.longestKeyword).length == maxLen }
+        val maxLen = effectiveMatches.maxOf { TextNormalizer.normalize(it.longestKeyword).length }
+        val topMatches = effectiveMatches.filter { TextNormalizer.normalize(it.longestKeyword).length == maxLen }
 
         val winner = if (topMatches.size == 1) {
             topMatches.first()
