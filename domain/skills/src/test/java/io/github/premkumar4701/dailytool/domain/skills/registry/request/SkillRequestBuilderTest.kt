@@ -3,6 +3,7 @@ package io.github.premkumar4701.dailytool.domain.skills.registry.request
 import io.github.premkumar4701.dailytool.domain.skills.registry.SkillRegistry
 import io.github.premkumar4701.dailytool.domain.skills.registry.model.AspectRatio
 import io.github.premkumar4701.dailytool.domain.skills.registry.model.FitMode
+import io.github.premkumar4701.dailytool.domain.skills.registry.model.PageRange
 import io.github.premkumar4701.dailytool.domain.skills.registry.model.ResolvedBox
 import io.github.premkumar4701.dailytool.domain.skills.registry.model.SearchMode
 import io.github.premkumar4701.dailytool.domain.skills.registry.model.SummaryDepth
@@ -89,6 +90,7 @@ class SkillRequestBuilderTest {
         ) as RequestBuildResult.Valid).request as SkillExecutionRequest.SummarizeDocument
         assertEquals(SummaryDepth.BRIEF, summarize.depth)
         assertNull(summarize.focusSection)
+        assertNull(summarize.pageRange)
 
         val search = (SkillRequestBuilder.build(
             RoutingResult.Dispatch(SkillRegistry.ID_SEARCH_DOCUMENT, mapOf("query" to "INV-\\d+", "search_type" to "regex"), "regex")
@@ -146,5 +148,79 @@ class SkillRequestBuilderTest {
             RoutingResult.Dispatch("tool_unsupported", emptyMap(), "")
         )
         assertTrue(unknownSkill is RequestBuildResult.Invalid)
+    }
+
+    @Test
+    fun `parses and validates summarize page_range`() {
+        val valid = SkillRequestBuilder.build(
+            RoutingResult.Dispatch(
+                SkillRegistry.ID_SUMMARIZE_DOCUMENT,
+                mapOf("depth" to "brief", "page_range" to "1-3"),
+                "tldr"
+            )
+        ) as RequestBuildResult.Valid
+        val req = valid.request as SkillExecutionRequest.SummarizeDocument
+        assertEquals(PageRange(1, 3), req.pageRange)
+        assertTrue(valid.warnings.isEmpty())
+
+        val reversed = SkillRequestBuilder.build(
+            RoutingResult.Dispatch(
+                SkillRegistry.ID_SUMMARIZE_DOCUMENT,
+                mapOf("page_range" to "5-2"),
+                "tldr"
+            )
+        ) as RequestBuildResult.Invalid
+        assertTrue(reversed.errors.any { it.field == "page_range" && it.message.contains("<=") })
+
+        val zeroStart = SkillRequestBuilder.build(
+            RoutingResult.Dispatch(
+                SkillRegistry.ID_SUMMARIZE_DOCUMENT,
+                mapOf("page_range" to "0-3"),
+                "tldr"
+            )
+        ) as RequestBuildResult.Invalid
+        assertTrue(zeroStart.errors.any { it.field == "page_range" && it.message.contains(">= 1") })
+
+        val negative = SkillRequestBuilder.build(
+            RoutingResult.Dispatch(
+                SkillRegistry.ID_SUMMARIZE_DOCUMENT,
+                mapOf("page_range" to "-1-2"),
+                "tldr"
+            )
+        ) as RequestBuildResult.Invalid
+        assertTrue(negative.errors.any { it.field == "page_range" && it.message.contains(">= 1") })
+
+        val malformed = SkillRequestBuilder.build(
+            RoutingResult.Dispatch(
+                SkillRegistry.ID_SUMMARIZE_DOCUMENT,
+                mapOf("page_range" to "pages"),
+                "tldr"
+            )
+        ) as RequestBuildResult.Invalid
+        assertTrue(malformed.errors.any { it.field == "page_range" })
+    }
+
+    @Test
+    fun `emits visible warnings for unhandled non-null slots instead of dropping them`() {
+        val result = SkillRequestBuilder.build(
+            RoutingResult.Dispatch(
+                SkillRegistry.ID_SUMMARIZE_DOCUMENT,
+                mapOf("depth" to "brief", "page_range" to "2-4", "unknown_extra" to "abc", "null_extra" to null),
+                "summary"
+            )
+        ) as RequestBuildResult.Valid
+        assertEquals(1, result.warnings.size)
+        assertTrue(result.warnings.first().contains("unknown_extra"))
+        assertTrue(result.warnings.first().contains("abc"))
+
+        val passportExtra = SkillRequestBuilder.build(
+            RoutingResult.Dispatch(
+                SkillRegistry.ID_PASSPORT_PHOTO,
+                mapOf("preset_id" to "us", "fit_mode" to "pad"),
+                "passport photo"
+            )
+        ) as RequestBuildResult.Valid
+        assertEquals(1, passportExtra.warnings.size)
+        assertTrue(passportExtra.warnings.first().contains("fit_mode"))
     }
 }

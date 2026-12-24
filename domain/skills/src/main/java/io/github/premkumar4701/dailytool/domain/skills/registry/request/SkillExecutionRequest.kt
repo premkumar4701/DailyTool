@@ -2,6 +2,7 @@ package io.github.premkumar4701.dailytool.domain.skills.registry.request
 
 import io.github.premkumar4701.dailytool.domain.skills.registry.model.AspectRatio
 import io.github.premkumar4701.dailytool.domain.skills.registry.model.FitMode
+import io.github.premkumar4701.dailytool.domain.skills.registry.model.PageRange
 import io.github.premkumar4701.dailytool.domain.skills.registry.model.PassportPresetSpec
 import io.github.premkumar4701.dailytool.domain.skills.registry.model.RequestValidationError
 import io.github.premkumar4701.dailytool.domain.skills.registry.model.ResolvedBox
@@ -44,7 +45,8 @@ sealed interface SkillExecutionRequest {
 
     data class SummarizeDocument(
         val depth: SummaryDepth,
-        val focusSection: String?
+        val focusSection: String?,
+        val pageRange: PageRange? = null
     ) : SkillExecutionRequest
 
     data class SearchDocument(
@@ -60,7 +62,10 @@ sealed interface SkillExecutionRequest {
 }
 
 sealed interface RequestBuildResult {
-    data class Valid(val request: SkillExecutionRequest) : RequestBuildResult
+    data class Valid(
+        val request: SkillExecutionRequest,
+        val warnings: List<String> = emptyList()
+    ) : RequestBuildResult
     data class Invalid(
         val skillId: String,
         val errors: List<RequestValidationError>

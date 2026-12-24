@@ -12,6 +12,11 @@ data class ResolvedBox(
     val y2: Int
 )
 
+data class PageRange(
+    val startPage: Int,
+    val endPage: Int
+)
+
 enum class SummaryDepth(val wireName: String) {
     BRIEF("brief"),
     DETAILED("detailed")

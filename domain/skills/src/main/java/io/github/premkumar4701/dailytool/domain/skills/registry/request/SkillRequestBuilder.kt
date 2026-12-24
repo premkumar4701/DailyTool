@@ -5,6 +5,7 @@ import io.github.premkumar4701.dailytool.domain.skills.registry.SkillRegistry
 import io.github.premkumar4701.dailytool.domain.skills.registry.model.AspectRatio
 import io.github.premkumar4701.dailytool.domain.skills.registry.model.FitMode
 import io.github.premkumar4701.dailytool.domain.skills.registry.model.LengthUnit
+import io.github.premkumar4701.dailytool.domain.skills.registry.model.PageRange
 import io.github.premkumar4701.dailytool.domain.skills.registry.model.RequestValidationError
 import io.github.premkumar4701.dailytool.domain.skills.registry.model.ResolvedBox
 import io.github.premkumar4701.dailytool.domain.skills.registry.model.SearchMode
@@ -19,6 +20,21 @@ object SkillRequestBuilder {
 
     private const val MAX_KB_LIMIT = 10_240
     private val SINGLE_DIM_REGEX = Regex("""(?i)^\s*(-?\d+(?:\.\d+)?)\s*(px|pixels?|mm|cm|in|inch|inches|")?\s*$""")
+    private val PAGE_RANGE_REGEX = Regex("""(?i)^\s*(-?\d+)\s*(?:-|to)\s*(-?\d+)\s*$""")
+    private val HANDLED_SLOTS_BY_SKILL: Map<String, Set<String>> = mapOf(
+        SkillRegistry.ID_RESIZE_COMPRESS_PHOTO to setOf(
+            "width", "height", "aspect_ratio", "max_kb", "min_kb", "fit_mode", "pad_color", "background_color"
+        ),
+        SkillRegistry.ID_PASSPORT_PHOTO to setOf(
+            "preset_id", "width", "height", "background_color", "max_kb"
+        ),
+        SkillRegistry.ID_RECOLOR_GARMENT to setOf("target_color"),
+        SkillRegistry.ID_REMOVE_BACKGROUND to setOf("replacement_color", "replacement_image_id"),
+        SkillRegistry.ID_INPAINT_BLEMISH to setOf("bounding_box"),
+        SkillRegistry.ID_SUMMARIZE_DOCUMENT to setOf("depth", "focus_section", "page_range"),
+        SkillRegistry.ID_SEARCH_DOCUMENT to setOf("query", "search_type"),
+        SkillRegistry.ID_SMART_PATCH to setOf("target_paragraph", "replacement_text", "page")
+    )
 
     fun build(
         dispatch: RoutingResult.Dispatch,
@@ -27,7 +43,7 @@ object SkillRequestBuilder {
         val errors = mutableListOf<RequestValidationError>()
         val slots = dispatch.slots
 
-        return when (dispatch.skillId) {
+        val result = when (dispatch.skillId) {
             SkillRegistry.ID_RESIZE_COMPRESS_PHOTO -> buildResizeCompress(slots, dpi, errors)
             SkillRegistry.ID_PASSPORT_PHOTO -> buildPassport(slots, dpi, errors)
             SkillRegistry.ID_RECOLOR_GARMENT -> buildRecolor(slots, errors)
@@ -40,6 +56,13 @@ object SkillRequestBuilder {
                 skillId = dispatch.skillId,
                 errors = listOf(RequestValidationError("skillId", "Unsupported or non-executable skill '${dispatch.skillId}'"))
             )
+        }
+        return if (result is RequestBuildResult.Valid) {
+            val handled = HANDLED_SLOTS_BY_SKILL[dispatch.skillId].orEmpty()
+            val warnings = unhandledSlotWarnings(dispatch.skillId, slots, handled)
+            result.copy(warnings = warnings)
+        } else {
+            result
         }
     }
 
@@ -197,14 +220,67 @@ object SkillRequestBuilder {
             errors += RequestValidationError("depth", "Invalid summary depth '$rawDepth' (expected brief or detailed)")
         }
         val focusSection = (slots["focus_section"] as? String)?.trim()?.takeIf { it.isNotEmpty() }
+        val pageRange = parseOptionalPageRange(slots["page_range"], errors)
         return if (errors.isNotEmpty()) {
             RequestBuildResult.Invalid(SkillRegistry.ID_SUMMARIZE_DOCUMENT, errors)
         } else {
             RequestBuildResult.Valid(
-                SkillExecutionRequest.SummarizeDocument(depth = depth!!, focusSection = focusSection)
+                SkillExecutionRequest.SummarizeDocument(
+                    depth = depth!!,
+                    focusSection = focusSection,
+                    pageRange = pageRange
+                )
             )
         }
     }
+
+    private fun parseOptionalPageRange(
+        raw: Any?,
+        errors: MutableList<RequestValidationError>
+    ): PageRange? {
+        if (raw == null) return null
+        val range = when (raw) {
+            is PageRange -> raw
+            is String -> {
+                val trimmed = raw.trim()
+                if (trimmed.isEmpty()) return null
+                val match = PAGE_RANGE_REGEX.matchEntire(trimmed)
+                if (match == null) {
+                    errors += RequestValidationError("page_range", "Invalid page_range '$raw' (expected start-end)")
+                    return null
+                }
+                val start = match.groupValues[1].toIntOrNull()
+                val end = match.groupValues[2].toIntOrNull()
+                if (start == null || end == null) {
+                    errors += RequestValidationError("page_range", "Invalid page_range '$raw'")
+                    return null
+                }
+                PageRange(start, end)
+            }
+            else -> {
+                errors += RequestValidationError("page_range", "Invalid page_range '$raw'")
+                return null
+            }
+        }
+        if (range.startPage < 1 || range.endPage < 1) {
+            errors += RequestValidationError("page_range", "page_range pages must be >= 1, got ${range.startPage}-${range.endPage}")
+            return null
+        }
+        if (range.startPage > range.endPage) {
+            errors += RequestValidationError("page_range", "page_range start (${range.startPage}) must be <= end (${range.endPage})")
+            return null
+        }
+        return range
+    }
+
+    private fun unhandledSlotWarnings(
+        skillId: String,
+        slots: Map<String, Any?>,
+        handledKeys: Set<String>
+    ): List<String> = slots.entries
+        .filter { (key, value) -> value != null && key !in handledKeys }
+        .sortedBy { it.key }
+        .map { (key, value) -> "Slot '$key' ($value) cannot be carried by $skillId and was not applied." }
 
     private fun buildSearch(
         slots: Map<String, Any?>,
