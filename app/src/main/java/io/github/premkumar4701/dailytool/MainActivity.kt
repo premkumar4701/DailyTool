@@ -15,9 +15,14 @@ import io.github.premkumar4701.dailytool.engine.image.ImageSegmenterEngine
 import io.github.premkumar4701.dailytool.engine.image.LiteRtImageSegmenter
 import io.github.premkumar4701.dailytool.engine.llm.LlamaCppEngine
 import io.github.premkumar4701.dailytool.engine.llm.LlmEngine
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.sync.Mutex
 
 class MainActivity : ComponentActivity() {
 
+    private val sharedInferenceMutex = Mutex()
     private lateinit var llmEngine: LlmEngine
     private lateinit var modelDeliveryManager: ModelDeliveryManager
     private lateinit var imageSegmenterEngine: ImageSegmenterEngine
@@ -25,9 +30,9 @@ class MainActivity : ComponentActivity() {
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         enableEdgeToEdge()
-        llmEngine = LlamaCppEngine(applicationContext)
+        llmEngine = LlamaCppEngine(applicationContext, inferenceMutex = sharedInferenceMutex)
         modelDeliveryManager = PadModelDeliveryManager(applicationContext)
-        imageSegmenterEngine = LiteRtImageSegmenter(applicationContext)
+        imageSegmenterEngine = LiteRtImageSegmenter(applicationContext, mutex = sharedInferenceMutex)
 
         setContent {
             DailyToolTheme {
@@ -46,7 +51,8 @@ class MainActivity : ComponentActivity() {
     override fun onDestroy() {
         super.onDestroy()
         modelDeliveryManager.unregisterListener()
-        llmEngine.unload()
+        val engineToUnload = llmEngine
+        CoroutineScope(Dispatchers.IO).launch { engineToUnload.unload() }
         imageSegmenterEngine.close()
     }
 }

@@ -41,6 +41,7 @@ import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import com.arm.aichat.AiChat
 import io.github.premkumar4701.dailytool.core.common.SkillExecutionResult
 import io.github.premkumar4701.dailytool.core.modeldelivery.ModelDeliveryManager
 import io.github.premkumar4701.dailytool.core.modeldelivery.SafModelImporter
@@ -56,11 +57,14 @@ import io.github.premkumar4701.dailytool.engine.image.SyntheticPortraitGenerator
 import io.github.premkumar4701.dailytool.engine.image.model.PassportPhotoPreset
 import io.github.premkumar4701.dailytool.engine.image.model.PassportPhotoResult
 import io.github.premkumar4701.dailytool.engine.llm.LlmEngine
+import io.github.premkumar4701.dailytool.engine.llm.model.LlmGenerateParams
+import io.github.premkumar4701.dailytool.engine.llm.model.MmapProbeResult
 import io.github.premkumar4701.dailytool.spike4.Spike4Fts5Benchmark
 import io.github.premkumar4701.dailytool.spike4.Spike4Report
 import io.github.premkumar4701.dailytool.spike5.Spike5BenchmarkRunner
 import io.github.premkumar4701.dailytool.spike5.Spike5GrammarAndPrompts
 import io.github.premkumar4701.dailytool.spike8.Task8Step4Runner
+import io.github.premkumar4701.dailytool.spike8.Task8Step6Runner
 import io.github.premkumar4701.dailytool.telemetry.MemoryTelemetry
 import io.github.premkumar4701.dailytool.telemetry.MemoryTelemetryCollector
 import io.github.premkumar4701.dailytool.telemetry.model.MemoryTelemetrySnapshot
@@ -162,14 +166,13 @@ fun SpikeLabScreen(
             statusText = "Loading model via $sourceLabel mmap...\n$modelPath"
             val loadStartMs = System.currentTimeMillis()
             val loadResult = withContext(Dispatchers.IO) {
-                llmEngine.loadModel(modelPath)
+                llmEngine.load(modelPath)
             }
             val loadElapsedMs = System.currentTimeMillis() - loadStartMs
             loadResult.onSuccess {
-                llmEngine.setSystemPrompt("You are a helpful assistant. Answer concisely.")
                 loadedModelPath = modelPath
                 val fileSizeMb = File(modelPath).length() / (1024 * 1024)
-                statusText = "Model loaded ($sourceLabel) in ${loadElapsedMs}ms!\nPath: $modelPath ($fileSizeMb MB)\nSystem prompt: Initialized"
+                statusText = "Model loaded ($sourceLabel, locked Q4_K_M repack=OFF n_ctx=2048 n_batch=512) in ${loadElapsedMs}ms!\nPath: $modelPath ($fileSizeMb MB)"
             }.onFailure { err ->
                 statusText = "Failed to load model: ${err.message ?: err::class.simpleName}"
             }
@@ -405,6 +408,34 @@ fun SpikeLabScreen(
                         onClick = {
                             scope.launch {
                                 isBusy = true
+                                statusText = "Running Task 8 Step 6 (LlmEngine benchmark)..."
+                                val outcome = withContext(Dispatchers.IO) {
+                                    runCatching {
+                                        Task8Step6Runner.runBenchmark(context) { msg ->
+                                            statusText = msg
+                                        }
+                                    }
+                                }
+                                outcome.onSuccess { text ->
+                                    task8ReportText = text
+                                    statusText = "Task 8 Step 6 complete (saved task8_step6_report.txt)"
+                                }.onFailure { err ->
+                                    statusText = "Task 8 Step 6 failed: ${err.message ?: "unknown error"}"
+                                }
+                                refreshMemory()
+                                isBusy = false
+                            }
+                        },
+                        enabled = !isBusy,
+                        modifier = Modifier.fillMaxWidth()
+                    ) {
+                        Text("Run Task 8 Step 6 (LlmEngine Benchmark)")
+                    }
+
+                    OutlinedButton(
+                        onClick = {
+                            scope.launch {
+                                isBusy = true
                                 statusText = "Running Task 8 Step 4 (40 prompts, Q4_K_M repack=OFF)..."
                                 val outcome = withContext(Dispatchers.IO) {
                                     runCatching {
@@ -459,7 +490,9 @@ fun SpikeLabScreen(
                                 isBusy = true
                                 benchmarkResult = "Running benchmark (Prompt=512, Gen=128 tokens)..."
                                 val bench = withContext(Dispatchers.IO) {
-                                    llmEngine.runBenchmark(pp = 512, tg = 128)
+                                    runCatching {
+                                        AiChat.getInferenceEngine(context).bench(pp = 512, tg = 128, pl = 1, nr = 1)
+                                    }
                                 }
                                 bench.onSuccess { res ->
                                     benchmarkResult = res
@@ -492,7 +525,12 @@ fun SpikeLabScreen(
                             scope.launch {
                                 isBusy = true
                                 val result = withContext(Dispatchers.IO) {
-                                    llmEngine.verifyPosixMmap(targetPath)
+                                    runCatching {
+                                        val raw = AiChat.getInferenceEngine(context).verifyPosixMmap(targetPath)
+                                        val parsed = MmapProbeResult.parse(targetPath, raw)
+                                        check(parsed.success) { "POSIX mmap verification failed: $raw" }
+                                        parsed
+                                    }
                                 }
                                 result.onSuccess { probe ->
                                     mmapProbeSummary = buildString {
@@ -828,7 +866,13 @@ fun SpikeLabScreen(
                         scope.launch {
                             isBusy = true
                             generatedText = ""
-                            llmEngine.generate(userPrompt, maxTokens = 256)
+                            llmEngine.generate(
+                                prompt = userPrompt,
+                                params = LlmGenerateParams(
+                                    maxTokens = 256,
+                                    systemPrompt = "You are a helpful assistant. Answer concisely."
+                                )
+                            )
                                 .catch { err ->
                                     generatedText = "Generation error: ${err.message}"
                                     isBusy = false

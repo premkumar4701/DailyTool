@@ -702,24 +702,26 @@ interface ImageSegmenterEngine : Closeable {
  */
 class LiteRtImageSegmenter(
     private val modelLoader: SegmentationModelLoader,
-    private val numThreads: Int = DEFAULT_NUM_THREADS
+    private val numThreads: Int = DEFAULT_NUM_THREADS,
+    private val mutex: Mutex = Mutex()
 ) : ImageSegmenterEngine {
 
     constructor(
         context: Context,
         modelAssetPath: String = DEFAULT_MODEL_ASSET_PATH,
         packName: String = PlayAssetPackSegmentationModelLoader.DEFAULT_IMAGE_PACK_NAME,
-        numThreads: Int = DEFAULT_NUM_THREADS
+        numThreads: Int = DEFAULT_NUM_THREADS,
+        mutex: Mutex = Mutex()
     ) : this(
         modelLoader = PlayAssetPackSegmentationModelLoader(
             context = context,
             packName = packName,
             assetPath = modelAssetPath
         ),
-        numThreads = numThreads
+        numThreads = numThreads,
+        mutex = mutex
     )
 
-    private val mutex = Mutex()
     private var interpreter: Interpreter? = null
     private val _modelState = MutableStateFlow(modelLoader.checkAvailability())
     override val modelState: StateFlow<SegmentationModelState> = _modelState.asStateFlow()
