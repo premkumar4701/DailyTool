@@ -415,7 +415,7 @@ flowchart TD
 
 ### 📍 Live Implementation Status Tracker
 * **Project Directory:** `/home/prem/Prem/Android/DailyTool` (Git initialized, AGP 9.5.2, Kotlin 2.2.10, Target SDK 37, Min SDK 28)
-* **Current Focus:** **Phase 1 In Progress — Tasks 1–8 Complete & Signed Off; Next: Task 9 (`:core:modeldelivery` & `:core:storage`)** *(Phase 0 signed off with conditions; Task 8 signed off with deterministic `SkillRegistry` router, `SkillDispatcher`, and lazy production `LlmEngine` locked to `Q4_K_M` [`repack=OFF`, `n_ctx=2048`, `n_batch=512`]; `Q3_K_M` remains optional low-RAM fallback; release skeleton APK **`19,053,657` B / `18.17 MiB`**, `bundletool` install-time Play download **`22,935,154` B / `21.87 MiB`**, NFR-04 budgets: `<= 50 MiB` base APK, `<= 45 MiB` install-time Play DL, `<= 1.2 GiB` total Play DL)*
+* **Current Focus:** **Phase 1 Complete (`phase1-done`, Tasks 1–9) — Next: Phase 2 (Verification Spikes → Image Engine → Document Engine → Wire `SkillDispatcher`)** *(Phase 0 signed off with conditions; Tasks 1–9 complete; pending physical-device checks tracked under **Before First Play Upload**; release skeleton APK **`19,053,657` B / `18.17 MiB`**, `bundletool` install-time Play download **`22,935,154` B / `21.87 MiB`**, NFR-04 budgets: `<= 50 MiB` base APK, `<= 45 MiB` install-time Play DL, `<= 1.2 GiB` total Play DL)*
 * **Spike 1 Status:** ✅ **Executed & Verified**
   * Built successfully via `./gradlew assembleDebug assembleRelease` with CMake 4.1.2 + NDK 30 and verified `./gradlew testDebugUnitTest`.
   * Configured build-type-aware native packaging: debug builds (`arm64-v8a`, `x86_64`) use dynamic ARM NEON / KleidiAI CPU variant plugins (`useLegacyPackaging = true`), while release builds (`arm64-v8a` only) statically link GGML (`armv8.2-a+dotprod` + KleidiAI) with `useLegacyPackaging = false`. The Spike 1+2 baseline release APK (`32,901,143` bytes / `31.38 MiB`, unminified) fit under 35 MB only before image/document dependencies were added (`llama.cpp` native libs `libai-chat.so` + `libomp.so` are `10.09 MiB` / `10,577,032` B); NFR-04 is queued for redefinition in Phase 1.
@@ -703,7 +703,7 @@ flowchart TD
 ### Phase 0 Conditional Sign-Off Gates $\rightarrow$ Task 8 Complete; Phase 2 Pre-Task 4.4 Active
 * **Task 8 signed off:** Routing uses the deterministic `SkillRegistry` pipeline (exit bar met in sealed round 2); `Q4_K_M` is the locked v1.0 default (`Q3_K_M` optional low-RAM fallback; not compared on content tasks). Document chunking, content-task `repack` comparison, length control, and `> ~5 s` UX remain mandatory in **Pre-Task 4.4**.
 
-### Phase 1: Core Framework & Engine (Weeks 3–5) — Ordered Task List
+### Phase 1: Core Framework & Engine (Weeks 3–5) — COMPLETE (`phase1-done`)
 > **Execution Order:** Task 1 (cleanup) $\rightarrow$ Task 2 (modules + debug source-set move) $\rightarrow$ Task 3 (LiteRT swap) $\rightarrow$ Task 4 (`:image_model_pack`) $\rightarrow$ remaining Phase 1 tasks.
 > **Old $\rightarrow$ New Task Mapping:** old Task 3 $\rightarrow$ Task 1, old Task 7 $\rightarrow$ Task 2, old Task 1 $\rightarrow$ Task 3, old Task 2 $\rightarrow$ Task 4; Tasks 5–9 unchanged.
 
@@ -791,8 +791,8 @@ flowchart TD
      * **Step 7 — `SkillDispatcher` (`ea044f1`):** Pure-Kotlin `SkillExecutor` + type-safe `SkillDispatcher.Builder` (`Dispatch -> SkillRequestBuilder -> SkillExecutor -> SkillDispatchOutput(skillId, result, warnings)`). Bound Android executors (`executors/ImageSkillExecutors.kt`) for `passport`, `resize/compress` (with optional `background_color` segmentation), and `remove_background`. Unbound skills (`recolor`, `inpaint`, `summarize`, `search`, `patch`) return `PartialFailure("<Skill> is not available yet.")`. Builder warnings are preserved and rendered in `CommandLabSection`, which now runs all dispatches through `SkillDispatcher`. `SkillDispatcherTest` passes.
      * **Verification:** `90/90` JVM unit tests passing (`domain/skills`: 62, `engine/llm`: 8, `engine/image`: 16, `app`: 4); `:app:compileDebugKotlin`, `:app:compileStagingKotlin`, `:app:assembleRelease`, and `:app:verifyReleaseNoInternetPermission` all `PASS`; zero debug/experiment symbols (`Task8Step4Runner`, `Task8Step6Runner`, `CommandLabSection`, `SpikeLabScreen`, `classifyWithGrammar`) in `app/build/outputs/mapping/release/mapping.txt`.
    * **Adopted path (Fallback Promoted):** Because the 1.5B classifier did not beat router+chips (Step 4), the **deterministic `SkillRegistry` keyword router + slot gate + UI action chips is now the primary dispatch path**, with `Q4_K_M` reserved for content tasks.
-9. [ ] **Implement `:core:modeldelivery` and `:core:storage`** (PAD listener, SAF `.gguf` importer with SHA-256 verification, `SessionCacheManager`, and direct `requery` FTS5 store with `AmountQueryNormalizer`).
-   * *Progress — Step 1 of 3 (`:core:modeldelivery` complete; Task 9 NOT marked done):*
+9. [x] **Implement `:core:modeldelivery` and `:core:storage`** (PAD listener, SAF `.gguf` importer with SHA-256 verification, `SessionCacheManager`, and direct `requery` FTS5 store with `AmountQueryNormalizer`) — **DONE (pending device checks listed under Before First Play Upload):**
+   * *Step 1 of 3 (`:core:modeldelivery` complete):*
      * **Privacy:** Set `android:allowBackup="false"`, updated `data_extraction_rules.xml` (`cloud-backup` & `device-transfer`) and `backup_rules.xml` (API 28–30) to exclude `root`/`file`/`database`/`sharedpref`/`external`. Added `VerifyNoAllowBackupTask` (`verifyReleaseNoAllowBackup`, `verifyStagingNoAllowBackup`) next to `VerifyNoInternetPermissionTask` in `app/build.gradle.kts`; proven to fail when `allowBackup="true"` (`NFR-01 Privacy violation: android:allowBackup must be explicitly "false" in merged manifest (found "true")`), passing when `"false"`.
      * **Model Allowlist (`core/modeldelivery/src/main/assets/model_allowlist.json`):** Real SHA-256 hashes & sizes parsed via pure-Kotlin `SimpleJson` (no `org.json` stub issues, fails closed on non-64-hex placeholders):
        * `qwen2.5-1.5b-instruct-q4_k_m.gguf` (`default`, `1,117,320,736` B, SHA-256 `6a1a2eb6d15622bf3c96857206351ba97e1af16c30d7a74ee38970e434e9407e`, `nCtx=2048, nBatch=512, useExtraBufts=false`).
@@ -803,29 +803,42 @@ flowchart TD
        * SAF import of `qwen2.5-1.5b-instruct-q4_k_m.gguf` (`1,065.56 MiB`) streamed smooth progress (`25%` → `64%` → `100%`) with Cancel Import button active; `LlmEngine.load(ready.path)` loaded from `/data/user/0/io.github.premkumar4701.dailytool/files/models/qwen2.5-1.5b-instruct-q4_k_m.gguf` in **`3,189 ms`** (`Total PSS: 1,093.6 MB`, `VmHWM: 1,146.6 MB`, `RssAnon: 135.5 MB`, `RssFile: 984.0 MB`).
        * Full standalone SHA-256 (`Sha256Verifier.computeSha256`, 256 KB buffer): **`3,104 ms` (`343.3 MB/s`)**; toybox `sha256sum`: **`3.59 s`** (`Q4_K_M`) / **`3.24 s`** (`Q3_K_M`).
        * Cold restart confirmed cheap startup marker check enters `ModelState.Ready(qwen2.5-1.5b-instruct-q4_k_m)` immediately even with PAD pack `APP_UNAVAILABLE`.
-   * *Progress — Step 2 of 3 (`:core:storage` session/cache — **unit-verified; device check pending**; Task 9 NOT marked done):*
+   * *Step 2 of 3 (`:core:storage` session/cache — **unit-verified; device check pending**):*
      * **Working principles:** Added Section `1.2 Working Principles` (make it work → good → beautiful; finish each step working/error-free and backlog tuning; cheap irreversible decisions now; single Phase 3 UI with debug Command tab as harness).
      * **`SessionCacheManager` (`:core:storage/session/`):** Per-session staging dir under `cacheDir/sessions/<sessionId>/` with streaming 256 KB buffer copies (handles 12 MP photos & 100-page PDFs without loading full files in memory), original SAF file never modified, bounded version history (`maxVersions = 5`) with undo/redo + redo-branch truncation + eviction of oldest versions & thumbnails, downsampled thumbnails (`AndroidThumbnailGenerator`: `BitmapFactory.inSampleSize` + `PdfRenderer` page 0), atomic `session.json` metadata for process-death restore, startup sweep (orphaned `.tmp`, corrupt dirs, stale `> 24 h`, low-storage LRU), zero `Log.*` calls (never logs file names, URIs, or contents).
      * **Non-destructive saving:** `SuggestedFileName` (`name_edited.ext`, sanitized, never matches original) + `saveActiveVersionToUri(...)` for SAF `CreateDocument` (no new permissions on `minSdk 28`). Returns `SaveResult.Saved(uri, suggestedFileName, bytesWritten)` or `SaveResult.Error(Cancelled | InsufficientStorage | WriteFailed | NoActiveVersion)` and always retains staged files until `closeSession()`.
      * **Verification:** `12/12` JVM unit tests passing in `:core:storage:testDebugUnitTest` (`SessionCacheManagerTest`: 7, `SuggestedFileNameTest`: 3, `AmountQueryNormalizerTest`: 2). `:app:compileDebugKotlin`, `:app:compileStagingKotlin`, `:app:assembleRelease`, and `:app:assembleStaging` all `PASS`; zero `Log.*` calls in `:core:storage`; zero debug symbols in `release/mapping.txt`.
      * **Debug harness:** Wired compact `Session Cache Harness` card inside the existing debug Command tab (`SpikeLabScreen.kt` — `Stage 12MP`, `Save SAF`, `Close`, plus auto-staging from `Pick Photo`/`Pick Document`).
      * **Emulator functional check (`spike4_api35_ps16k`, debug build):** **PASS** (stage 12 MP → thumbnail generated → SAF `CreateDocument` suggested `output_edited.jpg` → saved file verified in Downloads with matching bytes `163,624` B → `stagedKept=true` → `Close` → `cacheEmpty=true`, `totalBytes=0`). *Emulator timings are not representative; not claimed as the Redmi device check.*
-   * *Progress — Step 3 of 3 (`:core:storage` FTS5 document search store — **unit- and emulator-verified; Redmi timings pending**; Task 9 NOT marked done):*
+   * *Step 3 of 3 (`:core:storage` FTS5 document search store — **unit- and emulator-verified; Redmi timings & R8 staging run pending**):*
      * **`SessionSearchStore` (`:core:storage/search/`):** Direct `requery` `SQLiteOpenHelper` (no Room), one ephemeral `search.db` inside each session's staging dir (`SessionCacheManager.getSessionSearchDbFile(sessionId)`), deleted automatically by `closeSession()`, zero cross-session persistence or migrations, zero `Log.*` calls. Schema: `pages(doc_id, page_num, text)` + `pages_fts` (`doc_id UNINDEXED`, `page_num UNINDEXED`, `text`, `norm_tokens`, `unicode61`). Batched `Sequence<DocumentPage>` transactions (`batchSize = 20`) with progress and cancellation. `amount_range` stays in Phase 2.
      * **Query safety & bounded results:** `Fts5QueryBuilder` escapes/quotes every token and uses parameterized `MATCH ?` bindings only (`$ , " * - :` and FTS5 operators `AND OR NOT NEAR` never cause syntax errors). Capped at `100` hits and `200`-char snippets (`truncated` flag included). Supports keyword, exact phrase, prefix (`"stem"*`), and normalized amount search (`AmountQueryNormalizer`, including sentence-end punctuation like `$10,000.`).
      * **Safe regex search:** `RegexSearchSafety` rejects syntax errors, overlong patterns (`> 256` chars), nested/alternating variable-length quantifiers, `.*.*.*`, and backreference+quantifier ReDoS risks (fixed-count quantifiers like `\d{3}` inside `(?:,\d{3})*` are allowed). Extracts guaranteed literal anchors as FTS5 candidate filters when present, else scans `pages`. Guards matching with `CancellableCharSequence` (deadline timeout + cancellation inside `charAt()`).
      * **Verification:** `23/23` JVM unit tests passing in `:core:storage:testDebugUnitTest` (`AmountQueryNormalizerTest`: 2, `Fts5QueryBuilderTest`: 6, `RegexSearchSafetyTest`: 5, `SessionCacheManagerTest`: 7, `SuggestedFileNameTest`: 3). Instrumented `SessionSearchStoreInstrumentedTest` (`2/2` **PASS** on both `spike4_api28` and `spike4_api35_ps16k`, covering `$10,000`, `$10,000.`, `10,000.50`, sentence-end amounts, diacritics, no-match, special characters, result/snippet caps, anchored+unanchored regex, ReDoS rejection, index cancel, and `search.db` deletion on session close):
        * **API 28 emulator (indicative only):** `SQLite 3.49.0`, `indexMs=57.2`, `dbBytes=495,616`, `kwP50Us=520`, `phraseP50Us=355`, `prefixP50Us=481`, `amtP50Us=274`, `rxInvP50Us=479`.
        * **API 35 16 KB emulator (indicative only):** `SQLite 3.49.0`, `indexMs=41.0`, `dbBytes=495,616`, `kwP50Us=781`, `phraseP50Us=624`, `prefixP50Us=1,167`, `amtP50Us=564`, `rxInvP50Us=1,085`.
-   * **Device checks pending (no Redmi available):**
-     * [ ] Task 9 step 1: Real Play Asset Delivery (`internal-testing` track) download/confirmation/cancel/path-resolution check on a physical device.
-     * [ ] Task 9 step 2: On-device Redmi `staging` session check (stage 12 MP photo → save via SAF → open saved file → close session → confirm cache empty + record real-device timings).
-     * [ ] Task 9 step 3: Real-device Redmi FTS5 indexing/search timings (100-page corpus, keyword/phrase/prefix/amount/regex — emulator numbers are indicative only).
+### Before First Play Upload — Pending Device Checks (no Redmi available)
+* [ ] Task 9 step 1: Real Play Asset Delivery (`internal-testing` track) download/confirmation/cancel/path-resolution check on a physical device.
+* [ ] Task 9 step 2: On-device Redmi `staging` session check (stage 12 MP photo → save via SAF → open saved file → close session → confirm cache empty + record real-device timings).
+* [ ] Task 9 step 3: Real-device Redmi FTS5 indexing/search timings (100-page corpus, keyword/phrase/prefix/amount/regex — emulator numbers are indicative only).
+* [ ] Task 9 step 3: R8 `staging` run of `SessionSearchStore` (verify minified `requery` `SQLiteOpenHelper` + FTS5 + regex search with zero R8/JNI errors).
 
-### Phase 2: Studio Tools & Pipelines (Weeks 6–8)
-* [ ] Implement `engine:image` (LiteRT segmentation, Canvas compositing, minimal OpenCV inpainting).
-* [ ] Implement `engine:document` (PDFBox-Android, `PdfRenderer` + bundled ML Kit OCR bridge, SAX DOCX extractor, requery SQLite FTS5 indexer).
-* [ ] Assemble `domain:skills` with `SkillExecutionResult` error handling.
+### Phase 2: Studio Tools & Pipelines (Weeks 6–8) — Execution Order (Riskiest Unknowns First)
+1. **a) Verification spikes** *(one at a time, each with its own air-gap, 16 KB, and R8 check)*:
+   * [ ] Minimal OpenCV build (APK size impact, 16 KB alignment, R8 keep rules).
+   * [ ] ML Kit bundled OCR (verify whether it adds `INTERNET`/telemetry permissions, APK size impact, 16 KB alignment, R8).
+   * [ ] PDFBox-Android on a large PDF (memory footprint / `VmHWM`, extraction speed, R8).
+2. **b) Image engine (`:engine:image`):**
+   * [ ] Head-aware crop and passport quality (Task 3.4).
+   * [ ] Garment recolor (Task 3.5).
+   * [ ] OpenCV inpainting (Task 3.3).
+3. **c) Document engine (`:engine:document`):**
+   * [ ] DOCX extractor (Task 4.1).
+   * [ ] PDF extraction + OCR bridge (Tasks 4.2, 4.3).
+   * [ ] Summarization benchmark gate then skill (Task 4.4).
+   * [ ] Smart patch (Task 4.5).
+4. **d) Integration:**
+   * [ ] Wire executors for every skill into `SkillDispatcher` (with `SkillExecutionResult` error handling).
 
 ### Phase 3: Adaptive UI & Session Management (Weeks 9–11)
 * [ ] Build Compose design system (Pinned header, Chat stream, Result Cards, a11y 48dp targets).
