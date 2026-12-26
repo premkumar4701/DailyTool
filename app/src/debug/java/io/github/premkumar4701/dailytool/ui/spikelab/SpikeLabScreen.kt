@@ -49,6 +49,11 @@ import io.github.premkumar4701.dailytool.core.modeldelivery.ModelImportResult
 import io.github.premkumar4701.dailytool.core.modeldelivery.Sha256Verifier
 import io.github.premkumar4701.dailytool.core.modeldelivery.model.ModelState
 import io.github.premkumar4701.dailytool.core.modeldelivery.model.PadDeliveryState
+import io.github.premkumar4701.dailytool.core.storage.session.SaveResult
+import io.github.premkumar4701.dailytool.core.storage.session.SessionCacheManager
+import io.github.premkumar4701.dailytool.core.storage.session.SessionFileKind
+import io.github.premkumar4701.dailytool.core.storage.session.SessionSnapshot
+import io.github.premkumar4701.dailytool.core.storage.session.StageResult
 import io.github.premkumar4701.dailytool.domain.skills.PassportPhotoSkill
 import io.github.premkumar4701.dailytool.domain.skills.registry.model.FileKind
 import io.github.premkumar4701.dailytool.domain.skills.registry.router.RoutingResult
@@ -104,6 +109,11 @@ fun SpikeLabScreen(
     val modelRepository = remember(context, modelDeliveryManager) {
         DefaultModelRepository(context = context.applicationContext, deliveryManager = modelDeliveryManager)
     }
+    val sessionCacheManager = remember(context) {
+        SessionCacheManager(context.applicationContext)
+    }
+    var activeSession by remember { mutableStateOf<SessionSnapshot?>(null) }
+    var sessionStatus by remember { mutableStateOf("No active session") }
 
     var activeTab by remember { mutableStateOf(SpikeTab.COMMAND) }
     var commandText by remember { mutableStateOf("US visa photo white bg under 240kb") }
@@ -151,6 +161,11 @@ fun SpikeLabScreen(
 
     LaunchedEffect(Unit) {
         refreshMemory()
+        val cleanup = withContext(Dispatchers.IO) {
+            sessionCacheManager.cleanupOnStartup()
+        }
+        val cacheEmpty = withContext(Dispatchers.IO) { sessionCacheManager.isCacheEmpty() }
+        sessionStatus = "Startup sweep: dirs=${cleanup.deletedSessionDirs}, temps=${cleanup.deletedTempFiles}, cacheEmpty=$cacheEmpty"
     }
 
     DisposableEffect(modelRepository) {
@@ -298,6 +313,63 @@ fun SpikeLabScreen(
         runPassportOnUri(uri)
     }
 
+    val stageCommandUri: (Uri, SessionFileKind) -> Unit = { uri, kind ->
+        scope.launch {
+            isBusy = true
+            val startNs = System.nanoTime()
+            val staged = withContext(Dispatchers.IO) {
+                sessionCacheManager.startSessionFromUri(uri.toString(), kind)
+            }
+            val elapsedMs = (System.nanoTime() - startNs) / 1_000_000L
+            when (staged) {
+                is StageResult.Success -> {
+                    activeSession = staged.snapshot
+                    val snap = staged.snapshot
+                    val v = snap.activeVersion
+                    val thumbFile = v?.let { sessionCacheManager.getThumbnailFile(snap.sessionId, it) }
+                    val suggested = sessionCacheManager.getSuggestedSaveName(snap.sessionId)
+                    sessionStatus = buildString {
+                        append("Staged in ${elapsedMs}ms | ")
+                        append("id=${snap.sessionId.take(8)} | ")
+                        append("v=${snap.versions.size}/5 | ")
+                        append("bytes=${snap.originalSizeBytes} | ")
+                        append("thumb=${thumbFile?.length() ?: 0}B | ")
+                        append("suggested=$suggested")
+                    }
+                }
+
+                is StageResult.Failure -> {
+                    sessionStatus = "Stage failed (${elapsedMs}ms): ${staged.reason.message}"
+                }
+            }
+            isBusy = false
+        }
+    }
+
+    val sessionSaveLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.CreateDocument("image/jpeg")
+    ) { destUri: Uri? ->
+        val snap = activeSession ?: return@rememberLauncherForActivityResult
+        scope.launch {
+            isBusy = true
+            val startNs = System.nanoTime()
+            val saved = withContext(Dispatchers.IO) {
+                sessionCacheManager.saveActiveVersionToUri(snap.sessionId, destUri?.toString())
+            }
+            val elapsedMs = (System.nanoTime() - startNs) / 1_000_000L
+            val stillStaged = withContext(Dispatchers.IO) {
+                sessionCacheManager.getActiveVersionFile(snap.sessionId) != null
+            }
+            sessionStatus = when (saved) {
+                is SaveResult.Saved ->
+                    "Saved in ${elapsedMs}ms (${saved.bytesWritten} B) | stagedKept=$stillStaged"
+                is SaveResult.Error ->
+                    "Save error (${elapsedMs}ms): ${saved.reason.message} | stagedKept=$stillStaged"
+            }
+            isBusy = false
+        }
+    }
+
     val commandPhotoPickerLauncher = rememberLauncherForActivityResult(
         contract = ActivityResultContracts.OpenDocument()
     ) { uri: Uri? ->
@@ -307,6 +379,7 @@ fun SpikeLabScreen(
         commandFileName = CanvasTransformTool.resolveDisplayName(context, uri)
         commandExecutionPreview = null
         commandExecutionError = null
+        stageCommandUri(uri, SessionFileKind.IMAGE)
     }
 
     val commandDocPickerLauncher = rememberLauncherForActivityResult(
@@ -318,6 +391,7 @@ fun SpikeLabScreen(
         commandFileName = CanvasTransformTool.resolveDisplayName(context, uri)
         commandExecutionPreview = null
         commandExecutionError = null
+        stageCommandUri(uri, SessionFileKind.DOCUMENT)
     }
 
     Column(modifier = modifier.fillMaxSize()) {
@@ -442,6 +516,85 @@ fun SpikeLabScreen(
                             }
                         }
                     )
+
+                    Card(
+                        colors = CardDefaults.cardColors(
+                            containerColor = MaterialTheme.colorScheme.secondaryContainer
+                        ),
+                        modifier = Modifier.fillMaxWidth()
+                    ) {
+                        Column(
+                            modifier = Modifier.padding(12.dp),
+                            verticalArrangement = Arrangement.spacedBy(8.dp)
+                        ) {
+                            Text(
+                                text = "Session Cache Harness (:core:storage)",
+                                fontWeight = FontWeight.SemiBold
+                            )
+                            Text(
+                                text = sessionStatus,
+                                fontSize = 11.sp,
+                                fontFamily = FontFamily.Monospace
+                            )
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                horizontalArrangement = Arrangement.spacedBy(8.dp)
+                            ) {
+                                OutlinedButton(
+                                    onClick = {
+                                        scope.launch {
+                                            isBusy = true
+                                            val fixture = withContext(Dispatchers.IO) {
+                                                SyntheticPortraitGenerator.ensure12MpTestJpeg(context)
+                                            }
+                                            isBusy = false
+                                            stageCommandUri(Uri.fromFile(fixture), SessionFileKind.IMAGE)
+                                        }
+                                    },
+                                    enabled = !isBusy,
+                                    modifier = Modifier.weight(1f)
+                                ) {
+                                    Text("Stage 12MP")
+                                }
+                                Button(
+                                    onClick = {
+                                        val snap = activeSession ?: return@Button
+                                        val suggested = sessionCacheManager.getSuggestedSaveName(snap.sessionId)
+                                            ?: "output_edited.jpg"
+                                        sessionSaveLauncher.launch(suggested)
+                                    },
+                                    enabled = !isBusy && activeSession != null,
+                                    modifier = Modifier.weight(1f)
+                                ) {
+                                    Text("Save SAF")
+                                }
+                                OutlinedButton(
+                                    onClick = {
+                                        val snap = activeSession ?: return@OutlinedButton
+                                        scope.launch {
+                                            isBusy = true
+                                            val report = withContext(Dispatchers.IO) {
+                                                sessionCacheManager.closeSession(snap.sessionId)
+                                            }
+                                            val empty = withContext(Dispatchers.IO) {
+                                                sessionCacheManager.isCacheEmpty()
+                                            }
+                                            val bytes = withContext(Dispatchers.IO) {
+                                                sessionCacheManager.totalCacheBytes()
+                                            }
+                                            activeSession = null
+                                            sessionStatus = "Closed: dirs=${report.deletedSessionDirs}, freed=${report.freedBytes}B, cacheEmpty=$empty, totalBytes=$bytes"
+                                            isBusy = false
+                                        }
+                                    },
+                                    enabled = !isBusy && activeSession != null,
+                                    modifier = Modifier.weight(1f)
+                                ) {
+                                    Text("Close")
+                                }
+                            }
+                        }
+                    }
 
                     OutlinedButton(
                         onClick = {
