@@ -11,7 +11,13 @@
 ### 1.1 Executive Summary
 The **Offline AI Productivity Toolkit** is a privacy-first, 100% on-device Android application that replaces fragmented utility apps and complex toolbars with a conversational interface. Users attach an image or document, express their intent in everyday natural language, and a local Small Language Model (SLM) translates that intent into deterministic operations executed entirely on-device.
 
-### 1.2 Core Objectives
+### 1.2 Working Principles
+* **Make it work, then make it good, then make it beautiful.**
+* **Finish each step working and error-free with acceptable accuracy;** fine-tuning and higher accuracy go to the backlog.
+* **Small, cheap changes that are hard to change later are done now;** open-ended tuning (accuracy, vocabulary, polish) goes to the backlog.
+* **The production UI is built once, in Phase 3, with no throwaway screens;** the debug Command tab is the test harness until then.
+
+### 1.3 Core Objectives
 * **Zero-Knowledge Privacy:** Zero data leaves the device. The app operates with **no `android.permission.INTERNET` declared in the manifest**, creating a mathematically verifiable, OS-enforced air gap.
 * **Conversational Simplicity:** Users describe desired outcomes (e.g., *"Make this photo passport-ready for a US visa"*, *"Extract all dollar amounts in Section 3"*). The app infers, orchestrates, and executes the necessary processing steps.
 * **Deterministic Reliability:** Command routing and file mutations run deterministically in hardened Kotlin, OpenCV, and native Android APIs (`SkillRegistry` router + slot gate + chips). The local SLM never modifies raw binary files directly and is lazy-loaded only for content tasks (summaries, document Q&A, patch text).
@@ -797,6 +803,12 @@ flowchart TD
        * SAF import of `qwen2.5-1.5b-instruct-q4_k_m.gguf` (`1,065.56 MiB`) streamed smooth progress (`25%` → `64%` → `100%`) with Cancel Import button active; `LlmEngine.load(ready.path)` loaded from `/data/user/0/io.github.premkumar4701.dailytool/files/models/qwen2.5-1.5b-instruct-q4_k_m.gguf` in **`3,189 ms`** (`Total PSS: 1,093.6 MB`, `VmHWM: 1,146.6 MB`, `RssAnon: 135.5 MB`, `RssFile: 984.0 MB`).
        * Full standalone SHA-256 (`Sha256Verifier.computeSha256`, 256 KB buffer): **`3,104 ms` (`343.3 MB/s`)**; toybox `sha256sum`: **`3.59 s`** (`Q4_K_M`) / **`3.24 s`** (`Q3_K_M`).
        * Cold restart confirmed cheap startup marker check enters `ModelState.Ready(qwen2.5-1.5b-instruct-q4_k_m)` immediately even with PAD pack `APP_UNAVAILABLE`.
+   * *Progress — Step 2 of 3 (`:core:storage` session/cache complete; Task 9 NOT marked done):*
+     * **Working principles:** Added Section `1.2 Working Principles` (make it work → good → beautiful; finish each step working/error-free and backlog tuning; cheap irreversible decisions now; single Phase 3 UI with debug Command tab as harness).
+     * **`SessionCacheManager` (`:core:storage/session/`):** Per-session staging dir under `cacheDir/sessions/<sessionId>/` with streaming 256 KB buffer copies (handles 12 MP photos & 100-page PDFs without loading full files in memory), original SAF file never modified, bounded version history (`maxVersions = 5`) with undo/redo + redo-branch truncation + eviction of oldest versions & thumbnails, downsampled thumbnails (`AndroidThumbnailGenerator`: `BitmapFactory.inSampleSize` + `PdfRenderer` page 0), atomic `session.json` metadata for process-death restore, startup sweep (orphaned `.tmp`, corrupt dirs, stale `> 24 h`, low-storage LRU), zero `Log.*` calls (never logs file names, URIs, or contents).
+     * **Non-destructive saving:** `SuggestedFileName` (`name_edited.ext`, sanitized, never matches original) + `saveActiveVersionToUri(...)` for SAF `CreateDocument` (no new permissions on `minSdk 28`). Returns `SaveResult.Saved(uri, suggestedFileName, bytesWritten)` or `SaveResult.Error(Cancelled | InsufficientStorage | WriteFailed | NoActiveVersion)` and always retains staged files until `closeSession()`.
+     * **Verification:** `12/12` JVM unit tests passing in `:core:storage:testDebugUnitTest` (`SessionCacheManagerTest`: 7, `SuggestedFileNameTest`: 3, `AmountQueryNormalizerTest`: 2). `:app:compileDebugKotlin`, `:app:compileStagingKotlin`, `:app:assembleRelease`, and `:app:assembleStaging` all `PASS`; zero `Log.*` calls in `:core:storage`; zero debug symbols in `release/mapping.txt`.
+     * **Debug harness & pending on-device check:** Wired compact `Session Cache Harness` card inside the existing debug Command tab (`SpikeLabScreen.kt` — `Stage 12MP`, `Save SAF`, `Close`, plus auto-staging from `Pick Photo`/`Pick Document`). **On-device Redmi staging check (`12 MP` stage → SAF save → open saved file → close → confirm cache empty + timings) is pending device reconnection.**
 
 ### Phase 2: Studio Tools & Pipelines (Weeks 6–8)
 * [ ] Implement `engine:image` (LiteRT segmentation, Canvas compositing, minimal OpenCV inpainting).
