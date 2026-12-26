@@ -2,6 +2,7 @@ package io.github.premkumar4701.dailytool.core.storage.session
 
 import android.content.Context
 import io.github.premkumar4701.dailytool.core.storage.internal.SimpleJson
+import io.github.premkumar4701.dailytool.core.storage.search.SessionSearchStore
 import java.io.File
 import java.io.FileInputStream
 import java.io.FileOutputStream
@@ -482,6 +483,13 @@ class SessionCacheManager internal constructor(
 
     fun getVersionFile(sessionId: String, version: SessionVersion): File =
         File(sessionDir(sessionId), version.fileName)
+
+    /**
+     * Returns the ephemeral FTS5 database path located strictly inside the session staging dir.
+     * Calling [closeSession] deletes this file automatically along with all staged versions.
+     */
+    fun getSessionSearchDbFile(sessionId: String): File =
+        File(sessionDir(sessionId), SessionSearchStore.DEFAULT_DB_NAME)
 
     fun getThumbnailFile(sessionId: String, version: SessionVersion): File? {
         val thumbName = version.thumbnailFileName ?: return null
