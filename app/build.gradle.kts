@@ -118,6 +118,14 @@ androidComponents {
                     layout.buildDirectory.file("reports/airgap/${variant.name}-manifest-check.txt")
                 )
             }
+            val verifyNoAllowBackup = tasks.register<VerifyNoAllowBackupTask>(
+                "verify${variantCap}NoAllowBackup"
+            ) {
+                mergedManifest.set(variant.artifacts.get(SingleArtifact.MERGED_MANIFEST))
+                reportFile.set(
+                    layout.buildDirectory.file("reports/airgap/${variant.name}-allowbackup-check.txt")
+                )
+            }
             val verify16Kb = tasks.register<Verify16KbAlignmentTask>(
                 "verify${variantCap}16KbAlignment"
             ) {
@@ -143,7 +151,7 @@ androidComponents {
                     "check"
                 )
             }.configureEach {
-                dependsOn(verifyAirGap, verify16Kb)
+                dependsOn(verifyAirGap, verifyNoAllowBackup, verify16Kb)
             }
         }
     }
@@ -187,6 +195,49 @@ abstract class VerifyNoInternetPermissionTask : DefaultTask() {
         val out = reportFile.get().asFile
         out.parentFile.mkdirs()
         out.writeText("PASS: android.permission.INTERNET absent from ${manifestFile.name}\n")
+    }
+}
+
+/**
+ * Enforces NFR-01 Privacy by failing release/staging builds if android:allowBackup is not
+ * explicitly set to false in the merged manifest.
+ */
+abstract class VerifyNoAllowBackupTask : DefaultTask() {
+    @get:InputFile
+    abstract val mergedManifest: RegularFileProperty
+
+    @get:OutputFile
+    abstract val reportFile: RegularFileProperty
+
+    @TaskAction
+    fun verify() {
+        val manifestFile = mergedManifest.get().asFile
+        val doc = DocumentBuilderFactory.newInstance().apply {
+            isNamespaceAware = true
+        }.newDocumentBuilder().parse(manifestFile)
+
+        val androidNs = "http://schemas.android.com/apk/res/android"
+        val appNodes = doc.getElementsByTagName("application")
+        if (appNodes.length == 0) {
+            throw GradleException(
+                "NFR-01 Privacy check failed: <application> element missing from ${manifestFile.absolutePath}"
+            )
+        }
+        val appEl = appNodes.item(0) as org.w3c.dom.Element
+        val allowBackup = appEl.getAttributeNS(androidNs, "allowBackup").ifBlank {
+            appEl.getAttribute("android:allowBackup")
+        }
+
+        if (!allowBackup.equals("false", ignoreCase = true)) {
+            throw GradleException(
+                "NFR-01 Privacy violation: android:allowBackup must be explicitly \"false\" in merged manifest " +
+                    "(found \"${allowBackup.ifBlank { "<unset, defaults to true>" }}\"): ${manifestFile.absolutePath}"
+            )
+        }
+
+        val out = reportFile.get().asFile
+        out.parentFile.mkdirs()
+        out.writeText("PASS: android:allowBackup=false in ${manifestFile.name}\n")
     }
 }
 

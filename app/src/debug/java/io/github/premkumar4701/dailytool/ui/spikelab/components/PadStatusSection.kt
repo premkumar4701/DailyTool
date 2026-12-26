@@ -32,6 +32,7 @@ fun PadStatusSection(
     isBusy: Boolean,
     onCheckLocation: () -> Unit,
     onFetchPack: () -> Unit,
+    onCancelPack: () -> Unit = {},
     onConfirmDialog: () -> Unit,
     onVerifyMmap: (String) -> Unit,
     onLoadGgufFromPad: (String) -> Unit,
@@ -72,6 +73,9 @@ fun PadStatusSection(
                         progress = { padState.progress },
                         modifier = Modifier.fillMaxWidth()
                     )
+                    OutlinedButton(onClick = onCancelPack, enabled = !isBusy) {
+                        Text("Cancel Download")
+                    }
                 }
 
                 is PadDeliveryState.NeedsConfirmation -> {
@@ -83,6 +87,14 @@ fun PadStatusSection(
                     Button(onClick = onConfirmDialog, enabled = !isBusy) {
                         Text("Confirm Download")
                     }
+                }
+
+                is PadDeliveryState.Canceled -> {
+                    Text(
+                        text = padState.message,
+                        fontSize = 12.sp,
+                        fontFamily = FontFamily.Monospace
+                    )
                 }
 
                 is PadDeliveryState.NotAvailable -> {

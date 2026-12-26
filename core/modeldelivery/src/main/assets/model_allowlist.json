@@ -1,0 +1,32 @@
+{
+  "schemaVersion": 1,
+  "defaultModelId": "qwen2.5-1.5b-instruct-q4_k_m",
+  "models": [
+    {
+      "id": "qwen2.5-1.5b-instruct-q4_k_m",
+      "displayName": "Qwen2.5-1.5B-Instruct (Q4_K_M, Default)",
+      "fileName": "qwen2.5-1.5b-instruct-q4_k_m.gguf",
+      "sizeBytes": 1117320736,
+      "sha256": "6a1a2eb6d15622bf3c96857206351ba97e1af16c30d7a74ee38970e434e9407e",
+      "tier": "default",
+      "requiredConfig": {
+        "nCtx": 2048,
+        "nBatch": 512,
+        "useExtraBufts": false
+      }
+    },
+    {
+      "id": "qwen2.5-1.5b-instruct-q3_k_m",
+      "displayName": "Qwen2.5-1.5B-Instruct (Q3_K_M, Low-RAM)",
+      "fileName": "qwen2.5-1.5b-instruct-q3_k_m.gguf",
+      "sizeBytes": 924455968,
+      "sha256": "58cb5c05ecef48e82961f1a2be6544145ea26136f69dddda4bbbd092f0e4b993",
+      "tier": "low_ram",
+      "requiredConfig": {
+        "nCtx": 2048,
+        "nBatch": 512,
+        "useExtraBufts": false
+      }
+    }
+  ]
+}

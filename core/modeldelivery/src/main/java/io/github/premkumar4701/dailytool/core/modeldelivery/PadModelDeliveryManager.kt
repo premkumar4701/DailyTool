@@ -17,9 +17,127 @@ import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 
 /**
- * Play Asset Delivery implementation of [ModelDeliveryManager] for Spike 2.
+ * Lightweight, JVM-testable snapshot of Play Core's `AssetPackState`.
  */
-class PadModelDeliveryManager(context: Context) : ModelDeliveryManager {
+data class RawAssetPackState(
+    val name: String,
+    val status: Int,
+    val errorCode: Int = 0,
+    val bytesDownloaded: Long = 0L,
+    val totalBytesToDownload: Long = 0L,
+    val transferProgressPercent: Int = 0
+)
+
+/**
+ * Lightweight, JVM-testable snapshot of Play Core's `AssetPackLocation`.
+ */
+data class RawAssetPackLocation(
+    val assetsPath: String?,
+    val storageMethod: Int
+)
+
+/**
+ * Thin seam over [AssetPackManager] so [PadModelDeliveryManager] can be unit-tested with fakes.
+ */
+interface AssetPackClient {
+    fun registerListener(onStateUpdate: (RawAssetPackState) -> Unit)
+    fun unregisterListener()
+    fun getPackLocation(packName: String): RawAssetPackLocation?
+    fun getPackStates(
+        packName: String,
+        onSuccess: (RawAssetPackState?) -> Unit,
+        onFailure: (Throwable) -> Unit
+    )
+    fun fetch(
+        packName: String,
+        onSuccess: (RawAssetPackState?) -> Unit,
+        onFailure: (Throwable) -> Unit
+    )
+    fun cancel(packName: String): RawAssetPackState?
+    fun showConfirmationDialog(launcher: ActivityResultLauncher<IntentSenderRequest>)
+}
+
+internal class PlayCoreAssetPackClient(
+    private val assetPackManager: AssetPackManager
+) : AssetPackClient {
+
+    private var activeListener: AssetPackStateUpdateListener? = null
+
+    override fun registerListener(onStateUpdate: (RawAssetPackState) -> Unit) {
+        if (activeListener != null) return
+        val listener = AssetPackStateUpdateListener { packState ->
+            onStateUpdate(packState.toRaw())
+        }
+        activeListener = listener
+        assetPackManager.registerListener(listener)
+    }
+
+    override fun unregisterListener() {
+        val listener = activeListener ?: return
+        assetPackManager.unregisterListener(listener)
+        activeListener = null
+    }
+
+    override fun getPackLocation(packName: String): RawAssetPackLocation? {
+        val location: AssetPackLocation = assetPackManager.getPackLocation(packName) ?: return null
+        return RawAssetPackLocation(
+            assetsPath = location.assetsPath(),
+            storageMethod = location.packStorageMethod()
+        )
+    }
+
+    override fun getPackStates(
+        packName: String,
+        onSuccess: (RawAssetPackState?) -> Unit,
+        onFailure: (Throwable) -> Unit
+    ) {
+        assetPackManager.getPackStates(listOf(packName))
+            .addOnSuccessListener { states -> onSuccess(states.packStates()[packName]?.toRaw()) }
+            .addOnFailureListener(onFailure)
+    }
+
+    override fun fetch(
+        packName: String,
+        onSuccess: (RawAssetPackState?) -> Unit,
+        onFailure: (Throwable) -> Unit
+    ) {
+        assetPackManager.fetch(listOf(packName))
+            .addOnSuccessListener { states -> onSuccess(states.packStates()[packName]?.toRaw()) }
+            .addOnFailureListener(onFailure)
+    }
+
+    override fun cancel(packName: String): RawAssetPackState? {
+        return assetPackManager.cancel(listOf(packName)).packStates()[packName]?.toRaw()
+    }
+
+    override fun showConfirmationDialog(launcher: ActivityResultLauncher<IntentSenderRequest>) {
+        assetPackManager.showConfirmationDialog(launcher)
+    }
+
+    private fun AssetPackState.toRaw(): RawAssetPackState = RawAssetPackState(
+        name = name(),
+        status = status(),
+        errorCode = errorCode(),
+        bytesDownloaded = bytesDownloaded(),
+        totalBytesToDownload = totalBytesToDownload(),
+        transferProgressPercent = transferProgressPercentage()
+    )
+}
+
+/**
+ * Play Asset Delivery implementation of [ModelDeliveryManager] for fast-follow model delivery.
+ */
+class PadModelDeliveryManager internal constructor(
+    private val client: AssetPackClient,
+    override val packName: String = PACK_NAME
+) : ModelDeliveryManager {
+
+    constructor(context: Context) : this(
+        client = PlayCoreAssetPackClient(
+            AssetPackManagerFactory.getInstance(context.applicationContext)
+        ),
+        packName = PACK_NAME
+    )
 
     companion object {
         private const val TAG = "PadModelDeliveryMgr"
@@ -40,48 +158,41 @@ class PadModelDeliveryManager(context: Context) : ModelDeliveryManager {
         }
     }
 
-    override val packName: String = PACK_NAME
-
-    private val assetPackManager: AssetPackManager =
-        AssetPackManagerFactory.getInstance(context.applicationContext)
-
     private val _state = MutableStateFlow<PadDeliveryState>(PadDeliveryState.Idle)
     override val state: StateFlow<PadDeliveryState> = _state.asStateFlow()
-
-    private val listener = AssetPackStateUpdateListener { packState ->
-        if (packState.name() == PACK_NAME) {
-            handlePackState(packState)
-        }
-    }
 
     private var listenerRegistered = false
 
     override fun registerListener() {
         if (!listenerRegistered) {
-            assetPackManager.registerListener(listener)
+            client.registerListener { packState ->
+                if (packState.name == packName) {
+                    handlePackState(packState)
+                }
+            }
             listenerRegistered = true
         }
     }
 
     override fun unregisterListener() {
         if (listenerRegistered) {
-            assetPackManager.unregisterListener(listener)
+            client.unregisterListener()
             listenerRegistered = false
         }
     }
 
     override fun checkPackLocation() {
         _state.value = PadDeliveryState.Checking
-        val location: AssetPackLocation? = runCatching {
-            assetPackManager.getPackLocation(PACK_NAME)
+        val location = runCatching {
+            client.getPackLocation(packName)
         }.onFailure { err ->
             Log.w(TAG, "getPackLocation failed", err)
         }.getOrNull()
 
         if (location != null) {
             val inspection = PadPackInspector.inspectAssetsDir(
-                assetsPath = location.assetsPath(),
-                storageMethod = location.packStorageMethod()
+                assetsPath = location.assetsPath,
+                storageMethod = location.storageMethod
             )
             _state.value = if (inspection.isMmapReady) {
                 PadDeliveryState.Ready(inspection)
@@ -91,64 +202,93 @@ class PadModelDeliveryManager(context: Context) : ModelDeliveryManager {
             return
         }
 
-        assetPackManager.getPackStates(listOf(PACK_NAME))
-            .addOnSuccessListener { states ->
-                val packState = states.packStates()[PACK_NAME]
+        client.getPackStates(
+            packName = packName,
+            onSuccess = { packState ->
                 if (packState != null) {
                     handlePackState(packState)
                 } else {
                     _state.value = PadDeliveryState.NotAvailable(
-                        "Pack '$PACK_NAME' not registered. Install via AAB + bundletool --local-testing or Play Store."
+                        reason = "Pack '$packName' not registered. Install via AAB + bundletool --local-testing or Play Store.",
+                        isNotInstalled = true
                     )
                 }
-            }
-            .addOnFailureListener { err ->
+            },
+            onFailure = { err ->
                 val errorCode = (err as? AssetPackException)?.errorCode
                 _state.value = PadDeliveryState.NotAvailable(
-                    "PAD pack unavailable (${err.message ?: err::class.simpleName}). " +
-                        "Note: Plain APK installs do not include Play Asset Delivery packs; use ./gradlew bundleRelease + bundletool --local-testing."
+                    reason = "PAD pack unavailable (${err.message ?: err::class.simpleName}). " +
+                        "Note: Plain APK installs do not include Play Asset Delivery packs; use ./gradlew bundleRelease + bundletool --local-testing.",
+                    isNotInstalled = true
                 )
                 Log.w(TAG, "getPackStates failed (code=$errorCode)", err)
             }
+        )
     }
 
     override fun fetchPack() {
         _state.value = PadDeliveryState.Checking
-        assetPackManager.fetch(listOf(PACK_NAME))
-            .addOnSuccessListener { states ->
-                val packState = states.packStates()[PACK_NAME]
+        client.fetch(
+            packName = packName,
+            onSuccess = { packState ->
                 if (packState != null) {
                     handlePackState(packState)
                 } else {
-                    _state.value = PadDeliveryState.NotAvailable("Fetch returned no state for '$PACK_NAME'.")
+                    _state.value = PadDeliveryState.NotAvailable(
+                        reason = "Fetch returned no state for '$packName'.",
+                        isNotInstalled = true
+                    )
                 }
-            }
-            .addOnFailureListener { err ->
+            },
+            onFailure = { err ->
                 val errorCode = (err as? AssetPackException)?.errorCode
                 _state.value = PadDeliveryState.Error(
                     message = "Fetch failed: ${err.message ?: err::class.simpleName}",
                     errorCode = errorCode
                 )
             }
+        )
+    }
+
+    override fun cancelPack() {
+        runCatching {
+            client.cancel(packName)
+        }.onSuccess { cancelledState ->
+            if (cancelledState != null && cancelledState.status == AssetPackStatus.COMPLETED) {
+                handlePackState(cancelledState)
+            } else {
+                _state.value = PadDeliveryState.Canceled(
+                    message = "Asset pack '$packName' download canceled."
+                )
+            }
+        }.onFailure { err ->
+            val errorCode = (err as? AssetPackException)?.errorCode
+            _state.value = PadDeliveryState.Error(
+                message = "Cancel failed: ${err.message ?: err::class.simpleName}",
+                errorCode = errorCode
+            )
+        }
     }
 
     override fun launchConfirmationDialog(launcher: ActivityResultLauncher<IntentSenderRequest>) {
         runCatching {
-            assetPackManager.showConfirmationDialog(launcher)
+            client.showConfirmationDialog(launcher)
         }.onFailure { err ->
-            _state.value = PadDeliveryState.Error("Unable to open confirmation dialog: ${err.message}")
+            _state.value = PadDeliveryState.Error(
+                message = "Unable to open confirmation dialog: ${err.message}"
+            )
         }
     }
 
-    private fun handlePackState(packState: AssetPackState) {
-        val status = packState.status()
+    private fun handlePackState(packState: RawAssetPackState) {
+        val status = packState.status
         val label = statusLabel(status)
         when (status) {
             AssetPackStatus.COMPLETED -> {
-                val location = assetPackManager.getPackLocation(PACK_NAME)
+                val location = runCatching { client.getPackLocation(packName) }.getOrNull()
                 val inspection = PadPackInspector.inspectAssetsDir(
-                    assetsPath = location?.assetsPath(),
-                    storageMethod = location?.packStorageMethod() ?: -1
+                    assetsPath = location?.assetsPath,
+                    storageMethod = location?.storageMethod ?: -1
                 )
                 _state.value = if (inspection.isMmapReady) {
                     PadDeliveryState.Ready(inspection)
@@ -163,8 +303,13 @@ class PadModelDeliveryManager(context: Context) : ModelDeliveryManager {
                 _state.value = PadDeliveryState.Downloading(
                     statusCode = status,
                     statusLabel = label,
-                    bytesDownloaded = packState.bytesDownloaded(),
-                    totalBytes = packState.totalBytesToDownload()
+                    bytesDownloaded = packState.bytesDownloaded,
+                    totalBytes = packState.totalBytesToDownload,
+                    transferProgressPercent = if (status == AssetPackStatus.TRANSFERRING) {
+                        packState.transferProgressPercent
+                    } else {
+                        -1
+                    }
                 )
             }
 
@@ -179,15 +324,21 @@ class PadModelDeliveryManager(context: Context) : ModelDeliveryManager {
 
             AssetPackStatus.NOT_INSTALLED -> {
                 _state.value = PadDeliveryState.NotAvailable(
-                    "Pack '$PACK_NAME' is NOT_INSTALLED. Tap 'Fetch Pack' (or install via bundletool --local-testing)."
+                    reason = "Pack '$packName' is NOT_INSTALLED. Tap 'Fetch Pack' (or install via bundletool --local-testing).",
+                    isNotInstalled = true
                 )
             }
 
-            AssetPackStatus.FAILED,
             AssetPackStatus.CANCELED -> {
+                _state.value = PadDeliveryState.Canceled(
+                    message = "Asset pack '$packName' download canceled."
+                )
+            }
+
+            AssetPackStatus.FAILED -> {
                 _state.value = PadDeliveryState.Error(
-                    message = "Asset pack $label (errorCode=${packState.errorCode()})",
-                    errorCode = packState.errorCode()
+                    message = "Asset pack FAILED (errorCode=${packState.errorCode})",
+                    errorCode = packState.errorCode
                 )
             }
 

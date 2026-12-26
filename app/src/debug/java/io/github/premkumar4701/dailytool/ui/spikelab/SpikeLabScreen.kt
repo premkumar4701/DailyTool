@@ -43,9 +43,17 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.arm.aichat.AiChat
 import io.github.premkumar4701.dailytool.core.common.SkillExecutionResult
+import io.github.premkumar4701.dailytool.core.modeldelivery.DefaultModelRepository
 import io.github.premkumar4701.dailytool.core.modeldelivery.ModelDeliveryManager
-import io.github.premkumar4701.dailytool.core.modeldelivery.SafModelImporter
+import io.github.premkumar4701.dailytool.core.modeldelivery.ModelImportResult
+import io.github.premkumar4701.dailytool.core.modeldelivery.Sha256Verifier
+import io.github.premkumar4701.dailytool.core.modeldelivery.model.ModelState
 import io.github.premkumar4701.dailytool.core.modeldelivery.model.PadDeliveryState
+import io.github.premkumar4701.dailytool.core.storage.session.SaveResult
+import io.github.premkumar4701.dailytool.core.storage.session.SessionCacheManager
+import io.github.premkumar4701.dailytool.core.storage.session.SessionFileKind
+import io.github.premkumar4701.dailytool.core.storage.session.SessionSnapshot
+import io.github.premkumar4701.dailytool.core.storage.session.StageResult
 import io.github.premkumar4701.dailytool.domain.skills.PassportPhotoSkill
 import io.github.premkumar4701.dailytool.domain.skills.registry.model.FileKind
 import io.github.premkumar4701.dailytool.domain.skills.registry.router.RoutingResult
@@ -98,6 +106,14 @@ fun SpikeLabScreen(
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
     val passportSkill = remember(imageSegmenterEngine) { PassportPhotoSkill(imageSegmenterEngine) }
+    val modelRepository = remember(context, modelDeliveryManager) {
+        DefaultModelRepository(context = context.applicationContext, deliveryManager = modelDeliveryManager)
+    }
+    val sessionCacheManager = remember(context) {
+        SessionCacheManager(context.applicationContext)
+    }
+    var activeSession by remember { mutableStateOf<SessionSnapshot?>(null) }
+    var sessionStatus by remember { mutableStateOf("No active session") }
 
     var activeTab by remember { mutableStateOf(SpikeTab.COMMAND) }
     var commandText by remember { mutableStateOf("US visa photo white bg under 240kb") }
@@ -145,14 +161,24 @@ fun SpikeLabScreen(
 
     LaunchedEffect(Unit) {
         refreshMemory()
+        val cleanup = withContext(Dispatchers.IO) {
+            sessionCacheManager.cleanupOnStartup()
+        }
+        val cacheEmpty = withContext(Dispatchers.IO) { sessionCacheManager.isCacheEmpty() }
+        sessionStatus = "Startup sweep: dirs=${cleanup.deletedSessionDirs}, temps=${cleanup.deletedTempFiles}, cacheEmpty=$cacheEmpty"
     }
 
-    DisposableEffect(modelDeliveryManager) {
-        modelDeliveryManager.registerListener()
-        onDispose { modelDeliveryManager.unregisterListener() }
+    DisposableEffect(modelRepository) {
+        modelRepository.start()
+        onDispose { modelRepository.close() }
+    }
+
+    LaunchedEffect(modelRepository) {
+        modelRepository.checkStartupState()
     }
 
     val padState by modelDeliveryManager.state.collectAsState()
+    val repoModelState by modelRepository.state.collectAsState()
     val segmenterModelState by imageSegmenterEngine.modelState.collectAsState()
 
     val confirmationLauncher = rememberLauncherForActivityResult(
@@ -182,6 +208,22 @@ fun SpikeLabScreen(
         }
     }
 
+    LaunchedEffect(repoModelState) {
+        when (val ms = repoModelState) {
+            is ModelState.Importing -> {
+                isCopying = true
+                copyProgress = ms.progress
+            }
+            is ModelState.Verifying -> {
+                isCopying = false
+                statusText = ms.message
+            }
+            else -> {
+                isCopying = false
+            }
+        }
+    }
+
     val modelPickerLauncher = rememberLauncherForActivityResult(
         contract = ActivityResultContracts.OpenDocument()
     ) { uri: Uri? ->
@@ -190,21 +232,29 @@ fun SpikeLabScreen(
             isBusy = true
             isCopying = true
             copyProgress = 0f
-            statusText = "Importing model file to local storage..."
+            statusText = "Importing model via ModelRepository (SAF + SHA-256)..."
 
-            val localPath = withContext(Dispatchers.IO) {
-                SafModelImporter.importToInternalStorage(context, uri) { progress ->
-                    copyProgress = progress
-                }
-            }
+            val importResult = modelRepository.importFromUri(uri)
             isCopying = false
 
-            if (localPath != null) {
-                isBusy = false
-                loadModelFromPosixPath(localPath, "SAF internal")
-            } else {
-                statusText = "Failed to copy model file."
-                isBusy = false
+            when (importResult) {
+                is ModelImportResult.Success -> {
+                    val mb = importResult.sizeBytes / (1024 * 1024)
+                    val speed = String.format(java.util.Locale.US, "%.1f MB/s", importResult.throughputMbPerSec)
+                    statusText = "Imported ${importResult.modelId} ($mb MB) in ${importResult.durationMs}ms ($speed). Loading..."
+                    isBusy = false
+                    loadModelFromPosixPath(importResult.path, "ModelRepository SAF")
+                }
+
+                ModelImportResult.Cancelled -> {
+                    statusText = "Model import cancelled (temp files cleaned)."
+                    isBusy = false
+                }
+
+                is ModelImportResult.Failure -> {
+                    statusText = "Import failed: ${importResult.reason.message}"
+                    isBusy = false
+                }
             }
         }
     }
@@ -263,6 +313,63 @@ fun SpikeLabScreen(
         runPassportOnUri(uri)
     }
 
+    val stageCommandUri: (Uri, SessionFileKind) -> Unit = { uri, kind ->
+        scope.launch {
+            isBusy = true
+            val startNs = System.nanoTime()
+            val staged = withContext(Dispatchers.IO) {
+                sessionCacheManager.startSessionFromUri(uri.toString(), kind)
+            }
+            val elapsedMs = (System.nanoTime() - startNs) / 1_000_000L
+            when (staged) {
+                is StageResult.Success -> {
+                    activeSession = staged.snapshot
+                    val snap = staged.snapshot
+                    val v = snap.activeVersion
+                    val thumbFile = v?.let { sessionCacheManager.getThumbnailFile(snap.sessionId, it) }
+                    val suggested = sessionCacheManager.getSuggestedSaveName(snap.sessionId)
+                    sessionStatus = buildString {
+                        append("Staged in ${elapsedMs}ms | ")
+                        append("id=${snap.sessionId.take(8)} | ")
+                        append("v=${snap.versions.size}/5 | ")
+                        append("bytes=${snap.originalSizeBytes} | ")
+                        append("thumb=${thumbFile?.length() ?: 0}B | ")
+                        append("suggested=$suggested")
+                    }
+                }
+
+                is StageResult.Failure -> {
+                    sessionStatus = "Stage failed (${elapsedMs}ms): ${staged.reason.message}"
+                }
+            }
+            isBusy = false
+        }
+    }
+
+    val sessionSaveLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.CreateDocument("image/jpeg")
+    ) { destUri: Uri? ->
+        val snap = activeSession ?: return@rememberLauncherForActivityResult
+        scope.launch {
+            isBusy = true
+            val startNs = System.nanoTime()
+            val saved = withContext(Dispatchers.IO) {
+                sessionCacheManager.saveActiveVersionToUri(snap.sessionId, destUri?.toString())
+            }
+            val elapsedMs = (System.nanoTime() - startNs) / 1_000_000L
+            val stillStaged = withContext(Dispatchers.IO) {
+                sessionCacheManager.getActiveVersionFile(snap.sessionId) != null
+            }
+            sessionStatus = when (saved) {
+                is SaveResult.Saved ->
+                    "Saved in ${elapsedMs}ms (${saved.bytesWritten} B) | stagedKept=$stillStaged"
+                is SaveResult.Error ->
+                    "Save error (${elapsedMs}ms): ${saved.reason.message} | stagedKept=$stillStaged"
+            }
+            isBusy = false
+        }
+    }
+
     val commandPhotoPickerLauncher = rememberLauncherForActivityResult(
         contract = ActivityResultContracts.OpenDocument()
     ) { uri: Uri? ->
@@ -272,6 +379,7 @@ fun SpikeLabScreen(
         commandFileName = CanvasTransformTool.resolveDisplayName(context, uri)
         commandExecutionPreview = null
         commandExecutionError = null
+        stageCommandUri(uri, SessionFileKind.IMAGE)
     }
 
     val commandDocPickerLauncher = rememberLauncherForActivityResult(
@@ -283,6 +391,7 @@ fun SpikeLabScreen(
         commandFileName = CanvasTransformTool.resolveDisplayName(context, uri)
         commandExecutionPreview = null
         commandExecutionError = null
+        stageCommandUri(uri, SessionFileKind.DOCUMENT)
     }
 
     Column(modifier = modifier.fillMaxSize()) {
@@ -408,6 +517,85 @@ fun SpikeLabScreen(
                         }
                     )
 
+                    Card(
+                        colors = CardDefaults.cardColors(
+                            containerColor = MaterialTheme.colorScheme.secondaryContainer
+                        ),
+                        modifier = Modifier.fillMaxWidth()
+                    ) {
+                        Column(
+                            modifier = Modifier.padding(12.dp),
+                            verticalArrangement = Arrangement.spacedBy(8.dp)
+                        ) {
+                            Text(
+                                text = "Session Cache Harness (:core:storage)",
+                                fontWeight = FontWeight.SemiBold
+                            )
+                            Text(
+                                text = sessionStatus,
+                                fontSize = 11.sp,
+                                fontFamily = FontFamily.Monospace
+                            )
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                horizontalArrangement = Arrangement.spacedBy(8.dp)
+                            ) {
+                                OutlinedButton(
+                                    onClick = {
+                                        scope.launch {
+                                            isBusy = true
+                                            val fixture = withContext(Dispatchers.IO) {
+                                                SyntheticPortraitGenerator.ensure12MpTestJpeg(context)
+                                            }
+                                            isBusy = false
+                                            stageCommandUri(Uri.fromFile(fixture), SessionFileKind.IMAGE)
+                                        }
+                                    },
+                                    enabled = !isBusy,
+                                    modifier = Modifier.weight(1f)
+                                ) {
+                                    Text("Stage 12MP")
+                                }
+                                Button(
+                                    onClick = {
+                                        val snap = activeSession ?: return@Button
+                                        val suggested = sessionCacheManager.getSuggestedSaveName(snap.sessionId)
+                                            ?: "output_edited.jpg"
+                                        sessionSaveLauncher.launch(suggested)
+                                    },
+                                    enabled = !isBusy && activeSession != null,
+                                    modifier = Modifier.weight(1f)
+                                ) {
+                                    Text("Save SAF")
+                                }
+                                OutlinedButton(
+                                    onClick = {
+                                        val snap = activeSession ?: return@OutlinedButton
+                                        scope.launch {
+                                            isBusy = true
+                                            val report = withContext(Dispatchers.IO) {
+                                                sessionCacheManager.closeSession(snap.sessionId)
+                                            }
+                                            val empty = withContext(Dispatchers.IO) {
+                                                sessionCacheManager.isCacheEmpty()
+                                            }
+                                            val bytes = withContext(Dispatchers.IO) {
+                                                sessionCacheManager.totalCacheBytes()
+                                            }
+                                            activeSession = null
+                                            sessionStatus = "Closed: dirs=${report.deletedSessionDirs}, freed=${report.freedBytes}B, cacheEmpty=$empty, totalBytes=$bytes"
+                                            isBusy = false
+                                        }
+                                    },
+                                    enabled = !isBusy && activeSession != null,
+                                    modifier = Modifier.weight(1f)
+                                ) {
+                                    Text("Close")
+                                }
+                            }
+                        }
+                    }
+
                     OutlinedButton(
                         onClick = {
                             scope.launch {
@@ -483,8 +671,10 @@ fun SpikeLabScreen(
                 SpikeTab.SPIKE_1 -> {
                     Spike1Controls(
                         isBusy = isBusy,
+                        isCopying = isCopying,
                         hasLoadedModel = loadedModelPath != null,
                         onPickModel = { modelPickerLauncher.launch(arrayOf("*/*")) },
+                        onCancelImport = { modelRepository.cancelImport() },
                         onRunBenchmark = {
                             if (loadedModelPath == null) {
                                 Toast.makeText(context, "Please pick a model first", Toast.LENGTH_SHORT).show()
@@ -517,6 +707,50 @@ fun SpikeLabScreen(
                         }
                     }
 
+                    val readyState = repoModelState as? ModelState.Ready
+                    Text(
+                        text = "ModelRepository: ${repoModelState::class.simpleName}" +
+                            (readyState?.let { " (${it.modelId})" } ?: ""),
+                        fontSize = 12.sp,
+                        fontFamily = FontFamily.Monospace
+                    )
+                    if (readyState != null) {
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.spacedBy(8.dp)
+                        ) {
+                            OutlinedButton(
+                                onClick = {
+                                    scope.launch {
+                                        isBusy = true
+                                        statusText = "Measuring full SHA-256 hash on device..."
+                                        val res = withContext(Dispatchers.IO) {
+                                            runCatching { Sha256Verifier.computeSha256(File(readyState.path)) }
+                                        }
+                                        res.onSuccess { h ->
+                                            val speed = String.format(java.util.Locale.US, "%.1f MB/s", h.throughputMbPerSec)
+                                            statusText = "Full SHA-256: ${h.durationMs}ms ($speed)\n${h.sha256}\nPath: ${readyState.path}"
+                                        }.onFailure { err ->
+                                            statusText = "Hash failed: ${err.message}"
+                                        }
+                                        isBusy = false
+                                    }
+                                },
+                                enabled = !isBusy,
+                                modifier = Modifier.weight(1f)
+                            ) {
+                                Text("Time Full Hash")
+                            }
+                            Button(
+                                onClick = { loadModelFromPosixPath(readyState.path, "ModelRepository Ready") },
+                                enabled = !isBusy,
+                                modifier = Modifier.weight(1f)
+                            ) {
+                                Text("Load Ready")
+                            }
+                        }
+                    }
+
                     PadStatusSection(
                         packName = modelDeliveryManager.packName,
                         padState = padState,
@@ -524,6 +758,7 @@ fun SpikeLabScreen(
                         isBusy = isBusy,
                         onCheckLocation = { modelDeliveryManager.checkPackLocation() },
                         onFetchPack = { modelDeliveryManager.fetchPack() },
+                        onCancelPack = { modelDeliveryManager.cancelPack() },
                         onConfirmDialog = { modelDeliveryManager.launchConfirmationDialog(confirmationLauncher) },
                         onVerifyMmap = { targetPath ->
                             scope.launch {
@@ -999,28 +1234,40 @@ private fun SpikeHeader(activeTab: SpikeTab) {
 @Composable
 private fun Spike1Controls(
     isBusy: Boolean,
+    isCopying: Boolean,
     hasLoadedModel: Boolean,
     onPickModel: () -> Unit,
+    onCancelImport: () -> Unit,
     onRunBenchmark: () -> Unit
 ) {
-    Row(
-        modifier = Modifier.fillMaxWidth(),
-        horizontalArrangement = Arrangement.spacedBy(8.dp)
-    ) {
-        Button(
-            onClick = onPickModel,
-            enabled = !isBusy,
-            modifier = Modifier.weight(1f)
+    Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            horizontalArrangement = Arrangement.spacedBy(8.dp)
         ) {
-            Text("Pick .gguf Model")
-        }
+            Button(
+                onClick = onPickModel,
+                enabled = !isBusy,
+                modifier = Modifier.weight(1f)
+            ) {
+                Text("Import .gguf Model")
+            }
 
-        Button(
-            onClick = onRunBenchmark,
-            enabled = !isBusy && hasLoadedModel,
-            modifier = Modifier.weight(1f)
-        ) {
-            Text("Run Benchmark")
+            Button(
+                onClick = onRunBenchmark,
+                enabled = !isBusy && hasLoadedModel,
+                modifier = Modifier.weight(1f)
+            ) {
+                Text("Run Benchmark")
+            }
+        }
+        if (isCopying) {
+            OutlinedButton(
+                onClick = onCancelImport,
+                modifier = Modifier.fillMaxWidth()
+            ) {
+                Text("Cancel Import")
+            }
         }
     }
 }
