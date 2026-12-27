@@ -184,11 +184,11 @@ flowchart TD
 | Library | Version / Source | Purpose | License |
 | :--- | :--- | :--- | :--- |
 | **llama.cpp** | Native Git Submodule | Native on-device GGUF inference & GBNF grammar parser | MIT |
-| **LiteRT (TFLite)** | `com.google.ai.edge.litert:litert:1.4.2` *(2.3+ requires Kotlin 2.4 metadata; revisit in dependency-upgrade task)* | Lightweight on-device `.tflite` inference without Google telemetry transport | Apache 2.0 |
+| **LiteRT (TFLite)** | `com.google.ai.edge.litert:litert:2.5.0` *(upgraded from `1.4.2` after Phase 1)* | Lightweight on-device `.tflite` inference without Google telemetry transport | Apache 2.0 |
 | **OpenCV Minimal** | Custom Build (4.10.0) | Stripped build with only `photo` (inpaint) and `imgproc` (~7 MB) | Apache 2.0 |
 | **Play Asset Delivery** | `com.google.android.play:asset-delivery:2.2.2` | Fast-follow model delivery with real filesystem paths | Google Play Core |
 | **SQLite Android** | `com.github.requery:sqlite-android:3.49.0` (JitPack; 16 KB ELF aligned) | Guaranteed FTS5 full-text indexing across all API levels | Apache 2.0 |
-| **Jetpack Compose** | 2026.02.01 BOM | Declarative UI, split workspace, before/after slider | Apache 2.0 |
+| **Jetpack Compose** | 2026.12.00 BOM *(compileSdk 37.1, targetSdk 37)* | Declarative UI, split workspace, before/after slider | Apache 2.0 |
 | **Apache PDFBox-Android** | `com.tom-roush:pdfbox-android:2.0.27.0` | Digital PDF text extraction and metadata parsing | Apache 2.0 |
 | **Android XmlPullParser** | Built-in Android SDK | Lightweight streaming DOCX extraction from `word/document.xml` | Android Public SDK |
 
@@ -822,6 +822,23 @@ flowchart TD
 * [ ] Task 9 step 2: On-device Redmi `staging` session check (stage 12 MP photo → save via SAF → open saved file → close session → confirm cache empty + record real-device timings).
 * [ ] Task 9 step 3: Real-device Redmi FTS5 indexing/search timings (100-page corpus, keyword/phrase/prefix/amount/regex — emulator numbers are indicative only).
 * [ ] Task 9 step 3: R8 `staging` run of `SessionSearchStore` (verify minified `requery` `SQLiteOpenHelper` + FTS5 + regex search with zero R8/JNI errors).
+* [ ] Dependency upgrade (`llama.cpp b13718`): On-device Redmi `staging` benchmark (`Task8Step6Runner`, compare TTFT/tok/s/memory vs `b13436` baseline).
+
+### Dependency Upgrade Summary (Between Phase 1 and Phase 2)
+* Upgraded on branch `chore/deps-upgrade-phase1-to-phase2` with unit tests, `assembleRelease`, air-gap/allowBackup/16 KB checks, and `spike4_api35_ps16k` (API 35, 16 KB page size) debug smoke tests passing after every step:
+  * **Gradle + AGP:** `9.6.0` $\rightarrow$ `9.9.4`, AGP `9.5.2` $\rightarrow$ `9.5.3` (release APK: `19,070,946` B, delta `0` B).
+  * **Kotlin:** `2.2.10` $\rightarrow$ `2.5.0` (verified `kotlin-stdlib:2.5.0`; release APK: `19,054,966` B, delta `-15,980` B).
+  * **Compose + AndroidX:** `compose-bom` `2026.02.01` $\rightarrow$ `2026.12.00`, `core-ktx` `1.19.1` $\rightarrow$ `1.20.0`, `activity-compose` `1.13.0` $\rightarrow$ `1.13.1`, `compileSdk` `37` $\rightarrow$ `37.1` (`targetSdk` remains `37`; `lifecycle-runtime-ktx:2.11.1`, `androidx.test.ext:junit:1.3.0`, `espresso-core:3.7.0` already latest stable; release APK: `19,067,135` B, delta `+12,169` B).
+  * **LiteRT:** `1.4.2` $\rightarrow$ `2.5.0`. Merged manifest stays free of `INTERNET` and adds zero permissions/services/providers/receivers with zero workarounds (adds only `<uses-feature android.hardware.npu android:required="false" />` and 29 optional `<uses-native-library android:required="false" />` tags). All 6 `arm64-v8a` `.so` libs (`libLiteRt.so`, `liblitert_jni.so`, `libai-chat.so`, `libandroidx.graphics.path.so`, `libomp.so`, `libsqlite3x.so`) verified `0x4000`-aligned. Release APK: `21,033,082` B (delta **`+1,965,947` B / `+1.87 MiB`** vs Step c). Real `selfie_multiclass_256x256.tflite` inference verified on `spike4_api35_ps16k` (`init=68ms`, `load=0ms`, `mmap=true`, `seg=603ms`, `TOTAL=1089ms`).
+  * **llama.cpp:** `b13436` (`7b6f97fc`) $\rightarrow$ `b13718` (`5595b906d`, latest rolling release tag; note GitHub `/releases/latest` `v1.2.0` is 68 commits *behind* `b13436`). Release APK: `21,131,386` B (delta `+98,304` B vs Step d; total **`+2,060,440` B / `+1.96 MiB`** vs `19,070,946` B baseline). Staging benchmark added to Pending Device Checks above.
+  * **Deferred/unchanged note:** `play-asset-delivery(-ktx)` `2.2.2` has stable `2.3.0` available (outside this upgrade scope).
+* **LiteRT mask upscale experiment (4 local Spike 3 regression photos on `spike4_api35_ps16k`, LiteRT 2.5.0):**
+  * Compared current **Method A** (alpha ramp `0.15..0.85` at mask res, Skia bilinear upscale in `replaceBackground`) vs **Method B** (bilinear upscale raw background probability to source res, then apply alpha ramp).
+  * `IMG_20240325_190947461.MP.jpg` (seated man, `3000x4000`): `msA=267` vs `msB=1071`, `iou128=0.99875`, mask `mae=0.279`, RGB `MAE=0.205`.
+  * `Large size.jpg` (`3149x4724`): `msA=84` vs `msB=1014`, `iou128=0.99539`, mask `mae=0.781`, RGB `MAE=0.116`.
+  * `SimpleStraight.jpg` (`640x427`): `msA=1` vs `msB=18`, `iou128=0.99381`, mask `mae=0.904`, RGB `MAE=0.203`.
+  * `WithSpecsSideAngle.jpg` (`640x960`): `msA=4` vs `msB=41`, `iou128=0.99361`, mask `mae=0.833`, RGB `MAE=0.220`.
+  * **Decision:** Keep Method A. Upscaling probabilities before the alpha ramp is **4×–12× slower** on 12–15 MP images with nearly identical masks and does **not** resolve the seated-man jeans patchiness (inherent to `selfie_multiclass_256x256.tflite`; present identically in MediaPipe's raw background map).
 
 ### Phase 2: Studio Tools & Pipelines (Weeks 6–8) — Execution Order (Riskiest Unknowns First)
 1. **a) Verification spikes** *(one at a time, each with its own air-gap, 16 KB, and R8 check)*:
@@ -850,7 +867,7 @@ flowchart TD
 * [ ] Profile memory with Android Studio Profiler (verify peak RAM $\le 1.7$ GB).
 * [ ] **16 KB page-size runtime verification (before first Play upload):** Run the release build on a real 16 KB-page device or emulator (`PT_LOAD` ELF check in `Verify16KbAlignmentTask` is necessary but not sufficient — a misaligned RELRO segment crashes at runtime). Google Play 16 KB enforcement date: **February 1, 2027**.
 * [ ] Strict privacy audit: verify zero network sockets via OS packet inspection.
-* [ ] **Dependency-upgrade task (Kotlin 2.4+ / LiteRT 2.x & segmentation mask follow-up):** Upgrade Kotlin (`2.2.10` $\rightarrow$ `2.4+`) and try LiteRT 2.x (`2.3+`), upscale class probabilities before applying the alpha ramp (as MediaPipe did), and re-check the seated-man photo (light jeans on light background) alongside release APK size, 16 KB alignment, and `verifyReleaseNoInternetPermission`.
+* [x] **Dependency-upgrade task (Kotlin 2.5.0 / LiteRT 2.5.0 / llama.cpp `b13718` & segmentation mask follow-up):** Completed between Phase 1 and Phase 2 (see Dependency Upgrade Summary above). LiteRT `2.5.0` passed manifest/16 KB/APK checks (`+1.87 MiB`); mask probability-upscale-before-ramp experiment confirmed no fix for seated-man jeans patchiness and 4×–12× higher cost, so Method A was kept.
 * [ ] Finalize documentation and release APK.
 
 ---
@@ -876,8 +893,8 @@ flowchart TD
 | **DOCX Layout Complexity** | Medium | The native streaming SAX parser focuses on extracting structured body text, headers, and table cells for FTS5 indexing and generative export, avoiding complex binary DOCX rewriting. |
 | **Vulkan GPU Driver Inconsistencies** | High | Vulkan is strictly optional. CPU with ARM NEON is the stable default baseline. Vulkan is enabled only after an explicit device compatibility benchmark passes. |
 | **Scanned Multi-Page PDF Memory Spike** | Medium | `PdfRenderer` renders one page at a time into a reused `Bitmap` buffer, runs OCR, appends text, and recycles the bitmap before rendering the next page. |
-| **Transitive Google Telemetry / `INTERNET` Dependencies** | High | Google AARs (`mediapipe:tasks-core` via `datatransport`, and potentially bundled ML Kit dependencies) can pull `android.permission.INTERNET` and telemetry services into the merged manifest. Mitigate by using plain LiteRT (`1.4.2`, zero telemetry/network permissions), auditing any future AAR manifest merges (e.g., ML Kit), and enforcing `VerifyNoInternetPermissionTask` on every release build. |
-| **LiteRT Low-Contrast Segmentation Mask Patchiness** | Low–Medium | On the seated-man photo (light jeans on light background), the LiteRT `1.4.2` mask is patchy in the jeans area. Revisit in the dependency-upgrade task: (1) upscale class probabilities before applying the alpha ramp (as MediaPipe did), (2) try LiteRT 2.x, and re-check this photo then. |
+| **Transitive Google Telemetry / `INTERNET` Dependencies** | High | Google AARs (`mediapipe:tasks-core` via `datatransport`, and potentially bundled ML Kit dependencies) can pull `android.permission.INTERNET` and telemetry services into the merged manifest. Mitigate by using plain LiteRT (`2.5.0`, zero telemetry/network permissions), auditing any future AAR manifest merges (e.g., ML Kit), and enforcing `VerifyNoInternetPermissionTask` on every release build. |
+| **LiteRT Low-Contrast Segmentation Mask Patchiness** | Low–Medium | On the seated-man photo (light jeans on light background), `selfie_multiclass_256x256.tflite` is patchy in the jeans area on both LiteRT (`1.4.2` / `2.5.0`) and MediaPipe. Upscaling class probabilities before the alpha ramp did not fix it (IoU `0.99875`, 4× slower on 12 MP). Any fix would require a different model or post-processing/refinement pass. |
 | **Content-Task Latency (`repack=OFF` TTFT & Summary Length)** | Medium | `Q4_K_M repack=OFF` took `22.24 s` TTFT on a 280-word summary and emitted 5 bullets despite asking for 2 (`Task8Step6Runner`). Mitigate in the **pre-Task 4.4 gate**: benchmark `repack=OFF` vs `ON` with load-on-demand/unload-after, enforce token limits/stricter prompts/trimming, add progress/cancel UX for `> ~5 s` tasks, and tune chunk size. |
 
 ---

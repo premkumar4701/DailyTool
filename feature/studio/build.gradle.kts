@@ -6,7 +6,9 @@ plugins {
 android {
     namespace = "io.github.premkumar4701.dailytool.feature.studio"
     compileSdk {
-        version = release(37)
+        version = release(37) {
+            minorApiLevel = 1
+        }
     }
 
     defaultConfig {

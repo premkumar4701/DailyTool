@@ -5,7 +5,9 @@ plugins {
 android {
     namespace = "io.github.premkumar4701.dailytool.engine.llm"
     compileSdk {
-        version = release(37)
+        version = release(37) {
+            minorApiLevel = 1
+        }
     }
 
     ndkVersion = "30.0.16248370"
