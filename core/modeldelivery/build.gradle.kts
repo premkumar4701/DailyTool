@@ -5,7 +5,9 @@ plugins {
 android {
     namespace = "io.github.premkumar4701.dailytool.core.modeldelivery"
     compileSdk {
-        version = release(37)
+        version = release(37) {
+            minorApiLevel = 1
+        }
     }
 
     defaultConfig {
