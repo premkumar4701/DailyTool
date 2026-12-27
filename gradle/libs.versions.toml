@@ -9,7 +9,7 @@ activityCompose = "1.13.1"
 kotlin = "2.5.0"
 composeBom = "2026.12.00"
 playAssetDelivery = "2.2.2"
-litert = "1.4.2"
+litert = "2.5.0"
 requerySqlite = "3.49.0"
 
 [libraries]
