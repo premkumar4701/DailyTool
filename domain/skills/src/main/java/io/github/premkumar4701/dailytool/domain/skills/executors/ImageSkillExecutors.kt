@@ -44,7 +44,8 @@ class PassportPhotoSkillExecutor(
             targetWidthPx = request.widthPx,
             targetHeightPx = request.heightPx,
             backgroundColor = Color.parseColor(request.backgroundColorHex),
-            maxFileSizeKb = request.maxKb ?: request.preset.maxFileSizeKb ?: 240
+            maxFileSizeKb = request.maxKb ?: request.preset.maxFileSizeKb ?: 240,
+            headHeightRange = request.preset.headHeightRange
         )
         return when (val outcome = passportSkill.execute(context, imageUri, preset, requirePersonDetected)) {
             is SkillExecutionResult.Success -> SkillExecutionResult.Success(

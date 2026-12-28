@@ -826,7 +826,8 @@ fun SpikeLabScreen(
                                     CanvasTransformTool.exportJpegToPictures(
                                         context = context,
                                         jpegBytes = currentResult.compression.bytes,
-                                        fileName = exportName
+                                        fileName = exportName,
+                                        subDir = "spike3_task34"
                                     )
                                 }
                                 exported.onSuccess { path ->

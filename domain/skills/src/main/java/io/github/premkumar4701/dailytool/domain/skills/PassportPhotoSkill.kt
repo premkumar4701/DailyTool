@@ -7,17 +7,22 @@ import android.net.Uri
 import io.github.premkumar4701.dailytool.core.common.RecoveryAction
 import io.github.premkumar4701.dailytool.core.common.SkillExecutionResult
 import io.github.premkumar4701.dailytool.engine.image.CanvasTransformTool
+import io.github.premkumar4701.dailytool.engine.image.ForegroundComponentsResult
+import io.github.premkumar4701.dailytool.engine.image.HeadAwareCropper
 import io.github.premkumar4701.dailytool.engine.image.ImageSegmenterEngine
 import io.github.premkumar4701.dailytool.engine.image.LiteRtImageSegmenter
 import io.github.premkumar4701.dailytool.engine.image.SegmentationModelUnavailableException
+import io.github.premkumar4701.dailytool.engine.image.model.HeadDetectionResult
 import io.github.premkumar4701.dailytool.engine.image.model.PassportPhotoPreset
 import io.github.premkumar4701.dailytool.engine.image.model.PassportPhotoResult
 import io.github.premkumar4701.dailytool.engine.image.model.PassportStageTimings
 import java.io.File
+import java.util.Locale
 
 /**
  * Orchestrates the end-to-end Passport Photo pipeline:
- * Decode -> LiteRT Segmentation -> Canvas Background Replace -> Center Crop/Scale -> Binary-Search JPEG Compress.
+ * Decode -> LiteRT Segmentation -> Largest-Component Cleanup -> Head-Aware Crop/Pad
+ * -> Canvas Background Replace -> Binary-Search JPEG Compress.
  */
 class PassportPhotoSkill(
     private val segmenter: ImageSegmenterEngine
@@ -59,6 +64,7 @@ class PassportPhotoSkill(
         var sourceBitmap: Bitmap? = null
         var beforePreview: Bitmap? = null
         var maskBitmap: Bitmap? = null
+        var cleanedMaskBitmap: Bitmap? = null
         var bgReplacedBitmap: Bitmap? = null
         var croppedBitmap: Bitmap? = null
 
@@ -88,10 +94,60 @@ class PassportPhotoSkill(
                 )
             }
 
+            val hasClassMap = maskResult.classConfidences.isNotEmpty() &&
+                maskResult.classConfidences.size >= maskResult.maskWidth * maskResult.maskHeight * maskResult.classCount
+
+            val components: ForegroundComponentsResult
+            val headDetection: HeadDetectionResult
+            val activeMask: Bitmap
+            if (hasClassMap) {
+                components = HeadAwareCropper.filterLargestForegroundComponent(
+                    maskWidth = maskResult.maskWidth,
+                    maskHeight = maskResult.maskHeight,
+                    classConfidences = maskResult.classConfidences,
+                    classCount = maskResult.classCount
+                )
+                headDetection = HeadAwareCropper.detectHead(
+                    maskWidth = maskResult.maskWidth,
+                    maskHeight = maskResult.maskHeight,
+                    classConfidences = maskResult.classConfidences,
+                    keepMask = components.keepMask,
+                    classCount = maskResult.classCount
+                )
+                cleanedMaskBitmap = if (components.removedSpeckPixels > 0) {
+                    CanvasTransformTool.applyKeepMaskToAlphaMask(maskBitmap, components.keepMask)
+                } else {
+                    null
+                }
+                activeMask = cleanedMaskBitmap ?: maskBitmap
+            } else {
+                components = ForegroundComponentsResult(
+                    keepMask = BooleanArray(0),
+                    regionCount = if (maskResult.foregroundCoverage > 0f) 1 else 0,
+                    largestArea = 0,
+                    secondLargestArea = 0,
+                    hasMultiplePeople = false,
+                    removedSpeckPixels = 0
+                )
+                headDetection = HeadDetectionResult(
+                    hasFace = false,
+                    faceBox = null,
+                    headBox = null,
+                    faceCenterX = null,
+                    faceCenterY = null,
+                    faceHeightFraction = 0f,
+                    headHeightFraction = 0f,
+                    asymmetryScore = 0f,
+                    isLikelyNotFrontal = false,
+                    hairIncluded = false
+                )
+                activeMask = maskBitmap
+            }
+
             val bgReplaceStartNs = System.nanoTime()
             bgReplacedBitmap = CanvasTransformTool.replaceBackground(
                 source = sourceBitmap,
-                alphaMask = maskBitmap,
+                alphaMask = activeMask,
                 backgroundColor = preset.backgroundColor
             )
             val bgReplaceMs = elapsedMs(bgReplaceStartNs)
@@ -99,16 +155,41 @@ class PassportPhotoSkill(
             // Recycle large input and mask buffers eagerly before allocating output/compression buffers.
             sourceBitmap.recycle()
             sourceBitmap = null
+            if (cleanedMaskBitmap != null) {
+                cleanedMaskBitmap.recycle()
+                cleanedMaskBitmap = null
+            }
             maskBitmap.recycle()
             maskBitmap = null
 
             val cropStartNs = System.nanoTime()
-            croppedBitmap = CanvasTransformTool.cropAndScale(
-                source = bgReplacedBitmap,
-                aspectWidth = preset.aspectWidth,
-                aspectHeight = preset.aspectHeight,
+            val cropPlan = HeadAwareCropper.computeCropPlan(
+                sourceWidth = inputWidth,
+                sourceHeight = inputHeight,
+                maskWidth = maskResult.maskWidth,
+                maskHeight = maskResult.maskHeight,
                 targetWidthPx = preset.targetWidthPx,
-                targetHeightPx = preset.targetHeightPx
+                targetHeightPx = preset.targetHeightPx,
+                headHeightRange = preset.headHeightRange,
+                headDetection = headDetection
+            )
+            val qualityMetrics = CanvasTransformTool.computeQualityMetricsFromBitmap(
+                previewBitmap = beforePreview,
+                faceBoxInMask = headDetection.faceBox,
+                maskWidth = maskResult.maskWidth,
+                maskHeight = maskResult.maskHeight
+            )
+            val warnings = HeadAwareCropper.buildWarnings(
+                components = components,
+                headDetection = headDetection,
+                cropPlan = cropPlan,
+                headHeightRange = preset.headHeightRange,
+                qualityMetrics = qualityMetrics
+            )
+            croppedBitmap = CanvasTransformTool.cropAndPadWithPlan(
+                source = bgReplacedBitmap,
+                plan = cropPlan,
+                backgroundColor = preset.backgroundColor
             )
             val cropScaleMs = elapsedMs(cropStartNs)
 
@@ -146,7 +227,14 @@ class PassportPhotoSkill(
                 modelLoadSource = maskResult.modelLoadSource,
                 zeroCopyMmap = maskResult.zeroCopyMmap,
                 timings = timings,
-                compression = compression
+                compression = compression,
+                warnings = warnings,
+                measuredHeadFraction = cropPlan.measuredHeadFraction,
+                wasPadded = cropPlan.wasPadded,
+                scaleFactor = cropPlan.scaleFactor,
+                headDetection = headDetection,
+                qualityMetrics = qualityMetrics,
+                removedSpeckPixels = components.removedSpeckPixels
             )
             beforePreview = null
             croppedBitmap = null
@@ -156,8 +244,10 @@ class PassportPhotoSkill(
             } else {
                 "EXCEEDED ${preset.maxFileSizeKb} KB budget (min Q=${compression.quality})"
             }
+            val warnNote = if (warnings.isEmpty()) "" else " | warnings=${warnings.size}"
             val summary = "${preset.name}: ${inputWidth}x$inputHeight -> ${preset.targetWidthPx}x${preset.targetHeightPx} " +
-                "(${String.format("%.1f", compression.sizeKb)} KB @ Q=${compression.quality}, ${compression.iterations} iters, $budgetNote) in ${totalMs}ms"
+                "(${result.headFractionMessage}, ${String.format(Locale.US, "%.1f", compression.sizeKb)} KB @ Q=${compression.quality}, " +
+                "${compression.iterations} iters, $budgetNote$warnNote) in ${totalMs}ms"
             SkillExecutionResult.Success(data = result, summary = summary)
         } catch (e: SegmentationModelUnavailableException) {
             val safeRollback = beforePreview
@@ -174,6 +264,7 @@ class PassportPhotoSkill(
             )
         } finally {
             sourceBitmap?.let { if (!it.isRecycled) it.recycle() }
+            cleanedMaskBitmap?.let { if (!it.isRecycled) it.recycle() }
             maskBitmap?.let { if (!it.isRecycled) it.recycle() }
             bgReplacedBitmap?.let { if (!it.isRecycled) it.recycle() }
             beforePreview?.let { if (!it.isRecycled) it.recycle() }
