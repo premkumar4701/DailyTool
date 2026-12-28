@@ -12,7 +12,6 @@ playAssetDelivery = "2.2.2"
 litert = "2.5.0"
 requerySqlite = "3.49.0"
 mlkitTextRecognition = "16.0.1"
-pdfboxAndroid = "2.0.27.0"
 
 [libraries]
 androidx-core-ktx = { group = "androidx.core", name = "core-ktx", version.ref = "coreKtx" }
@@ -34,7 +33,6 @@ play-asset-delivery-ktx = { group = "com.google.android.play", name = "asset-del
 litert = { group = "com.google.ai.edge.litert", name = "litert", version.ref = "litert" }
 requery-sqlite-android = { group = "com.github.requery", name = "sqlite-android", version.ref = "requerySqlite" }
 mlkit-text-recognition = { group = "com.google.mlkit", name = "text-recognition", version.ref = "mlkitTextRecognition" }
-pdfbox-android = { group = "com.tom-roush", name = "pdfbox-android", version.ref = "pdfboxAndroid" }
 
 [plugins]
 android-application = { id = "com.android.application", version.ref = "agp" }
