@@ -9,6 +9,7 @@ import android.graphics.Rect
 import android.net.Uri
 import io.github.premkumar4701.dailytool.core.common.RecoveryAction
 import io.github.premkumar4701.dailytool.core.common.SkillExecutionResult
+import io.github.premkumar4701.dailytool.domain.skills.GarmentRecolorSkill
 import io.github.premkumar4701.dailytool.domain.skills.PassportPhotoSkill
 import io.github.premkumar4701.dailytool.domain.skills.registry.dispatch.SkillDispatcher
 import io.github.premkumar4701.dailytool.domain.skills.registry.dispatch.SkillExecutor
@@ -24,7 +25,8 @@ import kotlin.math.roundToInt
 data class ImageSkillOutput(
     val beforePreviewBitmap: Bitmap,
     val afterBitmap: Bitmap,
-    val summary: String
+    val summary: String,
+    val warnings: List<String> = emptyList()
 )
 
 class PassportPhotoSkillExecutor(
@@ -52,7 +54,8 @@ class PassportPhotoSkillExecutor(
                 data = ImageSkillOutput(
                     beforePreviewBitmap = outcome.data.beforePreviewBitmap,
                     afterBitmap = outcome.data.afterBitmap,
-                    summary = outcome.summary
+                    summary = outcome.summary,
+                    warnings = outcome.data.warnings.map { it.message }
                 ),
                 summary = outcome.summary
             )
@@ -193,15 +196,50 @@ class RemoveBackgroundSkillExecutor(
     }
 }
 
+class GarmentRecolorSkillExecutor(
+    private val context: Context,
+    private val imageUri: Uri,
+    private val recolorSkill: GarmentRecolorSkill
+) : SkillExecutor<SkillExecutionRequest.RecolorGarment, ImageSkillOutput> {
+
+    override suspend fun execute(
+        request: SkillExecutionRequest.RecolorGarment
+    ): SkillExecutionResult<ImageSkillOutput> {
+        return when (val outcome = recolorSkill.execute(context, imageUri, request.targetColorHex)) {
+            is SkillExecutionResult.Success -> {
+                val data = outcome.data
+                // Recycle full-res bitmap after creating preview copy for Command Lab UI to save RAM.
+                val preview = data.afterPreviewBitmap
+                if (!data.afterBitmap.isRecycled && data.afterBitmap !== preview) {
+                    data.afterBitmap.recycle()
+                }
+                SkillExecutionResult.Success(
+                    data = ImageSkillOutput(
+                        beforePreviewBitmap = data.beforePreviewBitmap,
+                        afterBitmap = preview,
+                        summary = outcome.summary,
+                        warnings = data.warnings.map { it.message }
+                    ),
+                    summary = outcome.summary
+                )
+            }
+            is SkillExecutionResult.PartialFailure -> outcome
+            is SkillExecutionResult.Unrecoverable -> outcome
+        }
+    }
+}
+
 fun createImageSkillDispatcher(
     context: Context,
     imageUri: Uri,
     passportSkill: PassportPhotoSkill,
-    segmenterEngine: ImageSegmenterEngine
+    segmenterEngine: ImageSegmenterEngine,
+    garmentRecolorSkill: GarmentRecolorSkill = GarmentRecolorSkill(segmenterEngine)
 ): SkillDispatcher = SkillDispatcher.Builder()
     .bindPassportPhoto(PassportPhotoSkillExecutor(context, imageUri, passportSkill))
     .bindResizeCompress(ResizeCompressSkillExecutor(context, imageUri, segmenterEngine))
     .bindRemoveBackground(RemoveBackgroundSkillExecutor(context, imageUri, segmenterEngine))
+    .bindRecolorGarment(GarmentRecolorSkillExecutor(context, imageUri, garmentRecolorSkill))
     .build()
 
 private fun padAndScale(source: Bitmap, targetW: Int, targetH: Int, padColor: Int): Bitmap {
