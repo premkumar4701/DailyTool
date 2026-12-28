@@ -16,7 +16,9 @@ import android.os.Build
 import android.os.Environment
 import android.provider.MediaStore
 import android.provider.OpenableColumns
+import io.github.premkumar4701.dailytool.engine.image.model.ImageQualityMetrics
 import io.github.premkumar4701.dailytool.engine.image.model.JpegCompressionResult
+import io.github.premkumar4701.dailytool.engine.image.model.PixelBox
 import java.io.ByteArrayOutputStream
 import java.io.File
 import java.io.FileOutputStream
@@ -193,6 +195,89 @@ object CanvasTransformTool {
 
         canvas.drawColor(backgroundColor, PorterDuff.Mode.DST_OVER)
         return output
+    }
+
+    /**
+     * Returns a copy of [alphaMask] with alpha cleared for every pixel excluded by [keepMask].
+     */
+    fun applyKeepMaskToAlphaMask(
+        alphaMask: Bitmap,
+        keepMask: BooleanArray
+    ): Bitmap {
+        val w = alphaMask.width
+        val h = alphaMask.height
+        val pixels = IntArray(w * h)
+        alphaMask.getPixels(pixels, 0, w, 0, 0, w, h)
+        HeadAwareCropper.applyKeepMaskToAlphaPixels(pixels, keepMask)
+        return Bitmap.createBitmap(pixels, w, h, Bitmap.Config.ARGB_8888)
+    }
+
+    /**
+     * Renders [source] onto a `[plan.outputWidth x plan.outputHeight]` canvas filled with
+     * [backgroundColor], padding seamlessly whenever [plan.srcRect] extends outside [source].
+     */
+    fun cropAndPadWithPlan(
+        source: Bitmap,
+        plan: HeadAwareCropPlan,
+        backgroundColor: Int
+    ): Bitmap {
+        val output = Bitmap.createBitmap(plan.outputWidth, plan.outputHeight, Bitmap.Config.ARGB_8888)
+        val canvas = Canvas(output)
+        canvas.drawColor(backgroundColor)
+        if (plan.sampleRect.width > 0 && plan.sampleRect.height > 0 &&
+            plan.destRect.width > 0 && plan.destRect.height > 0
+        ) {
+            val srcRect = Rect(
+                plan.sampleRect.left,
+                plan.sampleRect.top,
+                plan.sampleRect.left + plan.sampleRect.width,
+                plan.sampleRect.top + plan.sampleRect.height
+            )
+            val dstRect = Rect(
+                plan.destRect.left,
+                plan.destRect.top,
+                plan.destRect.left + plan.destRect.width,
+                plan.destRect.top + plan.destRect.height
+            )
+            val paint = Paint(Paint.ANTI_ALIAS_FLAG or Paint.FILTER_BITMAP_FLAG)
+            canvas.drawBitmap(source, srcRect, dstRect, paint)
+        }
+        return output
+    }
+
+    /**
+     * Computes approximate brightness and sharpness metrics on a downscaled preview bitmap,
+     * focused on [faceBoxInMask] when available so intentional background bokeh does not trigger
+     * a false blur warning.
+     */
+    fun computeQualityMetricsFromBitmap(
+        previewBitmap: Bitmap,
+        faceBoxInMask: PixelBox?,
+        maskWidth: Int,
+        maskHeight: Int
+    ): ImageQualityMetrics {
+        val w = previewBitmap.width
+        val h = previewBitmap.height
+        val pixels = IntArray(w * h)
+        previewBitmap.getPixels(pixels, 0, w, 0, 0, w, h)
+        val scaledBox = if (faceBoxInMask != null && !faceBoxInMask.isEmpty && maskWidth > 0 && maskHeight > 0) {
+            val sx = w.toFloat() / maskWidth.toFloat()
+            val sy = h.toFloat() / maskHeight.toFloat()
+            PixelBox(
+                left = (faceBoxInMask.left * sx).roundToInt().coerceIn(0, w - 1),
+                top = (faceBoxInMask.top * sy).roundToInt().coerceIn(0, h - 1),
+                right = (faceBoxInMask.right * sx).roundToInt().coerceIn(1, w),
+                bottom = (faceBoxInMask.bottom * sy).roundToInt().coerceIn(1, h)
+            ).takeIf { it.width >= 8 && it.height >= 8 }
+        } else {
+            null
+        }
+        return HeadAwareCropper.computeImageQualityMetrics(
+            argbPixels = pixels,
+            width = w,
+            height = h,
+            region = scaledBox
+        )
     }
 
     /**

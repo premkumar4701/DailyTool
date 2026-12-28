@@ -1,5 +1,7 @@
 package io.github.premkumar4701.dailytool.domain.skills.registry.model
 
+import io.github.premkumar4701.dailytool.engine.image.model.HeadHeightRange
+
 enum class VerificationStatus {
     VERIFIED,
     UNVERIFIED
@@ -30,5 +32,6 @@ data class PassportPresetSpec(
     val headHeightNote: String,
     val allowsDigitalBackgroundReplacement: DigitalEditPolicy,
     val sourceUrls: List<String>,
-    val notes: String
+    val notes: String,
+    val headHeightRange: HeadHeightRange = HeadHeightRange.UNVERIFIED_DEFAULT
 )

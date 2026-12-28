@@ -206,6 +206,16 @@ private fun PassportTimingSummaryCard(
         }
         appendLine("Input: ${result.inputWidth}x${result.inputHeight} (${String.format("%.2f", result.inputMegapixels)} MP)")
         appendLine("Output: ${result.outputWidth}x${result.outputHeight} | ${String.format("%.1f", result.compression.sizeKb)} KB (Q=${result.compression.quality}, ${result.compression.iterations} iters)")
+        appendLine("Head: ${result.headFractionMessage} | padded=${result.wasPadded} | scale=${String.format("%.2f", result.scaleFactor)}x | specksRemoved=${result.removedSpeckPixels}")
+        result.qualityMetrics?.let { qm ->
+            appendLine("Quality (approx): luma=${String.format("%.0f", qm.meanLuminance)}/255, lapVar=${String.format("%.0f", qm.laplacianVariance)}")
+        }
+        if (result.warnings.isNotEmpty()) {
+            result.warnings.forEach { w ->
+                val approx = if (w.isApproximate) " [approx]" else ""
+                appendLine("WARN ${w.code}$approx: ${w.message}")
+            }
+        }
         appendLine("FG Mask Coverage: ${(result.foregroundCoverage * 100).toInt()}%")
         append("Timings: decode=${t.decodeMs}ms, seg=${t.segmentMs}ms, bg=${t.bgReplaceMs}ms, crop=${t.cropScaleMs}ms, jpeg=${t.compressMs}ms | TOTAL=${t.totalMs}ms (limit ${PassportStageTimings.SPIKE_3_LATENCY_BUDGET_MS}ms)")
     }

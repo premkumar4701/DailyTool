@@ -84,12 +84,18 @@ class RegistryTablesTest {
         assertEquals(600, PassportPresetTable.US.targetHeightPx)
         assertEquals(240, PassportPresetTable.US.maxFileSizeKb)
         assertEquals(DigitalEditPolicy.PROHIBITED, PassportPresetTable.US.allowsDigitalBackgroundReplacement)
+        assertTrue(PassportPresetTable.US.headHeightRange.isVerified)
+        assertEquals(0.50f, PassportPresetTable.US.headHeightRange.minFraction, 0.001f)
+        assertEquals(0.69f, PassportPresetTable.US.headHeightRange.maxFraction, 0.001f)
 
         assertEquals(630, PassportPresetTable.INDIA.targetWidthPx)
         assertEquals(810, PassportPresetTable.INDIA.targetHeightPx)
         assertEquals(VerificationStatus.UNVERIFIED, PassportPresetTable.INDIA.dimensionVerificationStatus)
         assertEquals(VerificationStatus.UNVERIFIED, PassportPresetTable.INDIA.fileSizeVerificationStatus)
         assertEquals(DigitalEditPolicy.UNVERIFIED, PassportPresetTable.INDIA.allowsDigitalBackgroundReplacement)
+        assertFalse(PassportPresetTable.INDIA.headHeightRange.isVerified)
+        assertEquals(0.50f, PassportPresetTable.INDIA.headHeightRange.minFraction, 0.001f)
+        assertEquals(0.69f, PassportPresetTable.INDIA.headHeightRange.maxFraction, 0.001f)
         assertTrue(PassportPresetTable.INDIA.notes.contains("cgitoronto.gov.in"))
         assertTrue(PassportPresetTable.INDIA.notes.contains("Indian Visa Online"))
 
@@ -98,11 +104,13 @@ class RegistryTablesTest {
         assertEquals(50, PassportPresetTable.UK.minFileSizeKb)
         assertEquals(10_240, PassportPresetTable.UK.maxFileSizeKb)
         assertEquals(DigitalEditPolicy.PROHIBITED, PassportPresetTable.UK.allowsDigitalBackgroundReplacement)
+        assertFalse(PassportPresetTable.UK.headHeightRange.isVerified)
 
         assertEquals(35.0, PassportPresetTable.SCHENGEN_EU.physicalWidthMm, 0.01)
         assertEquals(45.0, PassportPresetTable.SCHENGEN_EU.physicalHeightMm, 0.01)
         assertEquals(VerificationStatus.UNVERIFIED, PassportPresetTable.SCHENGEN_EU.dimensionVerificationStatus)
         assertEquals(VerificationStatus.UNVERIFIED, PassportPresetTable.SCHENGEN_EU.fileSizeVerificationStatus)
+        assertFalse(PassportPresetTable.SCHENGEN_EU.headHeightRange.isVerified)
 
         assertEquals(PassportPresetTable.US, PassportPresetTable.findByIdOrAlias("US Visa"))
         assertEquals(PassportPresetTable.INDIA, PassportPresetTable.findByIdOrAlias("passport seva"))

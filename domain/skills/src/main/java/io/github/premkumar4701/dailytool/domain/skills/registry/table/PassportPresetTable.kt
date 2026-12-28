@@ -3,6 +3,7 @@ package io.github.premkumar4701.dailytool.domain.skills.registry.table
 import io.github.premkumar4701.dailytool.domain.skills.registry.model.DigitalEditPolicy
 import io.github.premkumar4701.dailytool.domain.skills.registry.model.PassportPresetSpec
 import io.github.premkumar4701.dailytool.domain.skills.registry.model.VerificationStatus
+import io.github.premkumar4701.dailytool.engine.image.model.HeadHeightRange
 
 object PassportPresetTable {
 
@@ -27,6 +28,7 @@ object PassportPresetTable {
         maxFileSizeKb = 240,
         fileSizeVerificationStatus = VerificationStatus.VERIFIED,
         headHeightNote = "50% to 69% of total height (1 to 1-3/8 in / 25 to 35 mm on print)",
+        headHeightRange = HeadHeightRange.US_VERIFIED,
         allowsDigitalBackgroundReplacement = DigitalEditPolicy.PROHIBITED,
         sourceUrls = listOf(
             "https://travel.state.gov/content/travel/en/passports/how-apply/photos.html",
@@ -60,6 +62,7 @@ object PassportPresetTable {
         maxFileSizeKb = 250,
         fileSizeVerificationStatus = VerificationStatus.UNVERIFIED,
         headHeightNote = "UNVERIFIED: CGI Toronto/Ottawa cite 70–80% on 2x2 in; CGI Auckland cites 80–85% on 35x45 mm",
+        headHeightRange = HeadHeightRange.UNVERIFIED_DEFAULT,
         allowsDigitalBackgroundReplacement = DigitalEditPolicy.UNVERIFIED,
         sourceUrls = listOf(
             "https://www.cgitoronto.gov.in/docs/1626187593Photograph%20Guidance%20for%20Applicants.pdf",
@@ -92,6 +95,7 @@ object PassportPresetTable {
         maxFileSizeKb = 10_240,
         fileSizeVerificationStatus = VerificationStatus.VERIFIED,
         headHeightNote = "Digital upload: include head, shoulders, and upper body; online tool crops automatically (print equivalent 35 x 45 mm)",
+        headHeightRange = HeadHeightRange.UNVERIFIED_DEFAULT,
         allowsDigitalBackgroundReplacement = DigitalEditPolicy.PROHIBITED,
         sourceUrls = listOf(
             "https://www.gov.uk/photos-for-passports"
@@ -121,6 +125,8 @@ object PassportPresetTable {
         maxFileSizeKb = null,
         fileSizeVerificationStatus = VerificationStatus.UNVERIFIED,
         headHeightNote = "70% to 80% of total vertical height (32 to 36 mm on 35 x 45 mm print, ICAO Doc 9303)",
+        // Marked UNVERIFIED until verified alongside EU digital specs; falls back to default 50–69%.
+        headHeightRange = HeadHeightRange.UNVERIFIED_DEFAULT,
         allowsDigitalBackgroundReplacement = DigitalEditPolicy.UNVERIFIED,
         sourceUrls = listOf(
             "https://eur-lex.europa.eu/legal-content/EN/TXT/?uri=CELEX:32009R0810"
