@@ -76,6 +76,7 @@ import io.github.premkumar4701.dailytool.spike8.Task8Step6Runner
 import io.github.premkumar4701.dailytool.spikeb.SpikeBInpaintRunner
 import io.github.premkumar4701.dailytool.spikec2.SpikeC2PdfiumRunner
 import io.github.premkumar4701.dailytool.spikeocr.MlKitOcrSpikeRunner
+import io.github.premkumar4701.dailytool.task33.Task33InpaintRunner
 import io.github.premkumar4701.dailytool.task35.Task35RecolorRunner
 import io.github.premkumar4701.dailytool.telemetry.MemoryTelemetry
 import io.github.premkumar4701.dailytool.telemetry.MemoryTelemetryCollector
@@ -688,6 +689,34 @@ fun SpikeLabScreen(
                         modifier = Modifier.fillMaxWidth()
                     ) {
                         Text("Run Task 3.5 Batch (4x3)")
+                    }
+
+                    OutlinedButton(
+                        onClick = {
+                            scope.launch {
+                                isBusy = true
+                                statusText = "Running Task 3.3 inpaint batch (2 photos x 3 cases)..."
+                                val outcome = withContext(Dispatchers.Default) {
+                                    runCatching {
+                                        Task33InpaintRunner.runBatch(context) { msg ->
+                                            statusText = msg
+                                        }
+                                    }
+                                }
+                                outcome.onSuccess { text ->
+                                    task8ReportText = text
+                                    statusText = "Task 3.3 batch complete (exported to Pictures/spike3_task33)"
+                                }.onFailure { err ->
+                                    statusText = "Task 3.3 batch failed: ${err.message ?: err::class.simpleName}"
+                                }
+                                refreshMemory()
+                                isBusy = false
+                            }
+                        },
+                        enabled = !isBusy,
+                        modifier = Modifier.fillMaxWidth()
+                    ) {
+                        Text("Run Task 3.3 Batch (2x3)")
                     }
 
                     if (task8ReportText.isNotBlank()) {
