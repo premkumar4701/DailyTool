@@ -15,10 +15,10 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 
 @Composable
-internal fun SpikeCPdfBoxSection(
+internal fun SpikeC2PdfiumSection(
     isBusy: Boolean,
     reportText: String,
-    onRunPdfBoxBench: () -> Unit,
+    onRunPdfiumBench: () -> Unit,
     modifier: Modifier = Modifier
 ) {
     Column(
@@ -26,11 +26,11 @@ internal fun SpikeCPdfBoxSection(
         verticalArrangement = Arrangement.spacedBy(12.dp)
     ) {
         Button(
-            onClick = onRunPdfBoxBench,
+            onClick = onRunPdfiumBench,
             enabled = !isBusy,
             modifier = Modifier.fillMaxWidth()
         ) {
-            Text(text = "Run PDFBox 100p + Edge Cases")
+            Text(text = "Run PDFium Bench (100p + edge cases)")
         }
 
         if (reportText.isNotBlank()) {
