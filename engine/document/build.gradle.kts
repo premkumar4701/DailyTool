@@ -109,4 +109,5 @@ dependencies {
     implementation(project(":core:common"))
     implementation(project(":core:storage"))
     testImplementation(libs.junit)
+    testImplementation(libs.kxml2)
 }
