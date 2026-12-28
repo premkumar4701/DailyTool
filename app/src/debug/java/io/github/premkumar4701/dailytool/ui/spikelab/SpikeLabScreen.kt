@@ -73,6 +73,7 @@ import io.github.premkumar4701.dailytool.spike5.Spike5BenchmarkRunner
 import io.github.premkumar4701.dailytool.spike5.Spike5GrammarAndPrompts
 import io.github.premkumar4701.dailytool.spike8.Task8Step4Runner
 import io.github.premkumar4701.dailytool.spike8.Task8Step6Runner
+import io.github.premkumar4701.dailytool.spikeb.SpikeBInpaintRunner
 import io.github.premkumar4701.dailytool.spikeocr.MlKitOcrSpikeRunner
 import io.github.premkumar4701.dailytool.telemetry.MemoryTelemetry
 import io.github.premkumar4701.dailytool.telemetry.MemoryTelemetryCollector
@@ -82,6 +83,7 @@ import io.github.premkumar4701.dailytool.ui.spikelab.components.CommandLabSectio
 import io.github.premkumar4701.dailytool.ui.spikelab.components.Fts5SpikeSection
 import io.github.premkumar4701.dailytool.ui.spikelab.components.MemoryTelemetryCard
 import io.github.premkumar4701.dailytool.ui.spikelab.components.MlKitOcrSpikeSection
+import io.github.premkumar4701.dailytool.ui.spikelab.components.SpikeBInpaintSection
 import io.github.premkumar4701.dailytool.ui.spikelab.components.PadStatusSection
 import io.github.premkumar4701.dailytool.ui.spikelab.components.PassportSpikeSection
 import io.github.premkumar4701.dailytool.ui.spikelab.components.StatusCard
@@ -151,6 +153,7 @@ fun SpikeLabScreen(
     var spike5RepackEnabled by remember { mutableStateOf(true) }
     var spike5ReportText by remember { mutableStateOf("") }
     var mlKitOcrReportText by remember { mutableStateOf("") }
+    var spikeBReportText by remember { mutableStateOf("") }
     val q3File = remember { Spike5BenchmarkRunner.resolveModelFile(context, Spike5BenchmarkRunner.Q3_FILENAME) }
     val q4File = remember { Spike5BenchmarkRunner.resolveModelFile(context, Spike5BenchmarkRunner.Q4_FILENAME) }
 
@@ -1100,6 +1103,29 @@ fun SpikeLabScreen(
                         }
                     )
                 }
+
+                SpikeTab.OPENCV_INPAINT -> {
+                    SpikeBInpaintSection(
+                        isBusy = isBusy,
+                        reportText = spikeBReportText,
+                        onRunInpaintBench = {
+                            scope.launch {
+                                isBusy = true
+                                statusText = "Running Spike B OpenCV ROI inpaint benchmark..."
+                                val report = withContext(Dispatchers.IO) {
+                                    SpikeBInpaintRunner.runBenchmark(
+                                        context = context,
+                                        onProgress = { msg -> statusText = msg }
+                                    )
+                                }
+                                spikeBReportText = report
+                                statusText = "Spike B OpenCV inpaint complete"
+                                refreshMemory()
+                                isBusy = false
+                            }
+                        }
+                    )
+                }
             }
 
             MemoryTelemetryCard(
@@ -1199,6 +1225,19 @@ private fun SpikeHeader(activeTab: SpikeTab) {
             )
             Text(
                 text = "Runs bundled Latin text-recognition (16.0.1) on 3 sample images with cold/warm timings and memory telemetry.",
+                style = MaterialTheme.typography.bodyMedium,
+                color = MaterialTheme.colorScheme.onSurfaceVariant
+            )
+        }
+
+        SpikeTab.OPENCV_INPAINT -> {
+            Text(
+                text = "Phase 2 - Spike B: Minimal OpenCV Inpaint",
+                style = MaterialTheme.typography.headlineSmall,
+                fontWeight = FontWeight.Bold
+            )
+            Text(
+                text = "Benchmarks static arm64-v8a OpenCV 4.14.0 (core/imgproc/photo) ROI inpainting (TELEA & NS) at 64/256/512.",
                 style = MaterialTheme.typography.bodyMedium,
                 color = MaterialTheme.colorScheme.onSurfaceVariant
             )
