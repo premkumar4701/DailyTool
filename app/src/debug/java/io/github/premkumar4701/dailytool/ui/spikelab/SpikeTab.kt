@@ -5,6 +5,7 @@ package io.github.premkumar4701.dailytool.ui.spikelab
  */
 enum class SpikeTab(val label: String) {
     COMMAND("Command"),
+    PDFBOX("Spike C: PDFBox"),
     MLKIT_OCR("Spike A: ML Kit"),
     OPENCV_INPAINT("Spike B: OpenCV"),
     SPIKE_1("Spike 1: SAF + Bench"),
