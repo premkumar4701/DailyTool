@@ -8,3 +8,6 @@
 -keep class * implements com.google.firebase.components.ComponentRegistrar {
     public <init>();
 }
+
+# PDFBox-Android 2.0.27.0 references optional JPEG2000 decoder class not on classpath.
+-dontwarn com.gemalto.jp2.JP2Decoder
