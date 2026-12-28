@@ -92,11 +92,14 @@ object GarmentRecolorEngine {
     private const val ACHROMATIC_TARGET_CHROMA = 0.020f
 
     /**
-     * Lightness blend toward target color (single strictly-monotonic curve in Oklab).
-     * Keeps 38% of the source lightness slope so wrinkles, folds, and seams stay crisp.
+     * Additive mean-anchored lightness shift factor in Oklab (`[0.6, 0.8]` range).
+     * Shifting by `s * (targetL - meanGarmentL)` keeps local fabric shading (`dL`) intact while
+     * pulling the garment's overall brightness squarely toward the target color.
      */
-    private const val CHROMATIC_LIGHTNESS_BLEND = 0.62f
-    private const val ACHROMATIC_TARGET_LIGHTNESS_BLEND = 0.75f
+    const val LIGHTNESS_SHIFT_STRENGTH = 0.80f
+    private const val ACHROMATIC_TARGET_LIGHTNESS_SHIFT_STRENGTH = 0.85f
+    private const val MIN_OUTPUT_L = 0.02f
+    private const val MAX_OUTPUT_L = 0.98f
 
     private val SRGB_TO_LINEAR = FloatArray(256) { i ->
         val c = i / 255.0
@@ -408,16 +411,76 @@ object GarmentRecolorEngine {
     }
 
     /**
+     * Computes the mask-weighted mean Oklab lightness `L` over garment pixels inside one strip,
+     * returning `(weightedSumL, totalWeight)` so callers can accumulate across strips with bounded RAM.
+     */
+    fun accumulateGarmentLightnessStrip(
+        stripPixels: IntArray,
+        width: Int,
+        startY: Int,
+        stripHeight: Int,
+        sourceHeight: Int,
+        mask: FloatArray,
+        maskWidth: Int,
+        maskHeight: Int,
+        stride: Int = 1
+    ): Pair<Double, Double> {
+        val step = stride.coerceAtLeast(1)
+        var sumL = 0.0
+        var sumW = 0.0
+        for (localY in 0 until stripHeight step step) {
+            val srcY = startY + localY
+            val rowOffset = localY * width
+            for (x in 0 until width step step) {
+                val w = sampleMaskBilinear(mask, maskWidth, maskHeight, x, srcY, width, sourceHeight)
+                if (w >= 0.45f) {
+                    val l = rgbToOklab(stripPixels[rowOffset + x]).l.toDouble()
+                    sumL += l * w
+                    sumW += w
+                }
+            }
+        }
+        return sumL to sumW
+    }
+
+    /**
+     * Convenience helper computing mask-weighted mean garment Oklab lightness over a full pixel buffer.
+     */
+    fun computeMeanGarmentLightness(
+        pixels: IntArray,
+        width: Int,
+        height: Int,
+        mask: FloatArray,
+        maskWidth: Int,
+        maskHeight: Int
+    ): Float {
+        val (sumL, sumW) = accumulateGarmentLightnessStrip(
+            stripPixels = pixels,
+            width = width,
+            startY = 0,
+            stripHeight = height,
+            sourceHeight = height,
+            mask = mask,
+            maskWidth = maskWidth,
+            maskHeight = maskHeight
+        )
+        return if (sumW > 0.0) (sumL / sumW).toFloat() else 0.5f
+    }
+
+    /**
      * Recolors a single ARGB pixel toward [targetLab] weighted by [maskAlpha] (`0f..1f`).
      *
-     * Uses a single strictly-monotonic Oklab lightness remap so folds/creases/buttons always
-     * retain their relative shading, and applies a strength-limited colorize blend for achromatic
-     * sources (white, black, grey) while protecting extreme shadows and highlights.
+     * Uses a mean-anchored additive Oklab lightness shift:
+     * `newL = (srcL + s * (targetL - meanGarmentL)).coerceIn(0.02, 0.98)`
+     * so wrinkles, folds, and seams retain ~100% of their original contrast while shifting the
+     * garment's overall lightness cleanly toward [targetLab.l].
+     * Preserves the existing chroma gamut mapping and achromatic colorize blend.
      */
     fun recolorPixel(
         srcArgb: Int,
         targetLab: OklabColor,
-        maskAlpha: Float
+        maskAlpha: Float,
+        meanGarmentL: Float = rgbToOklab(srcArgb).l
     ): Int {
         val alpha = maskAlpha.coerceIn(0f, 1f)
         if (alpha <= 0.001f) return srcArgb
@@ -427,12 +490,12 @@ object GarmentRecolorEngine {
         val tgtChroma = targetLab.chroma
 
         val achromaticFactor = (1f - srcChroma / ACHROMATIC_SOURCE_CHROMA).coerceIn(0f, 1f)
-        val lBlend = if (tgtChroma >= ACHROMATIC_TARGET_CHROMA) {
-            CHROMATIC_LIGHTNESS_BLEND
+        val s = if (tgtChroma >= ACHROMATIC_TARGET_CHROMA) {
+            LIGHTNESS_SHIFT_STRENGTH
         } else {
-            ACHROMATIC_TARGET_LIGHTNESS_BLEND
+            ACHROMATIC_TARGET_LIGHTNESS_SHIFT_STRENGTH
         }
-        val outL = (src.l * (1f - lBlend) + targetLab.l * lBlend).coerceIn(0f, 1f)
+        val outL = (src.l + s * (targetLab.l - meanGarmentL)).coerceIn(MIN_OUTPUT_L, MAX_OUTPUT_L)
 
         val outA: Float
         val outB: Float
@@ -509,7 +572,8 @@ object GarmentRecolorEngine {
         mask: FloatArray,
         maskWidth: Int,
         maskHeight: Int,
-        targetColorArgb: Int
+        targetColorArgb: Int,
+        meanGarmentL: Float = 0.5f
     ) {
         val targetLab = rgbToOklab(targetColorArgb)
         for (localY in 0 until stripHeight) {
@@ -518,7 +582,12 @@ object GarmentRecolorEngine {
             for (x in 0 until width) {
                 val alpha = sampleMaskBilinear(mask, maskWidth, maskHeight, x, srcY, width, sourceHeight)
                 if (alpha > 0.001f) {
-                    stripPixels[rowOffset + x] = recolorPixel(stripPixels[rowOffset + x], targetLab, alpha)
+                    stripPixels[rowOffset + x] = recolorPixel(
+                        srcArgb = stripPixels[rowOffset + x],
+                        targetLab = targetLab,
+                        maskAlpha = alpha,
+                        meanGarmentL = meanGarmentL
+                    )
                 }
             }
         }

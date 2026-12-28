@@ -44,28 +44,92 @@ class GarmentRecolorEngineTest {
         argb and 0xFF
     )
 
+    private fun meanAndStd(values: List<Float>): Pair<Float, Float> {
+        val mean = values.average().toFloat()
+        val variance = values.map { (it - mean) * (it - mean) }.average()
+        return mean to kotlin.math.sqrt(variance).toFloat()
+    }
+
     @Test
-    fun `white shirt to maroon produces rich maroon and keeps fold shading monotonic`() {
+    fun `white shirt to maroon produces dark red, not salmon, and preserves local contrast`() {
+        val srcs = listOf(0xFFC8C8C8.toInt(), 0xFFECECEC.toInt(), 0xFFFAFAFA.toInt())
+        val srcLs = srcs.map { GarmentRecolorEngine.rgbToOklab(it).l }
+        val (meanL, srcStd) = meanAndStd(srcLs)
         val maroon = GarmentRecolorEngine.rgbToOklab(0xFF800000.toInt())
-        val shadow = GarmentRecolorEngine.recolorPixel(0xFFC8C8C8.toInt(), maroon, 1f)
-        val mid = GarmentRecolorEngine.recolorPixel(0xFFECECEC.toInt(), maroon, 1f)
-        val highlight = GarmentRecolorEngine.recolorPixel(0xFFFAFAFA.toInt(), maroon, 1f)
 
-        val (mr, mg, mb) = rgb(mid)
-        assertTrue("Expected maroon red dominance, got ($mr,$mg,$mb)", mr > mg + 40 && mr > mb + 40)
+        val outs = srcs.map { GarmentRecolorEngine.recolorPixel(it, maroon, 1f, meanGarmentL = meanL) }
+        val outLs = outs.map { GarmentRecolorEngine.rgbToOklab(it).l }
+        val (outMeanL, outStd) = meanAndStd(outLs)
 
-        val ls = GarmentRecolorEngine.rgbToOklab(shadow).l
-        val lm = GarmentRecolorEngine.rgbToOklab(mid).l
-        val lh = GarmentRecolorEngine.rgbToOklab(highlight).l
-        assertTrue("Shading must stay monotonic: shadow=$ls mid=$lm hi=$lh", ls < lm && lm < lh)
+        val (mr, mg, mb) = rgb(outs[1])
+        assertTrue("Expected dark maroon red (not salmon), got ($mr,$mg,$mb)", mr in 120..200 && mr > mg + 70 && mr > mb + 70)
+        assertTrue("Expected target lightness within 0.12 of maroon (${maroon.l}), got $outMeanL", kotlin.math.abs(outMeanL - maroon.l) <= 0.12f)
+        assertTrue("Expected local contrast >= 80% of source ($srcStd), got $outStd", outStd >= srcStd * 0.80f)
+        assertTrue("Shading must stay monotonic: $outLs", outLs[0] < outLs[1] && outLs[1] < outLs[2])
+    }
+
+    @Test
+    fun `black blazer to red reads clearly red and preserves local contrast`() {
+        val srcs = listOf(0xFF0C0C0C.toInt(), 0xFF1A1A1A.toInt(), 0xFF373737.toInt())
+        val srcLs = srcs.map { GarmentRecolorEngine.rgbToOklab(it).l }
+        val (meanL, srcStd) = meanAndStd(srcLs)
+        val red = GarmentRecolorEngine.rgbToOklab(0xFFFF0000.toInt())
+
+        val outs = srcs.map { GarmentRecolorEngine.recolorPixel(it, red, 1f, meanGarmentL = meanL) }
+        val outLs = outs.map { GarmentRecolorEngine.rgbToOklab(it).l }
+        val (outMeanL, outStd) = meanAndStd(outLs)
+
+        val (mr, mg, mb) = rgb(outs[1])
+        assertTrue("Expected clearly red blazer, got ($mr,$mg,$mb)", mr >= 170 && mr > mg + 130 && mr > mb + 130)
+        assertTrue("Expected target lightness within 0.12 of red (${red.l}), got $outMeanL", kotlin.math.abs(outMeanL - red.l) <= 0.12f)
+        assertTrue("Expected local contrast >= 80% of source ($srcStd), got $outStd", outStd >= srcStd * 0.80f)
+        assertTrue("Shading must stay monotonic: $outLs", outLs[0] < outLs[1] && outLs[1] < outLs[2])
+    }
+
+    @Test
+    fun `navy and blue clothes to navy stay dark navy, not royal blue`() {
+        val srcs = listOf(0xFF0D1633.toInt(), 0xFF1A2A5E.toInt(), 0xFF2C4388.toInt())
+        val srcLs = srcs.map { GarmentRecolorEngine.rgbToOklab(it).l }
+        val (meanL, srcStd) = meanAndStd(srcLs)
+        val navy = GarmentRecolorEngine.rgbToOklab(0xFF000080.toInt())
+
+        val outs = srcs.map { GarmentRecolorEngine.recolorPixel(it, navy, 1f, meanGarmentL = meanL) }
+        val outLs = outs.map { GarmentRecolorEngine.rgbToOklab(it).l }
+        val (outMeanL, outStd) = meanAndStd(outLs)
+
+        val (mr, mg, mb) = rgb(outs[1])
+        assertTrue("Expected dark navy (not royal blue), got ($mr,$mg,$mb)", mb in 60..145 && mb > mg + 40 && mb > mr + 40)
+        assertTrue("Expected target lightness within 0.10 of navy (${navy.l}), got $outMeanL", kotlin.math.abs(outMeanL - navy.l) <= 0.10f)
+        assertTrue("Expected local contrast >= 80% of source ($srcStd), got $outStd", outStd >= srcStd * 0.80f)
+        assertTrue("Shading must stay monotonic: $outLs", outLs[0] < outLs[1] && outLs[1] < outLs[2])
+    }
+
+    @Test
+    fun `maroon on a light blazer is deep red, not orange, and preserves texture`() {
+        val srcs = listOf(0xFFB4B4B9.toInt(), 0xFFD7D7DC.toInt(), 0xFFF2F2F5.toInt())
+        val srcLs = srcs.map { GarmentRecolorEngine.rgbToOklab(it).l }
+        val (meanL, srcStd) = meanAndStd(srcLs)
+        val maroon = GarmentRecolorEngine.rgbToOklab(0xFF800000.toInt())
+
+        val outs = srcs.map { GarmentRecolorEngine.recolorPixel(it, maroon, 1f, meanGarmentL = meanL) }
+        val outLs = outs.map { GarmentRecolorEngine.rgbToOklab(it).l }
+        val (outMeanL, outStd) = meanAndStd(outLs)
+
+        val (mr, mg, mb) = rgb(outs[1])
+        assertTrue("Expected maroon (not orange: g-b must stay small), got ($mr,$mg,$mb)", mr > mg * 2 && (mg - mb) <= 20)
+        assertTrue("Expected target lightness within 0.12 of maroon (${maroon.l}), got $outMeanL", kotlin.math.abs(outMeanL - maroon.l) <= 0.12f)
+        assertTrue("Expected local contrast >= 80% of source ($srcStd), got $outStd", outStd >= srcStd * 0.80f)
+        assertTrue("Shading must stay monotonic: $outLs", outLs[0] < outLs[1] && outLs[1] < outLs[2])
     }
 
     @Test
     fun `black blazer to navy shifts toward true blue navy without crushing shadows`() {
+        val srcs = listOf(0xFF0C0C0C.toInt(), 0xFF1A1A1A.toInt(), 0xFF373737.toInt())
+        val meanL = srcs.map { GarmentRecolorEngine.rgbToOklab(it).l }.average().toFloat()
         val navy = GarmentRecolorEngine.rgbToOklab(0xFF000080.toInt())
-        val shadow = GarmentRecolorEngine.recolorPixel(0xFF0C0C0C.toInt(), navy, 1f)
-        val mid = GarmentRecolorEngine.recolorPixel(0xFF1A1A1A.toInt(), navy, 1f)
-        val highlight = GarmentRecolorEngine.recolorPixel(0xFF373737.toInt(), navy, 1f)
+        val shadow = GarmentRecolorEngine.recolorPixel(srcs[0], navy, 1f, meanGarmentL = meanL)
+        val mid = GarmentRecolorEngine.recolorPixel(srcs[1], navy, 1f, meanGarmentL = meanL)
+        val highlight = GarmentRecolorEngine.recolorPixel(srcs[2], navy, 1f, meanGarmentL = meanL)
 
         val (mr, mg, mb) = rgb(mid)
         assertTrue("Expected navy blue dominance (no purple shift), got ($mr,$mg,$mb)", mb > mg + 40 && mb > mr + 40 && mg >= mr)
@@ -78,10 +142,12 @@ class GarmentRecolorEngineTest {
 
     @Test
     fun `navy to maroon shifts chromatic hue cleanly and preserves shading`() {
+        val srcs = listOf(0xFF0D1633.toInt(), 0xFF1A2A5E.toInt(), 0xFF2C4388.toInt())
+        val meanL = srcs.map { GarmentRecolorEngine.rgbToOklab(it).l }.average().toFloat()
         val maroon = GarmentRecolorEngine.rgbToOklab(0xFF800000.toInt())
-        val shadow = GarmentRecolorEngine.recolorPixel(0xFF0D1633.toInt(), maroon, 1f)
-        val mid = GarmentRecolorEngine.recolorPixel(0xFF1A2A5E.toInt(), maroon, 1f)
-        val highlight = GarmentRecolorEngine.recolorPixel(0xFF2C4388.toInt(), maroon, 1f)
+        val shadow = GarmentRecolorEngine.recolorPixel(srcs[0], maroon, 1f, meanGarmentL = meanL)
+        val mid = GarmentRecolorEngine.recolorPixel(srcs[1], maroon, 1f, meanGarmentL = meanL)
+        val highlight = GarmentRecolorEngine.recolorPixel(srcs[2], maroon, 1f, meanGarmentL = meanL)
 
         val (mr, mg, mb) = rgb(mid)
         assertTrue("Expected deep maroon, got ($mr,$mg,$mb)", mr > mb + 60 && mr > mg + 60)
@@ -94,10 +160,12 @@ class GarmentRecolorEngineTest {
 
     @Test
     fun `grey to red colorizes neutral fabric richly and keeps shading monotonic`() {
+        val srcs = listOf(0xFF606060.toInt(), 0xFF808080.toInt(), 0xFFA0A0A0.toInt())
+        val meanL = srcs.map { GarmentRecolorEngine.rgbToOklab(it).l }.average().toFloat()
         val red = GarmentRecolorEngine.rgbToOklab(0xFFFF0000.toInt())
-        val shadow = GarmentRecolorEngine.recolorPixel(0xFF606060.toInt(), red, 1f)
-        val mid = GarmentRecolorEngine.recolorPixel(0xFF808080.toInt(), red, 1f)
-        val highlight = GarmentRecolorEngine.recolorPixel(0xFFA0A0A0.toInt(), red, 1f)
+        val shadow = GarmentRecolorEngine.recolorPixel(srcs[0], red, 1f, meanGarmentL = meanL)
+        val mid = GarmentRecolorEngine.recolorPixel(srcs[1], red, 1f, meanGarmentL = meanL)
+        val highlight = GarmentRecolorEngine.recolorPixel(srcs[2], red, 1f, meanGarmentL = meanL)
 
         val (mr, mg, mb) = rgb(mid)
         assertTrue("Expected strong red dominance, got ($mr,$mg,$mb)", mr > 180 && mr > mg + 100 && mr > mb + 100)
@@ -182,6 +250,7 @@ class GarmentRecolorEngineTest {
         }
         val target = 0xFF800000.toInt()
 
+        val meanGarmentL = GarmentRecolorEngine.computeMeanGarmentLightness(source, w, h, mask, maskW, maskH)
         val whole = source.copyOf()
         GarmentRecolorEngine.recolorStripInPlace(
             stripPixels = whole,
@@ -192,7 +261,8 @@ class GarmentRecolorEngineTest {
             mask = mask,
             maskWidth = maskW,
             maskHeight = maskH,
-            targetColorArgb = target
+            targetColorArgb = target,
+            meanGarmentL = meanGarmentL
         )
 
         for (stripH in listOf(1, 7, 16, 32)) {
@@ -211,7 +281,8 @@ class GarmentRecolorEngineTest {
                     mask = mask,
                     maskWidth = maskW,
                     maskHeight = maskH,
-                    targetColorArgb = target
+                    targetColorArgb = target,
+                    meanGarmentL = meanGarmentL
                 )
                 System.arraycopy(buf, 0, stripped, y * w, rows * w)
                 y += rows

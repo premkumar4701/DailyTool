@@ -23,7 +23,7 @@ import java.util.Locale
 object Task35RecolorRunner {
 
     private const val TAG = "Task35Recolor"
-    private const val EXPORT_SUBDIR = "spike3_task35"
+    private const val EXPORT_SUBDIR = "spike3_task35b"
 
     private val TARGETS = listOf(
         "maroon" to "#800000",

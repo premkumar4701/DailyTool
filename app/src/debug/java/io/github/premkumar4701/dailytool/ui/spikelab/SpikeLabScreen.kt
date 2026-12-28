@@ -676,7 +676,7 @@ fun SpikeLabScreen(
                                 }
                                 outcome.onSuccess { text ->
                                     task8ReportText = text
-                                    statusText = "Task 3.5 batch complete (exported to Pictures/spike3_task35)"
+                                    statusText = "Task 3.5b batch complete (exported to Pictures/spike3_task35b)"
                                 }.onFailure { err ->
                                     statusText = "Task 3.5 batch failed: ${err.message ?: err::class.simpleName}"
                                 }

@@ -212,10 +212,36 @@ class GarmentRecolorSkill(
         val w = source.width
         val h = source.height
         val stripH = stripHeightPx.coerceIn(1, h)
-        val output = Bitmap.createBitmap(w, h, Bitmap.Config.ARGB_8888)
         val stripBuffer = IntArray(w * stripH)
 
+        // Pass 1: measure mean garment Oklab lightness using a strided strip scan (zero extra full buffer).
+        val stride = if (w.toLong() * h.toLong() > 2_000_000L) 4 else 1
+        var sumL = 0.0
+        var sumW = 0.0
         var y = 0
+        while (y < h) {
+            val rows = min(stripH, h - y)
+            source.getPixels(stripBuffer, 0, w, 0, y, w, rows)
+            val (sl, sw) = GarmentRecolorEngine.accumulateGarmentLightnessStrip(
+                stripPixels = stripBuffer,
+                width = w,
+                startY = y,
+                stripHeight = rows,
+                sourceHeight = h,
+                mask = mask.featheredMask,
+                maskWidth = mask.width,
+                maskHeight = mask.height,
+                stride = stride
+            )
+            sumL += sl
+            sumW += sw
+            y += rows
+        }
+        val meanGarmentL = if (sumW > 0.0) (sumL / sumW).toFloat() else 0.5f
+
+        // Pass 2: recolor each strip with mean-anchored lightness shift keeping local fabric contrast.
+        val output = Bitmap.createBitmap(w, h, Bitmap.Config.ARGB_8888)
+        y = 0
         while (y < h) {
             val rows = min(stripH, h - y)
             source.getPixels(stripBuffer, 0, w, 0, y, w, rows)
@@ -228,7 +254,8 @@ class GarmentRecolorSkill(
                 mask = mask.featheredMask,
                 maskWidth = mask.width,
                 maskHeight = mask.height,
-                targetColorArgb = targetArgb
+                targetColorArgb = targetArgb,
+                meanGarmentL = meanGarmentL
             )
             output.setPixels(stripBuffer, 0, w, 0, y, w, rows)
             y += rows
