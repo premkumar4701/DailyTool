@@ -10,7 +10,9 @@ import android.net.Uri
 import io.github.premkumar4701.dailytool.core.common.RecoveryAction
 import io.github.premkumar4701.dailytool.core.common.SkillExecutionResult
 import io.github.premkumar4701.dailytool.domain.skills.GarmentRecolorSkill
+import io.github.premkumar4701.dailytool.domain.skills.InpaintBlemishSkill
 import io.github.premkumar4701.dailytool.domain.skills.PassportPhotoSkill
+import io.github.premkumar4701.dailytool.engine.image.inpaint.InpaintBox
 import io.github.premkumar4701.dailytool.domain.skills.registry.dispatch.SkillDispatcher
 import io.github.premkumar4701.dailytool.domain.skills.registry.dispatch.SkillExecutor
 import io.github.premkumar4701.dailytool.domain.skills.registry.model.FitMode
@@ -229,17 +231,57 @@ class GarmentRecolorSkillExecutor(
     }
 }
 
+class InpaintBlemishSkillExecutor(
+    private val context: Context,
+    private val imageUri: Uri,
+    private val inpaintSkill: InpaintBlemishSkill
+) : SkillExecutor<SkillExecutionRequest.InpaintBlemish, ImageSkillOutput> {
+
+    override suspend fun execute(
+        request: SkillExecutionRequest.InpaintBlemish
+    ): SkillExecutionResult<ImageSkillOutput> {
+        val box = InpaintBox(
+            x1 = request.boundingBox.x1,
+            y1 = request.boundingBox.y1,
+            x2 = request.boundingBox.x2,
+            y2 = request.boundingBox.y2
+        )
+        return when (val outcome = inpaintSkill.execute(context, imageUri, box)) {
+            is SkillExecutionResult.Success -> {
+                val data = outcome.data
+                val preview = data.afterPreviewBitmap
+                if (!data.afterBitmap.isRecycled && data.afterBitmap !== preview) {
+                    data.afterBitmap.recycle()
+                }
+                SkillExecutionResult.Success(
+                    data = ImageSkillOutput(
+                        beforePreviewBitmap = data.beforePreviewBitmap,
+                        afterBitmap = preview,
+                        summary = outcome.summary,
+                        warnings = data.warnings.map { it.message }
+                    ),
+                    summary = outcome.summary
+                )
+            }
+            is SkillExecutionResult.PartialFailure -> outcome
+            is SkillExecutionResult.Unrecoverable -> outcome
+        }
+    }
+}
+
 fun createImageSkillDispatcher(
     context: Context,
     imageUri: Uri,
     passportSkill: PassportPhotoSkill,
     segmenterEngine: ImageSegmenterEngine,
-    garmentRecolorSkill: GarmentRecolorSkill = GarmentRecolorSkill(segmenterEngine)
+    garmentRecolorSkill: GarmentRecolorSkill = GarmentRecolorSkill(segmenterEngine),
+    inpaintBlemishSkill: InpaintBlemishSkill = InpaintBlemishSkill()
 ): SkillDispatcher = SkillDispatcher.Builder()
     .bindPassportPhoto(PassportPhotoSkillExecutor(context, imageUri, passportSkill))
     .bindResizeCompress(ResizeCompressSkillExecutor(context, imageUri, segmenterEngine))
     .bindRemoveBackground(RemoveBackgroundSkillExecutor(context, imageUri, segmenterEngine))
     .bindRecolorGarment(GarmentRecolorSkillExecutor(context, imageUri, garmentRecolorSkill))
+    .bindInpaintBlemish(InpaintBlemishSkillExecutor(context, imageUri, inpaintBlemishSkill))
     .build()
 
 private fun padAndScale(source: Bitmap, targetW: Int, targetH: Int, padColor: Int): Bitmap {
