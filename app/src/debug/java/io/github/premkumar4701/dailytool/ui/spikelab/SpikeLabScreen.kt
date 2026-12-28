@@ -73,6 +73,7 @@ import io.github.premkumar4701.dailytool.spike5.Spike5BenchmarkRunner
 import io.github.premkumar4701.dailytool.spike5.Spike5GrammarAndPrompts
 import io.github.premkumar4701.dailytool.spike8.Task8Step4Runner
 import io.github.premkumar4701.dailytool.spike8.Task8Step6Runner
+import io.github.premkumar4701.dailytool.spikeocr.MlKitOcrSpikeRunner
 import io.github.premkumar4701.dailytool.telemetry.MemoryTelemetry
 import io.github.premkumar4701.dailytool.telemetry.MemoryTelemetryCollector
 import io.github.premkumar4701.dailytool.telemetry.model.MemoryTelemetrySnapshot
@@ -80,6 +81,7 @@ import io.github.premkumar4701.dailytool.ui.spikelab.components.CommandExecution
 import io.github.premkumar4701.dailytool.ui.spikelab.components.CommandLabSection
 import io.github.premkumar4701.dailytool.ui.spikelab.components.Fts5SpikeSection
 import io.github.premkumar4701.dailytool.ui.spikelab.components.MemoryTelemetryCard
+import io.github.premkumar4701.dailytool.ui.spikelab.components.MlKitOcrSpikeSection
 import io.github.premkumar4701.dailytool.ui.spikelab.components.PadStatusSection
 import io.github.premkumar4701.dailytool.ui.spikelab.components.PassportSpikeSection
 import io.github.premkumar4701.dailytool.ui.spikelab.components.StatusCard
@@ -148,6 +150,7 @@ fun SpikeLabScreen(
     var spike5EvictMode by remember { mutableStateOf("FREE_CTX") }
     var spike5RepackEnabled by remember { mutableStateOf(true) }
     var spike5ReportText by remember { mutableStateOf("") }
+    var mlKitOcrReportText by remember { mutableStateOf("") }
     val q3File = remember { Spike5BenchmarkRunner.resolveModelFile(context, Spike5BenchmarkRunner.Q3_FILENAME) }
     val q4File = remember { Spike5BenchmarkRunner.resolveModelFile(context, Spike5BenchmarkRunner.Q4_FILENAME) }
 
@@ -1073,6 +1076,30 @@ fun SpikeLabScreen(
                         }
                     )
                 }
+
+                SpikeTab.MLKIT_OCR -> {
+                    MlKitOcrSpikeSection(
+                        isBusy = isBusy,
+                        reportText = mlKitOcrReportText,
+                        onRunOcrSamples = {
+                            scope.launch {
+                                isBusy = true
+                                statusText = "Running ML Kit Latin OCR on 3 samples..."
+                                val report = withContext(Dispatchers.IO) {
+                                    MlKitOcrSpikeRunner.runAllSamples(
+                                        context = context,
+                                        runLabel = "SPIKE_A",
+                                        onProgress = { msg -> statusText = msg }
+                                    )
+                                }
+                                mlKitOcrReportText = report
+                                statusText = "ML Kit OCR spike complete"
+                                refreshMemory()
+                                isBusy = false
+                            }
+                        }
+                    )
+                }
             }
 
             MemoryTelemetryCard(
@@ -1159,6 +1186,19 @@ private fun SpikeHeader(activeTab: SpikeTab) {
             )
             Text(
                 text = "Tests deterministic SkillPreRouter + SlotExtractor + SlotCompletenessGate (no LLM) and executes supported image skills.",
+                style = MaterialTheme.typography.bodyMedium,
+                color = MaterialTheme.colorScheme.onSurfaceVariant
+            )
+        }
+
+        SpikeTab.MLKIT_OCR -> {
+            Text(
+                text = "Phase 2 - Spike A: Bundled ML Kit OCR",
+                style = MaterialTheme.typography.headlineSmall,
+                fontWeight = FontWeight.Bold
+            )
+            Text(
+                text = "Runs bundled Latin text-recognition (16.0.1) on 3 sample images with cold/warm timings and memory telemetry.",
                 style = MaterialTheme.typography.bodyMedium,
                 color = MaterialTheme.colorScheme.onSurfaceVariant
             )
