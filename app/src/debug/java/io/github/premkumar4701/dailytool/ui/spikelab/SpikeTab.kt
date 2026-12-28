@@ -7,6 +7,7 @@ enum class SpikeTab(val label: String) {
     COMMAND("Command"),
     MLKIT_OCR("Spike A: ML Kit"),
     OPENCV_INPAINT("Spike B: OpenCV"),
+    PDFIUM("Spike C2: PDFium"),
     SPIKE_1("Spike 1: SAF + Bench"),
     SPIKE_2("Spike 2: PAD mmap"),
     SPIKE_3("Spike 3: Passport"),

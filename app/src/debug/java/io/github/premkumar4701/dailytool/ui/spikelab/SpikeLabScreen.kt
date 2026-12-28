@@ -74,6 +74,7 @@ import io.github.premkumar4701.dailytool.spike5.Spike5GrammarAndPrompts
 import io.github.premkumar4701.dailytool.spike8.Task8Step4Runner
 import io.github.premkumar4701.dailytool.spike8.Task8Step6Runner
 import io.github.premkumar4701.dailytool.spikeb.SpikeBInpaintRunner
+import io.github.premkumar4701.dailytool.spikec2.SpikeC2PdfiumRunner
 import io.github.premkumar4701.dailytool.spikeocr.MlKitOcrSpikeRunner
 import io.github.premkumar4701.dailytool.telemetry.MemoryTelemetry
 import io.github.premkumar4701.dailytool.telemetry.MemoryTelemetryCollector
@@ -84,6 +85,7 @@ import io.github.premkumar4701.dailytool.ui.spikelab.components.Fts5SpikeSection
 import io.github.premkumar4701.dailytool.ui.spikelab.components.MemoryTelemetryCard
 import io.github.premkumar4701.dailytool.ui.spikelab.components.MlKitOcrSpikeSection
 import io.github.premkumar4701.dailytool.ui.spikelab.components.SpikeBInpaintSection
+import io.github.premkumar4701.dailytool.ui.spikelab.components.SpikeC2PdfiumSection
 import io.github.premkumar4701.dailytool.ui.spikelab.components.PadStatusSection
 import io.github.premkumar4701.dailytool.ui.spikelab.components.PassportSpikeSection
 import io.github.premkumar4701.dailytool.ui.spikelab.components.StatusCard
@@ -154,6 +156,7 @@ fun SpikeLabScreen(
     var spike5ReportText by remember { mutableStateOf("") }
     var mlKitOcrReportText by remember { mutableStateOf("") }
     var spikeBReportText by remember { mutableStateOf("") }
+    var spikeC2ReportText by remember { mutableStateOf("") }
     val q3File = remember { Spike5BenchmarkRunner.resolveModelFile(context, Spike5BenchmarkRunner.Q3_FILENAME) }
     val q4File = remember { Spike5BenchmarkRunner.resolveModelFile(context, Spike5BenchmarkRunner.Q4_FILENAME) }
 
@@ -1126,6 +1129,29 @@ fun SpikeLabScreen(
                         }
                     )
                 }
+
+                SpikeTab.PDFIUM -> {
+                    SpikeC2PdfiumSection(
+                        isBusy = isBusy,
+                        reportText = spikeC2ReportText,
+                        onRunPdfiumBench = {
+                            scope.launch {
+                                isBusy = true
+                                statusText = "Running Spike C2 PDFium benchmark..."
+                                val report = withContext(Dispatchers.IO) {
+                                    SpikeC2PdfiumRunner.runBenchmark(
+                                        context = context,
+                                        onProgress = { msg -> statusText = msg }
+                                    )
+                                }
+                                spikeC2ReportText = report
+                                statusText = "Spike C2 PDFium complete"
+                                refreshMemory()
+                                isBusy = false
+                            }
+                        }
+                    )
+                }
             }
 
             MemoryTelemetryCard(
@@ -1238,6 +1264,19 @@ private fun SpikeHeader(activeTab: SpikeTab) {
             )
             Text(
                 text = "Benchmarks static arm64-v8a OpenCV 4.14.0 (core/imgproc/photo) ROI inpainting (TELEA & NS) at 64/256/512.",
+                style = MaterialTheme.typography.bodyMedium,
+                color = MaterialTheme.colorScheme.onSurfaceVariant
+            )
+        }
+
+        SpikeTab.PDFIUM -> {
+            Text(
+                text = "Phase 2 - Spike C2: PDFium Text Extraction",
+                style = MaterialTheme.typography.headlineSmall,
+                fontWeight = FontWeight.Bold
+            )
+            Text(
+                text = "Benchmarks prebuilt PDFium (chromium/8230, non-V8) via FD-backed JNI wrapper behind PdfTextExtractor.",
                 style = MaterialTheme.typography.bodyMedium,
                 color = MaterialTheme.colorScheme.onSurfaceVariant
             )
