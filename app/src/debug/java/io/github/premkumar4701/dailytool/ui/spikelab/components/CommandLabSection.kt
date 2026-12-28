@@ -396,6 +396,7 @@ suspend fun executeDispatchedSkill(
     return when (val result = output.result) {
         is SkillExecutionResult.Success -> {
             val imageData = result.data as? ImageSkillOutput
+            val combinedWarnings = output.warnings + (imageData?.warnings ?: emptyList())
             CommandDispatchUiResult(
                 preview = imageData?.let {
                     CommandExecutionPreview(
@@ -404,7 +405,7 @@ suspend fun executeDispatchedSkill(
                         summary = it.summary
                     )
                 },
-                warnings = output.warnings,
+                warnings = combinedWarnings,
                 status = result.summary
             )
         }
