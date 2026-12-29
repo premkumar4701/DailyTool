@@ -459,6 +459,51 @@ class SessionSearchStore(
         }
     }
 
+    /**
+     * Reads stored pages/sections for [docId] (optionally bounded by 1-based inclusive
+     * [startPage]..[endPage]), ordered by `page_num`.
+     */
+    fun getDocumentPages(
+        docId: String,
+        startPage: Int? = null,
+        endPage: Int? = null,
+    ): List<DocumentPage> {
+        val clauses = mutableListOf("doc_id = ?")
+        val args = mutableListOf(docId)
+        if (startPage != null) {
+            clauses.add("page_num >= ?")
+            args.add(startPage.toString())
+        }
+        if (endPage != null) {
+            clauses.add("page_num <= ?")
+            args.add(endPage.toString())
+        }
+        val sql = "SELECT page_num, text, kind, provenance, has_uncertain_amount " +
+            "FROM pages WHERE ${clauses.joinToString(" AND ")} ORDER BY page_num"
+        val out = ArrayList<DocumentPage>()
+        return try {
+            db.rawQuery(sql, args.toTypedArray()).use { c ->
+                while (c.moveToNext()) {
+                    val kind = if (c.getString(2) == PageKind.SECTION.name) PageKind.SECTION else PageKind.PAGE
+                    val prov = if (c.getString(3) == TextProvenance.OCR.name) TextProvenance.OCR else TextProvenance.DIGITAL
+                    out.add(
+                        DocumentPage(
+                            docId = docId,
+                            pageNum = c.getInt(0),
+                            text = c.getString(1),
+                            kind = kind,
+                            provenance = prov,
+                            hasUncertainAmount = c.getInt(4) != 0,
+                        )
+                    )
+                }
+            }
+            out
+        } catch (_: Throwable) {
+            emptyList()
+        }
+    }
+
     fun getSqliteVersion(): String {
         return try {
             db.rawQuery("SELECT sqlite_version()", null).use { c ->
