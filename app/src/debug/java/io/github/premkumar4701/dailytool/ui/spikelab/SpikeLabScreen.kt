@@ -63,7 +63,10 @@ import io.github.premkumar4701.dailytool.domain.skills.PatchSession
 import io.github.premkumar4701.dailytool.domain.skills.SmartPatchOutcome
 import io.github.premkumar4701.dailytool.domain.skills.SmartPatchSkill
 import io.github.premkumar4701.dailytool.domain.skills.SummaryOutcome
+import io.github.premkumar4701.dailytool.domain.skills.pdfexport.PdfLayoutPlanner
+import io.github.premkumar4701.dailytool.domain.skills.pdfexport.PlatformPdfExporter
 import io.github.premkumar4701.dailytool.task45.Task45PatchRunner
+import io.github.premkumar4701.dailytool.task46.Task46PdfExportRunner
 import io.github.premkumar4701.dailytool.domain.skills.executors.DocumentSearchSkillOutput
 import io.github.premkumar4701.dailytool.engine.document.ingest.DocumentIngestResult
 import io.github.premkumar4701.dailytool.engine.document.ingest.DocumentIngestor
@@ -621,6 +624,38 @@ fun SpikeLabScreen(
         }
     }
 
+    val commandExportPdfLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.CreateDocument("application/pdf")
+    ) { uri: Uri? ->
+        if (uri == null) return@rememberLauncherForActivityResult
+        val store = commandSearchStore ?: return@rememberLauncherForActivityResult
+        val docId = commandDocId ?: return@rememberLauncherForActivityResult
+        val srcName = commandFileName
+        scope.launch {
+            isBusy = true
+            statusText = "Exporting edited PDF copy..."
+            val saved = withContext(Dispatchers.IO) {
+                runCatching {
+                    val paras = patchSession.applyTo(store.getAllParagraphs(docId))
+                    val exporter = PlatformPdfExporter()
+                    context.contentResolver.openOutputStream(uri)?.use { os ->
+                        exporter.exportToStream(paras, os, srcName, patchSession.acceptedPatches.size)
+                    } ?: error("Could not open output stream")
+                }
+            }
+            saved.onSuccess { res ->
+                val warnSuffix = if (res.warnings.isNotEmpty()) " | Warnings: ${res.warnings.joinToString("; ")}" else ""
+                commandExecutionWarnings = res.warnings
+                statusText = "Exported ${res.suggestedFileName} (${res.pageCount}p, ${res.bytesWritten} B, ${res.elapsedMs}ms). ${res.firstPageFooterNote}$warnSuffix"
+            }.onFailure { err ->
+                commandExecutionError = "PDF export failed: ${err.message ?: "write error"}"
+                statusText = commandExecutionError.orEmpty()
+            }
+            refreshMemory()
+            isBusy = false
+        }
+    }
+
     val commandDocPickerLauncher = rememberLauncherForActivityResult(
         contract = ActivityResultContracts.OpenDocument()
     ) { uri: Uri? ->
@@ -793,6 +828,9 @@ fun SpikeLabScreen(
                                 pendingExportNotice = res.notice
                                 commandExportTxtLauncher.launch(res.suggestedFileName)
                             }
+                        },
+                        onExportPdf = {
+                            commandExportPdfLauncher.launch(PdfLayoutPlanner.suggestedFileName(commandFileName))
                         },
                         isIngesting = isIngestingDoc,
                         onCancelIngest = { ingestCancelFlag.set(true) },
@@ -1670,6 +1708,22 @@ fun SpikeLabScreen(
                                 }
                                 spikeC2ReportText = report
                                 statusText = "Task 4.5 Smart Patch complete"
+                                refreshMemory()
+                                isBusy = false
+                            }
+                        },
+                        onRunPdfExportBench = {
+                            scope.launch {
+                                isBusy = true
+                                statusText = "Running Task 4.6 PDF Export benchmark..."
+                                val report = withContext(Dispatchers.IO) {
+                                    Task46PdfExportRunner.runBenchmark(
+                                        context = context,
+                                        onProgress = { msg -> statusText = msg }
+                                    )
+                                }
+                                spikeC2ReportText = report
+                                statusText = "Task 4.6 PDF Export complete"
                                 refreshMemory()
                                 isBusy = false
                             }

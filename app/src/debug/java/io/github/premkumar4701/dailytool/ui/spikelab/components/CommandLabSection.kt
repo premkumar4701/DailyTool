@@ -99,6 +99,7 @@ fun CommandLabSection(
     onRedoPatch: () -> Unit = {},
     onExportMarkdown: () -> Unit = {},
     onExportTxt: () -> Unit = {},
+    onExportPdf: () -> Unit = {},
     isIngesting: Boolean = false,
     onCancelIngest: () -> Unit = {},
     onCommandChange: (String) -> Unit,
@@ -403,6 +404,9 @@ fun CommandLabSection(
                         OutlinedButton(onClick = onExportTxt, modifier = Modifier.weight(1f)) {
                             Text("Export .txt")
                         }
+                    }
+                    Button(onClick = onExportPdf, modifier = Modifier.fillMaxWidth()) {
+                        Text("Export .pdf")
                     }
                 }
             }
