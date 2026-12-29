@@ -1003,3 +1003,12 @@ Items intentionally deferred out of the Task 8 routing gate so they do not block
 * **Real-world PDF samples for Task 4.2:** Add and verify extraction quality against an invoice PDF with a multi-column table, a scanned-page PDF (OCR fallback check), and a fillable/acroform PDF.
 * **Footer text placement in multi-column layouts:** Short full-width footers narrower than the detected column gutter currently append to the end of column 0 (`PdfTextLayout.kt`); detect bottom-band full-width lines by vertical position/margin alignment so they stay below all columns.
 * **DOCX numbered lists extract as bullets:** `ListNumber` / `w:numPr` items currently render with `- ` bullets instead of `1. / 2. / 3.` because `word/numbering.xml` is not tracked (display only; content and search are unaffected).
+* **OCR: sideways photo orientation from line angles:** Sideways receipts without EXIF can pass ML Kit's confidence threshold at `0°` (`conf=0.75`), causing portrait-space line boxes to collapse rows into long lines (search still works).
+* **OCR: `AMOUNT_UNCERTAIN` over-flags plain numbers:** Standalone 3-digit amounts starting with `3`/`7` (e.g. `"350.00"`) can trigger false-positive `AMOUNT_UNCERTAIN` flags.
+* **OCR: second-pass recognizer for low-quality prints:** Evaluate an optional secondary recognizer or preprocessing pass for degraded dot-matrix/thermal scans.
+* **OCR: digit accuracy on dot-matrix/thermal prints:** Improve handling of `6↔8`, `1↔l`, `0↔O`, and `₹` glyph confusion beyond whitespace cleanup and warning flags.
+* **Privacy demo with Airplane Mode ON before launch:** Perform a manual on-device Airplane Mode verification pass (previous Task 4.3 Redmi check ran with `airplane_mode_on=0` / Wi-Fi connected, though zero network permissions and `0` telemetry rows were verified).
+* **Summary: `repack` ON vs OFF rule for content tasks:** Decide whether to enable `repack` during load-on-demand content tasks to cut TTFT without exceeding the RAM ceiling.
+* **Summary: bullet-count compliance (`N` bullets):** Enforce exact bullet counts via prompt refinement, grammar, or deterministic Kotlin post-trimming.
+* **Summary: instant extractive summary without the model:** Provide a fast zero-LLM extractive summary fallback for instant previews or while the LLM pack is pending.
+* **Summary: UX thresholds for long tasks:** Define clear time thresholds, progress messaging, and cancel affordances for multi-chunk content tasks.
