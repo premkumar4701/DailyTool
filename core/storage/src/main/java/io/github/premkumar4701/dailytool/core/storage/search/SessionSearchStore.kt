@@ -75,6 +75,26 @@ class SessionSearchStore(
         var indexedCount = 0
         var inTx = false
         val batchBuffer = ArrayList<DocumentPage>(batchSize)
+        val touchedDocIds = LinkedHashSet<String>()
+
+        fun cleanupPartialRows() {
+            if (touchedDocIds.isEmpty()) return
+            try {
+                database.beginTransaction()
+                try {
+                    for (docId in touchedDocIds) {
+                        database.delete("pages", "doc_id = ?", arrayOf(docId))
+                        database.delete("pages_fts", "doc_id = ?", arrayOf(docId))
+                        database.delete("paragraphs", "doc_id = ?", arrayOf(docId))
+                    }
+                    database.setTransactionSuccessful()
+                } finally {
+                    database.endTransaction()
+                }
+            } catch (_: Throwable) {
+                // Best-effort cleanup of partial index rows.
+            }
+        }
 
         fun flushBatch() {
             if (batchBuffer.isEmpty()) return
@@ -82,7 +102,7 @@ class SessionSearchStore(
             inTx = true
             try {
                 val pageStmt = database.compileStatement(
-                    "INSERT OR REPLACE INTO pages(doc_id, page_num, text) VALUES (?, ?, ?)"
+                    "INSERT OR REPLACE INTO pages(doc_id, page_num, text, kind) VALUES (?, ?, ?, ?)"
                 )
                 val deleteFtsStmt = database.compileStatement(
                     "DELETE FROM pages_fts WHERE doc_id = ? AND page_num = ?"
@@ -90,14 +110,22 @@ class SessionSearchStore(
                 val ftsStmt = database.compileStatement(
                     "INSERT INTO pages_fts(doc_id, page_num, text, norm_tokens) VALUES (?, ?, ?, ?)"
                 )
+                val deleteParaStmt = database.compileStatement(
+                    "DELETE FROM paragraphs WHERE doc_id = ? AND page_num = ?"
+                )
+                val paraStmt = database.compileStatement(
+                    "INSERT OR REPLACE INTO paragraphs(doc_id, para_idx, page_num, kind, text) VALUES (?, ?, ?, ?, ?)"
+                )
                 try {
                     for (page in batchBuffer) {
+                        touchedDocIds.add(page.docId)
                         val normTokens = AmountQueryNormalizer.extractNormalizedTokens(page.text)
 
                         pageStmt.clearBindings()
                         pageStmt.bindString(1, page.docId)
                         pageStmt.bindLong(2, page.pageNum.toLong())
                         pageStmt.bindString(3, page.text)
+                        pageStmt.bindString(4, page.kind.name)
                         pageStmt.executeInsert()
 
                         deleteFtsStmt.clearBindings()
@@ -111,11 +139,28 @@ class SessionSearchStore(
                         ftsStmt.bindString(3, page.text)
                         ftsStmt.bindString(4, normTokens)
                         ftsStmt.executeInsert()
+
+                        deleteParaStmt.clearBindings()
+                        deleteParaStmt.bindString(1, page.docId)
+                        deleteParaStmt.bindLong(2, page.pageNum.toLong())
+                        deleteParaStmt.executeUpdateDelete()
+
+                        for (para in page.paragraphs) {
+                            paraStmt.clearBindings()
+                            paraStmt.bindString(1, page.docId)
+                            paraStmt.bindLong(2, para.index.toLong())
+                            paraStmt.bindLong(3, para.pageNum.toLong())
+                            paraStmt.bindString(4, para.kind.name)
+                            paraStmt.bindString(5, para.text)
+                            paraStmt.executeInsert()
+                        }
                     }
                 } finally {
                     pageStmt.close()
                     deleteFtsStmt.close()
                     ftsStmt.close()
+                    deleteParaStmt.close()
+                    paraStmt.close()
                 }
                 database.setTransactionSuccessful()
                 indexedCount += batchBuffer.size
@@ -132,6 +177,7 @@ class SessionSearchStore(
         return try {
             for (page in pages) {
                 if (isCancelled()) {
+                    cleanupPartialRows()
                     return IndexResult.Cancelled
                 }
                 batchBuffer.add(page)
@@ -140,6 +186,7 @@ class SessionSearchStore(
                 }
             }
             if (isCancelled()) {
+                cleanupPartialRows()
                 return IndexResult.Cancelled
             }
             flushBatch()
@@ -148,6 +195,7 @@ class SessionSearchStore(
                 dbSizeBytes = dbFile.length()
             )
         } catch (_: Throwable) {
+            cleanupPartialRows()
             IndexResult.Failure("Failed while indexing document pages.")
         }
     }
@@ -313,6 +361,63 @@ class SessionSearchStore(
         }
     }
 
+    fun getParagraph(docId: String, paragraphIndex: Int): DocumentParagraph? {
+        return try {
+            db.rawQuery(
+                "SELECT para_idx, page_num, kind, text FROM paragraphs WHERE doc_id = ? AND para_idx = ?",
+                arrayOf(docId, paragraphIndex.toString())
+            ).use { c ->
+                if (c.moveToFirst()) {
+                    val kindName = c.getString(2)
+                    val kind = if (kindName == PageKind.SECTION.name) PageKind.SECTION else PageKind.PAGE
+                    DocumentParagraph(
+                        index = c.getInt(0),
+                        pageNum = c.getInt(1),
+                        kind = kind,
+                        text = c.getString(3),
+                    )
+                } else {
+                    null
+                }
+            }
+        } catch (_: Throwable) {
+            null
+        }
+    }
+
+    fun getPageKind(docId: String, pageNum: Int): PageKind? {
+        return try {
+            db.rawQuery(
+                "SELECT kind FROM pages WHERE doc_id = ? AND page_num = ?",
+                arrayOf(docId, pageNum.toString())
+            ).use { c ->
+                if (c.moveToFirst()) {
+                    if (c.getString(0) == PageKind.SECTION.name) PageKind.SECTION else PageKind.PAGE
+                } else {
+                    null
+                }
+            }
+        } catch (_: Throwable) {
+            null
+        }
+    }
+
+    fun deleteDocument(docId: String) {
+        try {
+            db.beginTransaction()
+            try {
+                db.delete("pages", "doc_id = ?", arrayOf(docId))
+                db.delete("pages_fts", "doc_id = ?", arrayOf(docId))
+                db.delete("paragraphs", "doc_id = ?", arrayOf(docId))
+                db.setTransactionSuccessful()
+            } finally {
+                db.endTransaction()
+            }
+        } catch (_: Throwable) {
+            // Best effort.
+        }
+    }
+
     fun getPageText(docId: String, pageNum: Int): String? {
         return try {
             db.rawQuery(
@@ -405,7 +510,20 @@ class SessionSearchStore(
                     doc_id TEXT NOT NULL,
                     page_num INTEGER NOT NULL,
                     text TEXT NOT NULL,
+                    kind TEXT NOT NULL DEFAULT 'PAGE',
                     PRIMARY KEY (doc_id, page_num)
+                )
+                """.trimIndent()
+            )
+            db.execSQL(
+                """
+                CREATE TABLE paragraphs (
+                    doc_id TEXT NOT NULL,
+                    para_idx INTEGER NOT NULL,
+                    page_num INTEGER NOT NULL,
+                    kind TEXT NOT NULL DEFAULT 'PAGE',
+                    text TEXT NOT NULL,
+                    PRIMARY KEY (doc_id, para_idx)
                 )
                 """.trimIndent()
             )

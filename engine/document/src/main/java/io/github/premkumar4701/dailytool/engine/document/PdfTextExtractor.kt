@@ -2,6 +2,9 @@ package io.github.premkumar4701.dailytool.engine.document
 
 import android.os.ParcelFileDescriptor
 import io.github.premkumar4701.dailytool.core.storage.search.DocumentPage
+import io.github.premkumar4701.dailytool.core.storage.search.DocumentParagraph
+import io.github.premkumar4701.dailytool.core.storage.search.PageKind
+import io.github.premkumar4701.dailytool.core.storage.search.ParagraphSplitter
 
 enum class PdfError {
     PASSWORD_REQUIRED,
@@ -75,18 +78,48 @@ interface PdfTextExtractor : DocumentExtractor {
     @Throws(PdfException::class)
     override fun extractPage(docId: String, pageIndex: Int): DocumentPage {
         val page = extractPage(pageIndex)
+        val pageNum = page.pageIndex + 1
+        val paragraphs = ParagraphSplitter.splitBlocks(page.text).mapIndexed { idx, block ->
+            DocumentParagraph(
+                index = idx + 1,
+                pageNum = pageNum,
+                kind = PageKind.PAGE,
+                text = block,
+            )
+        }
         return DocumentPage(
             docId = docId,
-            pageNum = page.pageIndex + 1,
+            pageNum = pageNum,
             text = page.text,
+            kind = PageKind.PAGE,
+            paragraphs = paragraphs,
         )
     }
 
     @Throws(PdfException::class)
     override fun extractPages(docId: String): Sequence<DocumentPage> = sequence {
         val total = pageCount
+        var nextParaIndex = 1
         for (i in 0 until total) {
-            yield(extractPage(docId, i))
+            val rawPage = extractPage(i)
+            val pageNum = rawPage.pageIndex + 1
+            val paragraphs = ParagraphSplitter.splitBlocks(rawPage.text).map { block ->
+                DocumentParagraph(
+                    index = nextParaIndex++,
+                    pageNum = pageNum,
+                    kind = PageKind.PAGE,
+                    text = block,
+                )
+            }
+            yield(
+                DocumentPage(
+                    docId = docId,
+                    pageNum = pageNum,
+                    text = rawPage.text,
+                    kind = PageKind.PAGE,
+                    paragraphs = paragraphs,
+                )
+            )
         }
     }
 

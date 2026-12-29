@@ -1,5 +1,7 @@
 package io.github.premkumar4701.dailytool.engine.document.docx
 
+import io.github.premkumar4701.dailytool.core.storage.search.DocumentParagraphIndex
+import io.github.premkumar4701.dailytool.core.storage.search.PageKind
 import io.github.premkumar4701.dailytool.engine.document.DocumentError
 import io.github.premkumar4701.dailytool.engine.document.DocumentException
 import io.github.premkumar4701.dailytool.engine.document.DocumentWarningCode
@@ -359,6 +361,130 @@ class SaxDocxExtractorTest {
             assertEquals(DocumentError.UNSUPPORTED_FORMAT, e.documentError)
             assertTrue(e.message.orEmpty().contains(".doc", ignoreCase = true))
         }
+    }
+
+    @Test
+    fun assignsSectionKindAndGlobalOneBasedParagraphIndexesIncludingTableRows() {
+        val docXml = wrapDocBody(
+            """
+            <w:p><w:pPr><w:pStyle w:val="Heading1"/></w:pPr><w:r><w:t>Intro</w:t></w:r></w:p>
+            <w:p><w:r><w:t>Body paragraph one.</w:t></w:r></w:p>
+            <w:tbl>
+              <w:tr>
+                <w:tc><w:p><w:r><w:t>Col A</w:t></w:r></w:p></w:tc>
+                <w:tc><w:p><w:r><w:t>Col B</w:t></w:r></w:p></w:tc>
+              </w:tr>
+              <w:tr>
+                <w:tc><w:p><w:r><w:t>Row 1A</w:t></w:r></w:p></w:tc>
+                <w:tc><w:p><w:r><w:t>Row 1B</w:t></w:r></w:p></w:tc>
+              </w:tr>
+            </w:tbl>
+            <w:p><w:r><w:br w:type="page"/></w:r></w:p>
+            <w:p><w:r><w:t>Second section paragraph.</w:t></w:r></w:p>
+            """.trimIndent()
+        )
+        val extractor = newExtractor()
+        val sections = extractor.extractFromStream("doc-idx") {
+            ByteArrayInputStream(buildDocx(docXml))
+        }.toList()
+
+        assertEquals(2, sections.size)
+        assertTrue(sections.all { it.kind == PageKind.SECTION })
+
+        val index = DocumentParagraphIndex(sections)
+        assertEquals(5, index.size)
+        assertEquals("# Intro", index.getParagraph(1)?.text)
+        assertEquals(1, index.getPageNum(1))
+        assertEquals("Body paragraph one.", index.getParagraph(2)?.text)
+        assertEquals("Col A | Col B", index.getParagraph(3)?.text)
+        assertEquals("Row 1A | Row 1B", index.getParagraph(4)?.text)
+        assertEquals("Second section paragraph.", index.getParagraph(5)?.text)
+        assertEquals(2, index.getPageNum(5))
+        assertEquals(PageKind.SECTION, index.getKind(5))
+        assertEquals(null, index.getParagraph(6))
+    }
+
+    @Test
+    fun preservesTextAcrossRichOoxmlConstructsWithoutLossOrDuplication() {
+        val docXml =
+            "<?xml version=\"1.0\" encoding=\"UTF-8\" standalone=\"yes\"?>\n" +
+                "<w:document xmlns:w=\"http://schemas.openxmlformats.org/wordprocessingml/2006/main\" " +
+                "xmlns:mc=\"http://schemas.openxmlformats.org/markup-compatibility/2006\" " +
+                "xmlns:r=\"http://schemas.openxmlformats.org/officeDocument/2006/relationships\">\n" +
+                "<w:body>\n" +
+                // Hyperlink
+                "<w:p><w:r><w:t xml:space=\"preserve\">Visit </w:t></w:r>" +
+                "<w:hyperlink r:id=\"rId1\"><w:r><w:t>Example Portal</w:t></w:r></w:hyperlink>" +
+                "<w:r><w:t xml:space=\"preserve\"> today.</w:t></w:r></w:p>\n" +
+                // SDT / sdtContent
+                "<w:sdt><w:sdtContent><w:p><w:r><w:t>Structured Control Text</w:t></w:r></w:p></w:sdtContent></w:sdt>\n" +
+                // fldSimple & complex field (fldChar begin/separate/end + instrText skipped + result kept)
+                "<w:p><w:fldSimple w:instr=\"AUTHOR\"><w:r><w:t>Alice Smith</w:t></w:r></w:fldSimple></w:p>\n" +
+                "<w:p><w:r><w:t xml:space=\"preserve\">Ref: </w:t></w:r>" +
+                "<w:r><w:fldChar w:fldCharType=\"begin\"/></w:r>" +
+                "<w:r><w:instrText> HYPERLINK \"https://example.org\" </w:instrText></w:r>" +
+                "<w:r><w:t>IGNORED_INSTR_TEXT</w:t></w:r>" +
+                "<w:r><w:fldChar w:fldCharType=\"separate\"/></w:r>" +
+                "<w:r><w:t>KEPT_FIELD_RESULT</w:t></w:r>" +
+                "<w:r><w:fldChar w:fldCharType=\"end\"/></w:r></w:p>\n" +
+                // SmartTag
+                "<w:p><w:smartTag w:element=\"stock\"><w:r><w:t>ACME Corp</w:t></w:r></w:smartTag></w:p>\n" +
+                // mc:AlternateContent with text box in BOTH Choice and Fallback -> MUST appear ONCE!
+                "<w:p><w:r><w:t>Outer before </w:t></w:r>" +
+                "<mc:AlternateContent>" +
+                "<mc:Choice Requires=\"wps\"><w:txbxContent><w:p><w:r><w:t>TextBoxOnce</w:t></w:r></w:p></w:txbxContent></mc:Choice>" +
+                "<mc:Fallback><w:txbxContent><w:p><w:r><w:t>TextBoxOnce</w:t></w:r></w:p></w:txbxContent></mc:Fallback>" +
+                "</mc:AlternateContent>" +
+                "<w:r><w:t>Outer after</w:t></w:r></w:p>\n" +
+                // Hyphens & w:sym
+                "<w:p><w:r><w:t>well</w:t><w:noBreakHyphen/><w:t>known doc</w:t><w:softHyphen/><w:t>ument </w:t>" +
+                "<w:sym w:font=\"Symbol\" w:char=\"F0B7\"/><w:t> item </w:t><w:sym w:font=\"Wingdings\" w:char=\"F0FC\"/></w:r></w:p>\n" +
+                // Runs split mid-word + xml:space="preserve"
+                "<w:p><w:r><w:t>Hel</w:t></w:r><w:r><w:t>lo</w:t></w:r>" +
+                "<w:r><w:t xml:space=\"preserve\">   </w:t></w:r><w:r><w:t>Wor</w:t></w:r><w:r><w:t>ld</w:t></w:r></w:p>\n" +
+                // List styles without numPr (as in sample-simple.docx)
+                "<w:p><w:pPr><w:pStyle w:val=\"ListBullet\"/></w:pPr><w:r><w:t>Bullet style item</w:t></w:r></w:p>\n" +
+                // Merged cells (gridSpan / vMerge) & nested table
+                "<w:tbl>" +
+                "<w:tr><w:tc><w:tcPr><w:gridSpan w:val=\"2\"/></w:tcPr><w:p><w:r><w:t>MergedHeader</w:t></w:r></w:p></w:tc></w:tr>" +
+                "<w:tr>" +
+                "<w:tc><w:tcPr><w:vMerge w:val=\"restart\"/></w:tcPr><w:p><w:r><w:t>VMergeStart</w:t></w:r></w:p></w:tc>" +
+                "<w:tc><w:p><w:r><w:t>OuterCell</w:t></w:r></w:p>" +
+                "<w:tbl><w:tr><w:tc><w:p><w:r><w:t>NestedCellA</w:t></w:r></w:p></w:tc>" +
+                "<w:tc><w:p><w:r><w:t>NestedCellB</w:t></w:r></w:p></w:tc></w:tr></w:tbl></w:tc>" +
+                "</w:tr>" +
+                "<w:tr>" +
+                "<w:tc><w:tcPr><w:vMerge/></w:tcPr><w:p/></w:tc>" +
+                "<w:tc><w:p><w:r><w:t>SecondRowRight</w:t></w:r></w:p></w:tc>" +
+                "</w:tr>" +
+                "</w:tbl>\n" +
+                "<w:sectPr/></w:body></w:document>"
+
+        val extractor = newExtractor()
+        val sections = extractor.extractFromStream("rich-ooxml") {
+            ByteArrayInputStream(buildDocx(docXml))
+        }.toList()
+        val text = sections.joinToString("\n") { it.text }
+
+        assertTrue(text, text.contains("Visit Example Portal today."))
+        assertTrue(text, text.contains("Structured Control Text"))
+        assertTrue(text, text.contains("Alice Smith"))
+        assertTrue(text, text.contains("Ref: KEPT_FIELD_RESULT"))
+        assertFalse(text, text.contains("HYPERLINK"))
+        assertFalse(text, text.contains("IGNORED_INSTR_TEXT"))
+        assertTrue(text, text.contains("ACME Corp"))
+        // mc:AlternateContent text box extracted EXACTLY once, and outer paragraph preserved!
+        val boxOccurrences = Regex("TextBoxOnce").findAll(text).count()
+        assertEquals("Expected TextBoxOnce exactly once in:\n$text", 1, boxOccurrences)
+        assertTrue(text, text.contains("Outer before Outer after"))
+        assertTrue(text, text.contains("well-known document • item ✓"))
+        assertTrue(text, text.contains("Hello   World"))
+        assertTrue(text, text.contains("- Bullet style item"))
+        assertTrue(text, text.contains("MergedHeader"))
+        assertTrue(text, text.contains("VMergeStart"))
+        assertTrue(text, text.contains("OuterCell"))
+        assertTrue(text, text.contains("NestedCellA | NestedCellB"))
+        assertTrue(text, text.contains("SecondRowRight"))
     }
 
     @Test

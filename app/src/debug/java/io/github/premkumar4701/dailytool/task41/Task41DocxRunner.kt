@@ -117,6 +117,67 @@ internal object Task41DocxRunner {
             sb.appendLine("--- 1. task41_35page_sample.docx MISSING ---")
         }
 
+        val realFiles = listOf("sample-simple.docx", "sample-long.docx")
+        sb.appendLine("--- 1b. Real DOCX Samples ---")
+        for (name in realFiles) {
+            val f = File(inputDir, name)
+            if (!f.exists()) {
+                sb.appendLine("$name: MISSING in ${inputDir.absolutePath}")
+                continue
+            }
+            onProgress("DOCX: streaming $name...")
+            val pssBefore = readPssMiB()
+            val hwmBefore = readVmHwmMiB()
+            var peakPss = pssBefore
+            var peakHwm = hwmBefore
+            val t0 = System.nanoTime()
+            val fullText = StringBuilder()
+            var sectionCount = 0
+            var paraCount = 0
+            var totalChars = 0
+            val extractor = SaxDocxExtractor()
+            try {
+                ParcelFileDescriptor.open(f, ParcelFileDescriptor.MODE_READ_ONLY).use { pfd ->
+                    extractor.open(pfd, null)
+                }
+                for (section in extractor.extractPages(name)) {
+                    sectionCount++
+                    paraCount += section.paragraphs.size
+                    totalChars += section.text.length
+                    fullText.appendLine("=== ${section.kind} ${section.pageNum} (len=${section.text.length}, paras=${section.paragraphs.firstOrNull()?.index ?: 0}..${section.paragraphs.lastOrNull()?.index ?: 0}) ===")
+                    fullText.appendLine(section.text)
+                    fullText.appendLine()
+                    peakPss = maxOf(peakPss, readPssMiB())
+                    peakHwm = maxOf(peakHwm, readVmHwmMiB())
+                }
+                val totalMs = (System.nanoTime() - t0) / 1_000_000L
+                val meta = extractor.metadata
+                val warnings = extractor.warnings.joinToString("; ") { "${it.code}: ${it.message}" }
+                File(outputDir, "${name}_extracted.txt").writeText(fullText.toString())
+                sb.appendLine(
+                    String.format(
+                        Locale.US,
+                        "%s (%d B): sections=%d | paras=%d | chars=%d | time=%dms | entries=%d | uncomp=%d B | tracked=%s | warnings=[%s]",
+                        name, f.length(), sectionCount, paraCount, totalChars, totalMs,
+                        meta.entryCount, meta.uncompressedBytesRead, meta.hasTrackedChanges, warnings
+                    )
+                )
+                sb.appendLine(
+                    String.format(
+                        Locale.US,
+                        "  mem: pss=%.1f->%.1f MiB | hwm=%.1f->%.1f MiB",
+                        pssBefore, peakPss, hwmBefore, peakHwm
+                    )
+                )
+            } catch (e: Exception) {
+                sb.appendLine("$name: ERROR ${e::class.simpleName}: ${e.message}")
+                Log.e(TAG, "$name failed", e)
+            } finally {
+                extractor.close()
+            }
+        }
+        sb.appendLine()
+
         val edgeFiles = listOf("empty.docx", "corrupted.docx", "encrypted_marker.docx", "legacy_fake.doc")
         sb.appendLine("--- 2. Edge Cases ---")
         for (name in edgeFiles) {
