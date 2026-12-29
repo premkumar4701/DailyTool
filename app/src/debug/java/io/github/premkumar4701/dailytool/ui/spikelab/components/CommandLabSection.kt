@@ -36,7 +36,10 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import io.github.premkumar4701.dailytool.core.common.SkillExecutionResult
 import io.github.premkumar4701.dailytool.core.storage.search.SessionSearchStore
+import io.github.premkumar4701.dailytool.domain.skills.DocumentSummarySkill
 import io.github.premkumar4701.dailytool.domain.skills.PassportPhotoSkill
+import io.github.premkumar4701.dailytool.domain.skills.SummaryOutcome
+import io.github.premkumar4701.dailytool.domain.skills.SummaryProgress
 import io.github.premkumar4701.dailytool.domain.skills.executors.DocumentSearchSkillOutput
 import io.github.premkumar4701.dailytool.domain.skills.executors.ImageSkillOutput
 import io.github.premkumar4701.dailytool.domain.skills.executors.createDocumentSkillDispatcher
@@ -79,6 +82,10 @@ fun CommandLabSection(
     isBusy: Boolean,
     documentInfoSummary: String? = null,
     searchOutput: DocumentSearchSkillOutput? = null,
+    summaryOutput: SummaryOutcome.Success? = null,
+    summaryProgressText: String? = null,
+    isSummarizing: Boolean = false,
+    onCancelSummary: () -> Unit = {},
     isIngesting: Boolean = false,
     onCancelIngest: () -> Unit = {},
     onCommandChange: (String) -> Unit,
@@ -257,6 +264,48 @@ fun CommandLabSection(
                 fontFamily = FontFamily.Monospace,
                 color = MaterialTheme.colorScheme.error
             )
+        }
+
+        if (isSummarizing) {
+            Card(
+                colors = CardDefaults.cardColors(containerColor = Color(0xFFFFF3E0)),
+                modifier = Modifier.fillMaxWidth()
+            ) {
+                Column(modifier = Modifier.padding(10.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                    Text(
+                        text = summaryProgressText ?: "Summarizing...",
+                        color = Color(0xFFE65100),
+                        fontSize = 11.sp,
+                        fontFamily = FontFamily.Monospace
+                    )
+                    OutlinedButton(onClick = onCancelSummary, modifier = Modifier.fillMaxWidth()) {
+                        Text("Cancel Summary")
+                    }
+                }
+            }
+        }
+
+        if (summaryOutput != null) {
+            Card(
+                colors = CardDefaults.cardColors(containerColor = Color(0xFF1E1E1E)),
+                modifier = Modifier.fillMaxWidth()
+            ) {
+                val txt = buildString {
+                    appendLine(summaryOutput.disclosureLabel)
+                    appendLine("${summaryOutput.mode.label} | ${summaryOutput.chunkCount} chunk(s) | ${summaryOutput.elapsedMs}ms (est ${summaryOutput.estimatedSeconds}s)")
+                    if (summaryOutput.containsOcrText && !summaryOutput.ocrNotice.isNullOrBlank()) {
+                        appendLine("⚠ ${summaryOutput.ocrNotice}")
+                    }
+                    append(summaryOutput.summaryText)
+                }
+                Text(
+                    text = txt,
+                    color = Color(0xFF90CAF9),
+                    fontSize = 11.sp,
+                    fontFamily = FontFamily.Monospace,
+                    modifier = Modifier.padding(10.dp)
+                )
+            }
         }
 
         if (searchOutput != null) {
@@ -443,6 +492,7 @@ private fun RoutingDecisionCard(
 data class CommandDispatchUiResult(
     val preview: CommandExecutionPreview? = null,
     val searchOutput: DocumentSearchSkillOutput? = null,
+    val summaryOutput: SummaryOutcome.Success? = null,
     val warnings: List<String> = emptyList(),
     val error: String? = null,
     val status: String
@@ -455,13 +505,23 @@ suspend fun executeDispatchedSkill(
     dispatch: RoutingResult.Dispatch,
     passportSkill: PassportPhotoSkill,
     segmenterEngine: ImageSegmenterEngine,
-    searchStore: SessionSearchStore? = null
+    searchStore: SessionSearchStore? = null,
+    docId: String? = null,
+    summarySkill: DocumentSummarySkill? = null,
+    isSummaryCancelled: () -> Boolean = { false },
+    onSummaryProgress: (SummaryProgress) -> Unit = {}
 ): CommandDispatchUiResult {
     val dispatcher = when {
         imageUri != null && imageSelected ->
             createImageSkillDispatcher(context, imageUri, passportSkill, segmenterEngine)
         !imageSelected && searchStore != null ->
-            createDocumentSkillDispatcher(searchStore)
+            createDocumentSkillDispatcher(
+                searchStore = searchStore,
+                docId = docId,
+                summarySkill = summarySkill,
+                isCancelled = isSummaryCancelled,
+                onSummaryProgress = onSummaryProgress,
+            )
         else -> SkillDispatcher.Builder().build()
     }
     val output = dispatcher.dispatch(dispatch)
@@ -469,6 +529,7 @@ suspend fun executeDispatchedSkill(
         is SkillExecutionResult.Success -> {
             val imageData = result.data as? ImageSkillOutput
             val searchData = result.data as? DocumentSearchSkillOutput
+            val summaryData = result.data as? SummaryOutcome.Success
             val combinedWarnings = output.warnings + (imageData?.warnings ?: emptyList())
             CommandDispatchUiResult(
                 preview = imageData?.let {
@@ -479,6 +540,7 @@ suspend fun executeDispatchedSkill(
                     )
                 },
                 searchOutput = searchData,
+                summaryOutput = summaryData,
                 warnings = combinedWarnings,
                 status = result.summary
             )

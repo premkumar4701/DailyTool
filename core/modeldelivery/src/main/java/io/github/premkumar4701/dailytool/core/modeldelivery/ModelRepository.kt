@@ -295,7 +295,7 @@ class DefaultModelRepository internal constructor(
         }.getOrElse { err ->
             _state.value = ModelState.Error(
                 ModelErrorReason.IoFailure(
-                    message = "Failed to verify delivered model: ${err.message ?: err::class.simpleName}",
+                    message = "Failed to verify delivered model: ${err.message ?: "verification error"}",
                     causeMessage = err.message
                 )
             )

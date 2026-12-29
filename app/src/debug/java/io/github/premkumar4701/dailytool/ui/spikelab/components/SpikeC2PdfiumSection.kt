@@ -21,6 +21,7 @@ internal fun SpikeC2PdfiumSection(
     onRunPdfiumBench: () -> Unit,
     onRunDocxBench: () -> Unit = {},
     onRunIngestBench: () -> Unit = {},
+    onRunSummaryBench: () -> Unit = {},
     modifier: Modifier = Modifier
 ) {
     Column(
@@ -49,6 +50,14 @@ internal fun SpikeC2PdfiumSection(
             modifier = Modifier.fillMaxWidth()
         ) {
             Text(text = "Run Task 4.2 Ingest Bench (PDF 100p + real DOCX)")
+        }
+
+        Button(
+            onClick = onRunSummaryBench,
+            enabled = !isBusy,
+            modifier = Modifier.fillMaxWidth()
+        ) {
+            Text(text = "Run Task 4.4 Summary Bench (1p + 8p + 30p cap)")
         }
 
         if (reportText.isNotBlank()) {

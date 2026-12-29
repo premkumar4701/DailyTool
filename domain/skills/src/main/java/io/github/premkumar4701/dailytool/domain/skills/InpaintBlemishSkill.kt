@@ -62,7 +62,7 @@ class InpaintBlemishSkill {
     } catch (t: Throwable) {
         SkillExecutionResult.Unrecoverable(
             cause = t,
-            userMessage = "Inpainting failed: ${t.message ?: t::class.simpleName}"
+            userMessage = "Inpainting failed: ${t.message ?: "unexpected error"}"
         )
     }
 
@@ -79,7 +79,7 @@ class InpaintBlemishSkill {
         } catch (t: Throwable) {
             SkillExecutionResult.Unrecoverable(
                 cause = t,
-                userMessage = "Inpainting failed: ${t.message ?: t::class.simpleName}"
+                userMessage = "Inpainting failed: ${t.message ?: "unexpected error"}"
             )
         } finally {
             source?.let { if (!it.isRecycled) it.recycle() }

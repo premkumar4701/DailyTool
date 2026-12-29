@@ -173,7 +173,7 @@ class GarmentRecolorSkill(
     } catch (t: Throwable) {
         SkillExecutionResult.Unrecoverable(
             cause = t,
-            userMessage = "Garment recolor failed: ${t.message ?: t::class.simpleName}"
+            userMessage = "Garment recolor failed: ${t.message ?: "unexpected error"}"
         )
     }
 
@@ -196,7 +196,7 @@ class GarmentRecolorSkill(
         } catch (t: Throwable) {
             SkillExecutionResult.Unrecoverable(
                 cause = t,
-                userMessage = "Garment recolor failed: ${t.message ?: t::class.simpleName}"
+                userMessage = "Garment recolor failed: ${t.message ?: "unexpected error"}"
             )
         } finally {
             source?.let { if (!it.isRecycled) it.recycle() }

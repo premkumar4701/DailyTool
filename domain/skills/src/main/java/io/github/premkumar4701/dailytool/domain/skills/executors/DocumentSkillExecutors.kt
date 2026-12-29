@@ -6,6 +6,9 @@ import io.github.premkumar4701.dailytool.core.storage.search.OCR_VERIFICATION_NO
 import io.github.premkumar4701.dailytool.core.storage.search.PageKind
 import io.github.premkumar4701.dailytool.core.storage.search.SearchResult
 import io.github.premkumar4701.dailytool.core.storage.search.SessionSearchStore
+import io.github.premkumar4701.dailytool.domain.skills.DocumentSummarySkill
+import io.github.premkumar4701.dailytool.domain.skills.SummaryOutcome
+import io.github.premkumar4701.dailytool.domain.skills.SummaryProgress
 import io.github.premkumar4701.dailytool.domain.skills.registry.dispatch.SkillDispatcher
 import io.github.premkumar4701.dailytool.domain.skills.registry.dispatch.SkillExecutor
 import io.github.premkumar4701.dailytool.domain.skills.registry.model.SearchMode
@@ -107,13 +110,90 @@ class SearchDocumentSkillExecutor(
     }
 }
 
+class SummarizeDocumentSkillExecutor(
+    private val searchStore: SessionSearchStore,
+    private val docId: String,
+    private val summarySkill: DocumentSummarySkill,
+    private val isCancelled: () -> Boolean = { false },
+    private val onProgress: (SummaryProgress) -> Unit = {},
+) : SkillExecutor<SkillExecutionRequest.SummarizeDocument, SummaryOutcome.Success> {
+
+    override suspend fun execute(
+        request: SkillExecutionRequest.SummarizeDocument
+    ): SkillExecutionResult<SummaryOutcome.Success> {
+        val pages = searchStore.getDocumentPages(
+            docId = docId,
+            startPage = request.pageRange?.startPage,
+            endPage = request.pageRange?.endPage,
+        )
+        return when (val outcome = summarySkill.summarize(
+            pages = pages,
+            depth = request.depth,
+            focusSection = request.focusSection,
+            pageRange = request.pageRange,
+            isCancelled = isCancelled,
+            onProgress = onProgress,
+        )) {
+            is SummaryOutcome.Success -> {
+                val ocrSuffix = if (outcome.containsOcrText) " [${outcome.ocrNotice}]" else ""
+                SkillExecutionResult.Success(
+                    data = outcome,
+                    summary = "Summarized ${outcome.pageCount} page(s)/section(s) in ${outcome.elapsedMs}ms " +
+                        "(${outcome.chunkCount} chunk(s), mapReduce=${outcome.usedMapReduce}).$ocrSuffix"
+                )
+            }
+            is SummaryOutcome.ExceedsCap -> SkillExecutionResult.PartialFailure(
+                rollbackState = outcome,
+                reason = outcome.message,
+                recoveryAction = RecoveryAction.PROMPT_USER_FOR_PARAMS,
+            )
+            is SummaryOutcome.ModelUnavailable -> SkillExecutionResult.PartialFailure(
+                rollbackState = outcome,
+                reason = outcome.message,
+                recoveryAction = RecoveryAction.MODEL_PACK_UNAVAILABLE,
+            )
+            is SummaryOutcome.Cancelled -> SkillExecutionResult.PartialFailure(
+                rollbackState = outcome,
+                reason = outcome.message,
+                recoveryAction = RecoveryAction.PROMPT_USER_FOR_PARAMS,
+            )
+            is SummaryOutcome.EmptyContent -> SkillExecutionResult.PartialFailure(
+                rollbackState = outcome,
+                reason = outcome.message,
+                recoveryAction = RecoveryAction.PROMPT_USER_FOR_PARAMS,
+            )
+            is SummaryOutcome.Failed -> SkillExecutionResult.Unrecoverable(
+                cause = outcome.cause ?: IllegalStateException(outcome.message),
+                userMessage = outcome.message,
+            )
+        }
+    }
+}
+
 /**
- * Creates a [SkillDispatcher] with `skill_search_document` bound to the active
- * session's [SessionSearchStore]. Summarize and Smart Patch remain unbound so
- * they honestly report "not available yet".
+ * Creates a [SkillDispatcher] with `skill_search_document` (and optionally
+ * `skill_summarize_document`) bound to the active session's [SessionSearchStore].
+ * Smart Patch remains unbound so it honestly reports "not available yet".
  */
 fun createDocumentSkillDispatcher(
     searchStore: SessionSearchStore,
+    docId: String? = null,
+    summarySkill: DocumentSummarySkill? = null,
+    isCancelled: () -> Boolean = { false },
+    onSummaryProgress: (SummaryProgress) -> Unit = {},
 ): SkillDispatcher = SkillDispatcher.Builder()
     .bindSearchDocument(SearchDocumentSkillExecutor(searchStore))
+    .apply {
+        if (docId != null && summarySkill != null) {
+            bindSummarizeDocument(
+                SummarizeDocumentSkillExecutor(
+                    searchStore = searchStore,
+                    docId = docId,
+                    summarySkill = summarySkill,
+                    isCancelled = isCancelled,
+                    onProgress = onSummaryProgress,
+                )
+            )
+        }
+    }
     .build()

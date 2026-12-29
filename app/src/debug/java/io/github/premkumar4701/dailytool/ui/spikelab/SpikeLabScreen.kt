@@ -53,6 +53,8 @@ import io.github.premkumar4701.dailytool.core.modeldelivery.model.ModelState
 import io.github.premkumar4701.dailytool.core.modeldelivery.model.PadDeliveryState
 import io.github.premkumar4701.dailytool.core.storage.search.SessionSearchStore
 import io.github.premkumar4701.dailytool.core.storage.session.SaveResult
+import io.github.premkumar4701.dailytool.domain.skills.DocumentSummarySkill
+import io.github.premkumar4701.dailytool.domain.skills.SummaryOutcome
 import io.github.premkumar4701.dailytool.domain.skills.executors.DocumentSearchSkillOutput
 import io.github.premkumar4701.dailytool.engine.document.ingest.DocumentIngestResult
 import io.github.premkumar4701.dailytool.engine.document.ingest.DocumentIngestor
@@ -60,6 +62,7 @@ import io.github.premkumar4701.dailytool.engine.document.ocr.PdfRendererOcrBridg
 import io.github.premkumar4701.dailytool.task41.Task41DocxRunner
 import io.github.premkumar4701.dailytool.task42.Task42IngestRunner
 import io.github.premkumar4701.dailytool.task43.Task43OcrRunner
+import io.github.premkumar4701.dailytool.task44.Task44SummaryRunner
 import java.util.concurrent.atomic.AtomicBoolean
 import io.github.premkumar4701.dailytool.core.storage.session.SessionCacheManager
 import io.github.premkumar4701.dailytool.core.storage.session.SessionFileKind
@@ -145,7 +148,24 @@ fun SpikeLabScreen(
     var commandExecutionError by remember { mutableStateOf<String?>(null) }
     var commandDocInfoSummary by remember { mutableStateOf<String?>(null) }
     var commandSearchOutput by remember { mutableStateOf<DocumentSearchSkillOutput?>(null) }
+    var commandSummaryOutput by remember { mutableStateOf<SummaryOutcome.Success?>(null) }
+    var commandSummaryProgress by remember { mutableStateOf<String?>(null) }
+    var isSummarizingDoc by remember { mutableStateOf(false) }
+    val summaryCancelFlag = remember { AtomicBoolean(false) }
     var commandSearchStore by remember { mutableStateOf<SessionSearchStore?>(null) }
+    var commandDocId by remember { mutableStateOf<String?>(null) }
+    val summarySkill = remember(llmEngine, context) {
+        DocumentSummarySkill(
+            llmEngine = llmEngine,
+            modelStateProvider = {
+                val repoState = modelRepository.state.value
+                if (repoState is ModelState.Ready) repoState
+                else Task44SummaryRunner.resolveModelPath(context)?.let {
+                    ModelState.Ready(it, "qwen2.5-1.5b-instruct-q4_k_m")
+                } ?: repoState
+            }
+        )
+    }
     var isIngestingDoc by remember { mutableStateOf(false) }
     val ingestCancelFlag = remember { AtomicBoolean(false) }
     var passwordPromptUri by remember { mutableStateOf<Uri?>(null) }
@@ -449,6 +469,7 @@ fun SpikeLabScreen(
             when (res) {
                 is DocumentIngestResult.Success -> {
                     commandSearchStore = freshStore
+                    commandDocId = docId
                     val info = res.info
                     val ocrNote = when {
                         info.ocrProcessedPages.isNotEmpty() ->
@@ -626,6 +647,10 @@ fun SpikeLabScreen(
                         isBusy = isBusy,
                         documentInfoSummary = commandDocInfoSummary,
                         searchOutput = commandSearchOutput,
+                        summaryOutput = commandSummaryOutput,
+                        summaryProgressText = commandSummaryProgress,
+                        isSummarizing = isSummarizingDoc,
+                        onCancelSummary = { summaryCancelFlag.set(true) },
                         isIngesting = isIngestingDoc,
                         onCancelIngest = { ingestCancelFlag.set(true) },
                         onCommandChange = {
@@ -696,8 +721,16 @@ fun SpikeLabScreen(
                             scope.launch {
                                 isBusy = true
                                 commandExecutionPreview = null
+                                commandSearchOutput = null
+                                commandSummaryOutput = null
+                                commandSummaryProgress = null
                                 commandExecutionWarnings = emptyList()
                                 commandExecutionError = null
+                                val isSum = dispatch.skillId == "skill_summarize_document"
+                                if (isSum) {
+                                    isSummarizingDoc = true
+                                    summaryCancelFlag.set(false)
+                                }
                                 statusText = "Running ${dispatch.skillId}..."
                                 val outcome = withContext(Dispatchers.Default) {
                                     executeDispatchedSkill(
@@ -707,11 +740,21 @@ fun SpikeLabScreen(
                                         dispatch = dispatch,
                                         passportSkill = passportSkill,
                                         segmenterEngine = imageSegmenterEngine,
-                                        searchStore = commandSearchStore
+                                        searchStore = commandSearchStore,
+                                        docId = commandDocId,
+                                        summarySkill = summarySkill,
+                                        isSummaryCancelled = { summaryCancelFlag.get() },
+                                        onSummaryProgress = { prog ->
+                                            commandSummaryProgress = prog.label
+                                            statusText = prog.label
+                                        }
                                     )
                                 }
+                                isSummarizingDoc = false
+                                commandSummaryProgress = null
                                 commandExecutionPreview = outcome.preview
                                 commandSearchOutput = outcome.searchOutput
+                                commandSummaryOutput = outcome.summaryOutput
                                 commandExecutionWarnings = outcome.warnings
                                 commandExecutionError = outcome.error
                                 statusText = outcome.status
@@ -1446,6 +1489,23 @@ fun SpikeLabScreen(
                                 }
                                 spikeC2ReportText = report
                                 statusText = "Task 4.2 Ingest complete"
+                                refreshMemory()
+                                isBusy = false
+                            }
+                        },
+                        onRunSummaryBench = {
+                            scope.launch {
+                                isBusy = true
+                                statusText = "Running Task 4.4 Summary benchmark (1p + 8p + 30p cap)..."
+                                val report = withContext(Dispatchers.IO) {
+                                    Task44SummaryRunner.runBenchmark(
+                                        context = context,
+                                        llmEngine = llmEngine,
+                                        onProgress = { msg -> statusText = msg }
+                                    )
+                                }
+                                spikeC2ReportText = report
+                                statusText = "Task 4.4 Summary complete"
                                 refreshMemory()
                                 isBusy = false
                             }

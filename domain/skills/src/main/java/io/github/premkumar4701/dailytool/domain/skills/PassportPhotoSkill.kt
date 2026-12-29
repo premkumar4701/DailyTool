@@ -260,7 +260,7 @@ class PassportPhotoSkill(
         } catch (t: Throwable) {
             SkillExecutionResult.Unrecoverable(
                 cause = t,
-                userMessage = "Passport pipeline failed: ${t.message ?: t::class.simpleName}"
+                userMessage = "Passport pipeline failed: ${t.message ?: "unexpected error"}"
             )
         } finally {
             sourceBitmap?.let { if (!it.isRecycled) it.recycle() }

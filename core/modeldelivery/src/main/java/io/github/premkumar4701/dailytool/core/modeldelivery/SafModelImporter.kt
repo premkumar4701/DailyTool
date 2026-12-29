@@ -355,7 +355,7 @@ object SafModelImporter {
         } catch (e: Exception) {
             return ModelImportResult.Failure(
                 ModelErrorReason.IoFailure(
-                    message = "Unexpected error while importing model: ${e.message ?: e::class.simpleName}",
+                    message = "Unexpected error while importing model: ${e.message ?: "unexpected error"}",
                     causeMessage = e.message
                 )
             )
