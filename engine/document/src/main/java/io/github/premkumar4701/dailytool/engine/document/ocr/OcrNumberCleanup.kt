@@ -66,9 +66,13 @@ object OcrNumberCleanup {
     }
 
     internal fun hasUncertainRupeeMarker(line: String): Boolean {
-        if (UNCERTAIN_RS_ALPHA.containsMatchIn(line)) return true
-        if (UNCERTAIN_RS_DIGIT_DECIMAL.containsMatchIn(line)) return true
-        if (UNCERTAIN_RS_DIGIT_INT.containsMatchIn(line) && AMOUNT_CONTEXT_REGEX.containsMatchIn(line)) {
+        // Explicit currency codes (`INR 300.00`, `Rs 350.00`) are unambiguous — avoid false positives
+        // on 3-digit amounts starting with `3` or `7`.
+        val strippedKnownCurrency = Regex("""\b(?:INR|RS\.?|USD|EUR|GBP)\s*\d[\d,]*(?:\.\d{1,2})?""", RegexOption.IGNORE_CASE)
+            .replace(line, " ")
+        if (UNCERTAIN_RS_ALPHA.containsMatchIn(strippedKnownCurrency)) return true
+        if (UNCERTAIN_RS_DIGIT_DECIMAL.containsMatchIn(strippedKnownCurrency)) return true
+        if (UNCERTAIN_RS_DIGIT_INT.containsMatchIn(strippedKnownCurrency) && AMOUNT_CONTEXT_REGEX.containsMatchIn(line)) {
             return true
         }
         return false

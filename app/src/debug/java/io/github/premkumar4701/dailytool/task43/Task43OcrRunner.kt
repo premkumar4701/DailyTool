@@ -168,22 +168,31 @@ internal object Task43OcrRunner {
                         // Verify search over OCR text via SkillDispatcher carries OCR verification notice
                         val dispatcher = createDocumentSkillDispatcher(store)
                         runBlocking {
-                            val searchOut = dispatcher.dispatch(
-                                RoutingResult.Dispatch(
-                                    skillId = SkillRegistry.ID_SEARCH_DOCUMENT,
-                                    slots = mapOf("query" to "Total", "search_type" to "exact"),
-                                    matchedKeyword = "search",
-                                )
+                            val checks = listOf(
+                                Triple("Flame", "exact", "word 'Flame'"),
+                                Triple("Total", "exact", "word 'Total'"),
+                                Triple("290.00", "exact", "amount '290.00'"),
+                                Triple("27.01.2026", "exact", "date '27.01.2026'"),
+                                Triple("logicsoft.co.in", "exact", "spaced-source 'logicsoft.co.in'"),
                             )
-                            val sRes = searchOut.result
-                            if (sRes is SkillExecutionResult.Success) {
-                                val data = sRes.data as DocumentSearchSkillOutput
-                                sb.appendLine(
-                                    "search('Total'): hits=${data.hits.size} | containsOcr=${data.containsOcrText} | " +
-                                        "notice='${data.ocrNotice}' | ${data.elapsedMs}ms"
+                            for ((q, mode, label) in checks) {
+                                val searchOut = dispatcher.dispatch(
+                                    RoutingResult.Dispatch(
+                                        skillId = SkillRegistry.ID_SEARCH_DOCUMENT,
+                                        slots = mapOf("query" to q, "search_type" to mode),
+                                        matchedKeyword = "search",
+                                    )
                                 )
-                            } else {
-                                sb.appendLine("search('Total'): $sRes")
+                                val sRes = searchOut.result
+                                if (sRes is SkillExecutionResult.Success) {
+                                    val data = sRes.data as DocumentSearchSkillOutput
+                                    sb.appendLine(
+                                        "search($label): hits=${data.hits.size} | containsOcr=${data.containsOcrText} | " +
+                                            "notice='${data.ocrNotice}' | ${data.elapsedMs}ms"
+                                    )
+                                } else {
+                                    sb.appendLine("search($label): $sRes")
+                                }
                             }
                         }
                     }
@@ -210,6 +219,26 @@ internal object Task43OcrRunner {
         val dbDir = File(context.applicationInfo.dataDir, "databases")
         val dbs = dbDir.listFiles()?.map { "${it.name} (${it.length()} B)" }?.sorted().orEmpty()
         sb.appendLine("appDatabasesDir(${dbDir.exists()}): $dbs")
+        val eventsDb = File(dbDir, "com.google.android.datatransport.events")
+        if (eventsDb.isFile) {
+            try {
+                android.database.sqlite.SQLiteDatabase.openDatabase(
+                    eventsDb.absolutePath,
+                    null,
+                    android.database.sqlite.SQLiteDatabase.OPEN_READONLY
+                ).use { dtDb ->
+                    val eventsCount = dtDb.rawQuery("SELECT COUNT(*) FROM events", null).use { c ->
+                        if (c.moveToFirst()) c.getInt(0) else -1
+                    }
+                    val ctxCount = dtDb.rawQuery("SELECT COUNT(*) FROM transport_contexts", null).use { c ->
+                        if (c.moveToFirst()) c.getInt(0) else -1
+                    }
+                    sb.appendLine("datatransportRows: events=$eventsCount | transport_contexts=$ctxCount")
+                }
+            } catch (e: Exception) {
+                sb.appendLine("datatransportRows ERROR: ${e.message}")
+            }
+        }
 
         tempDir.deleteRecursively()
         val report = sb.toString()

@@ -43,5 +43,8 @@ class OcrNumberCleanupTest {
         assertEquals("Invoice year 2026 ref AB-12", normal.text)
         assertTrue(OcrLineFlag.OCR_APPROXIMATE in normal.flags)
         assertFalse(normal.hasUncertainAmount)
+
+        val explicitInr = OcrNumberCleanup.cleanLine("2 | INR 300.00 | 0.0% | 600.00")
+        assertFalse("Explicit INR 300.00 should not trigger AMOUNT_UNCERTAIN", explicitInr.hasUncertainAmount)
     }
 }
