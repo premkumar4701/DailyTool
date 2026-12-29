@@ -85,6 +85,7 @@ fun CommandLabSection(
     onRouteCommand: () -> Unit,
     onPickPhoto: () -> Unit,
     onPickDocument: () -> Unit,
+    onPickPhotoOfDoc: () -> Unit = {},
     onActionChipClick: (SuggestedAction) -> Unit,
     onOptionChipClick: (String) -> Unit,
     onRunExecutor: () -> Unit,
@@ -141,6 +142,13 @@ fun CommandLabSection(
             ) {
                 Text("Pick Document")
             }
+        }
+        OutlinedButton(
+            onClick = onPickPhotoOfDoc,
+            enabled = !isBusy,
+            modifier = Modifier.fillMaxWidth()
+        ) {
+            Text("Pick Photo of Document (OCR)")
         }
 
         if (!selectedFileName.isNullOrBlank()) {
@@ -258,8 +266,12 @@ fun CommandLabSection(
             ) {
                 val text = buildString {
                     appendLine(searchOutput.summary)
+                    if (searchOutput.containsOcrText && !searchOutput.ocrNotice.isNullOrBlank()) {
+                        appendLine("⚠ ${searchOutput.ocrNotice}")
+                    }
                     for (hit in searchOutput.hits.take(15)) {
-                        appendLine("${hit.label}: ${hit.snippet}")
+                        val ocrTag = if (hit.isOcrDerived) " [OCR]" else ""
+                        appendLine("${hit.label}$ocrTag: ${hit.snippet}")
                     }
                     if (searchOutput.hits.size > 15) {
                         appendLine("... +${searchOutput.hits.size - 15} more hit(s)")

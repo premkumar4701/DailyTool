@@ -102,7 +102,7 @@ class SessionSearchStore(
             inTx = true
             try {
                 val pageStmt = database.compileStatement(
-                    "INSERT OR REPLACE INTO pages(doc_id, page_num, text, kind) VALUES (?, ?, ?, ?)"
+                    "INSERT OR REPLACE INTO pages(doc_id, page_num, text, kind, provenance, has_uncertain_amount) VALUES (?, ?, ?, ?, ?, ?)"
                 )
                 val deleteFtsStmt = database.compileStatement(
                     "DELETE FROM pages_fts WHERE doc_id = ? AND page_num = ?"
@@ -114,7 +114,7 @@ class SessionSearchStore(
                     "DELETE FROM paragraphs WHERE doc_id = ? AND page_num = ?"
                 )
                 val paraStmt = database.compileStatement(
-                    "INSERT OR REPLACE INTO paragraphs(doc_id, para_idx, page_num, kind, text) VALUES (?, ?, ?, ?, ?)"
+                    "INSERT OR REPLACE INTO paragraphs(doc_id, para_idx, page_num, kind, text, provenance, has_uncertain_amount) VALUES (?, ?, ?, ?, ?, ?, ?)"
                 )
                 try {
                     for (page in batchBuffer) {
@@ -126,6 +126,8 @@ class SessionSearchStore(
                         pageStmt.bindLong(2, page.pageNum.toLong())
                         pageStmt.bindString(3, page.text)
                         pageStmt.bindString(4, page.kind.name)
+                        pageStmt.bindString(5, page.provenance.name)
+                        pageStmt.bindLong(6, if (page.hasUncertainAmount) 1L else 0L)
                         pageStmt.executeInsert()
 
                         deleteFtsStmt.clearBindings()
@@ -152,6 +154,8 @@ class SessionSearchStore(
                             paraStmt.bindLong(3, para.pageNum.toLong())
                             paraStmt.bindString(4, para.kind.name)
                             paraStmt.bindString(5, para.text)
+                            paraStmt.bindString(6, para.provenance.name)
+                            paraStmt.bindLong(7, if (para.hasUncertainAmount) 1L else 0L)
                             paraStmt.executeInsert()
                         }
                     }
@@ -324,12 +328,15 @@ class SessionSearchStore(
                             matchEnd = pageMatches.firstMatchEnd,
                             maxChars = snippetMaxChars
                         )
+                        val isOcr = getPageProvenance(docId, pageNum) == TextProvenance.OCR
                         hits += SearchHit(
                             docId = docId,
                             pageNum = pageNum,
                             snippet = snippet,
                             matchCount = pageMatches.matchCount,
-                            matchedValues = pageMatches.matchedValues
+                            matchedValues = pageMatches.matchedValues,
+                            isOcrDerived = isOcr,
+                            ocrNotice = if (isOcr) OCR_VERIFICATION_NOTICE else null
                         )
                     }
                 }
@@ -364,17 +371,21 @@ class SessionSearchStore(
     fun getParagraph(docId: String, paragraphIndex: Int): DocumentParagraph? {
         return try {
             db.rawQuery(
-                "SELECT para_idx, page_num, kind, text FROM paragraphs WHERE doc_id = ? AND para_idx = ?",
+                "SELECT para_idx, page_num, kind, text, provenance, has_uncertain_amount FROM paragraphs WHERE doc_id = ? AND para_idx = ?",
                 arrayOf(docId, paragraphIndex.toString())
             ).use { c ->
                 if (c.moveToFirst()) {
                     val kindName = c.getString(2)
                     val kind = if (kindName == PageKind.SECTION.name) PageKind.SECTION else PageKind.PAGE
+                    val provName = c.getString(4)
+                    val prov = if (provName == TextProvenance.OCR.name) TextProvenance.OCR else TextProvenance.DIGITAL
                     DocumentParagraph(
                         index = c.getInt(0),
                         pageNum = c.getInt(1),
                         kind = kind,
                         text = c.getString(3),
+                        provenance = prov,
+                        hasUncertainAmount = c.getInt(5) != 0,
                     )
                 } else {
                     null
@@ -382,6 +393,23 @@ class SessionSearchStore(
             }
         } catch (_: Throwable) {
             null
+        }
+    }
+
+    fun getPageProvenance(docId: String, pageNum: Int): TextProvenance {
+        return try {
+            db.rawQuery(
+                "SELECT provenance FROM pages WHERE doc_id = ? AND page_num = ?",
+                arrayOf(docId, pageNum.toString())
+            ).use { c ->
+                if (c.moveToFirst() && c.getString(0) == TextProvenance.OCR.name) {
+                    TextProvenance.OCR
+                } else {
+                    TextProvenance.DIGITAL
+                }
+            }
+        } catch (_: Throwable) {
+            TextProvenance.DIGITAL
         }
     }
 
@@ -465,10 +493,15 @@ class SessionSearchStore(
                             mode = mode
                         )
                     }
+                    val hitDocId = cursor.getString(0)
+                    val hitPageNum = cursor.getInt(1)
+                    val isOcr = getPageProvenance(hitDocId, hitPageNum) == TextProvenance.OCR
                     hits += SearchHit(
-                        docId = cursor.getString(0),
-                        pageNum = cursor.getInt(1),
-                        snippet = Fts5QueryBuilder.boundSnippet(cursor.getString(2).orEmpty(), snippetMaxChars)
+                        docId = hitDocId,
+                        pageNum = hitPageNum,
+                        snippet = Fts5QueryBuilder.boundSnippet(cursor.getString(2).orEmpty(), snippetMaxChars),
+                        isOcrDerived = isOcr,
+                        ocrNotice = if (isOcr) OCR_VERIFICATION_NOTICE else null
                     )
                 }
             }
@@ -511,6 +544,8 @@ class SessionSearchStore(
                     page_num INTEGER NOT NULL,
                     text TEXT NOT NULL,
                     kind TEXT NOT NULL DEFAULT 'PAGE',
+                    provenance TEXT NOT NULL DEFAULT 'DIGITAL',
+                    has_uncertain_amount INTEGER NOT NULL DEFAULT 0,
                     PRIMARY KEY (doc_id, page_num)
                 )
                 """.trimIndent()
@@ -523,6 +558,8 @@ class SessionSearchStore(
                     page_num INTEGER NOT NULL,
                     kind TEXT NOT NULL DEFAULT 'PAGE',
                     text TEXT NOT NULL,
+                    provenance TEXT NOT NULL DEFAULT 'DIGITAL',
+                    has_uncertain_amount INTEGER NOT NULL DEFAULT 0,
                     PRIMARY KEY (doc_id, para_idx)
                 )
                 """.trimIndent()
