@@ -109,6 +109,7 @@ tasks.named("preBuild") {
 dependencies {
     implementation(project(":core:common"))
     implementation(project(":core:storage"))
+    implementation(libs.mlkit.text.recognition)
     testImplementation(libs.junit)
     testImplementation(libs.kxml2)
     androidTestImplementation(libs.androidx.junit)

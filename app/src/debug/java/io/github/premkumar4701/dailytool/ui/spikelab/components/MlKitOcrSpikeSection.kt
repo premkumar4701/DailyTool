@@ -19,6 +19,7 @@ internal fun MlKitOcrSpikeSection(
     isBusy: Boolean,
     reportText: String,
     onRunOcrSamples: () -> Unit,
+    onRunTask43OcrBench: () -> Unit = {},
     modifier: Modifier = Modifier
 ) {
     Column(
@@ -31,6 +32,14 @@ internal fun MlKitOcrSpikeSection(
             modifier = Modifier.fillMaxWidth()
         ) {
             Text(text = "Run ML Kit OCR (3 Samples)")
+        }
+
+        Button(
+            onClick = onRunTask43OcrBench,
+            enabled = !isBusy,
+            modifier = Modifier.fillMaxWidth()
+        ) {
+            Text(text = "Run Task 4.3 OCR Bridge Bench (photos + scanned PDF)")
         }
 
         if (reportText.isNotBlank()) {

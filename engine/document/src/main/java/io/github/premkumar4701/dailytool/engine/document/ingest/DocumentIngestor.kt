@@ -3,9 +3,13 @@ package io.github.premkumar4701.dailytool.engine.document.ingest
 import android.content.Context
 import android.net.Uri
 import io.github.premkumar4701.dailytool.core.storage.search.DocumentPage
+import io.github.premkumar4701.dailytool.core.storage.search.DocumentParagraph
 import io.github.premkumar4701.dailytool.core.storage.search.IndexResult
+import io.github.premkumar4701.dailytool.core.storage.search.OCR_VERIFICATION_NOTICE
 import io.github.premkumar4701.dailytool.core.storage.search.PageKind
+import io.github.premkumar4701.dailytool.core.storage.search.ParagraphSplitter
 import io.github.premkumar4701.dailytool.core.storage.search.SessionSearchStore
+import io.github.premkumar4701.dailytool.core.storage.search.TextProvenance
 import io.github.premkumar4701.dailytool.engine.document.DocumentError
 import io.github.premkumar4701.dailytool.engine.document.DocumentException
 import io.github.premkumar4701.dailytool.engine.document.DocumentExtractor
@@ -14,6 +18,8 @@ import io.github.premkumar4701.dailytool.engine.document.DocumentMimeTypes
 import io.github.premkumar4701.dailytool.engine.document.DocumentType
 import io.github.premkumar4701.dailytool.engine.document.DocumentWarning
 import io.github.premkumar4701.dailytool.engine.document.DocumentWarningCode
+import io.github.premkumar4701.dailytool.engine.document.ocr.PageOcrBridge
+import io.github.premkumar4701.dailytool.engine.document.ocr.PdfRendererOcrBridge
 import java.io.IOException
 
 /**
@@ -33,7 +39,13 @@ data class DocumentInfo(
     val detectedEncoding: String? = null,
     val dbSizeBytes: Long = 0L,
     val elapsedMs: Long = 0L,
+    val ocrProcessedPages: List<Int> = emptyList(),
+    val hasUncertainAmounts: Boolean = false,
 ) {
+    /** True when any indexed page/section came from OCR rather than digital text. */
+    val containsOcrText: Boolean
+        get() = ocrProcessedPages.isNotEmpty() || type == DocumentType.IMAGE_OCR
+
     /** Human-readable unit label (`"page"`/`"pages"` for PDF; `"section"`/`"sections"` for DOCX/TXT/MD). */
     val unitLabel: String
         get() = when (pageKind) {
@@ -119,10 +131,34 @@ class DocumentIngestor(
         docId: String,
         searchStore: SessionSearchStore,
         password: String? = null,
+        ocrBridge: PageOcrBridge? = null,
         isCancelled: () -> Boolean = { false },
         onProgress: (indexedUnits: Int, totalUnits: Int) -> Unit = { _, _ -> },
+        onStatusMessage: (String) -> Unit = {},
     ): DocumentIngestResult {
         val resolvedMime = mimeType ?: runCatching { context.contentResolver.getType(uri) }.getOrNull()
+        val resolvedType = DocumentExtractorFactory.resolveDocumentType(resolvedMime, fileName)
+
+        if (resolvedType == DocumentType.IMAGE_OCR) {
+            val ownBridge = ocrBridge == null
+            val bridge = ocrBridge ?: PdfRendererOcrBridge()
+            return try {
+                if (bridge is PdfRendererOcrBridge) {
+                    bridge.setImageSource(context, uri)
+                }
+                ingestImage(
+                    docId = docId,
+                    sink = SessionSearchStoreIndexSink(searchStore),
+                    ocrBridge = bridge,
+                    isCancelled = isCancelled,
+                    onProgress = onProgress,
+                    onStatusMessage = onStatusMessage,
+                )
+            } finally {
+                if (ownBridge) bridge.close()
+            }
+        }
+
         val pfd = try {
             context.contentResolver.openFileDescriptor(uri, "r")
         } catch (e: IOException) {
@@ -132,15 +168,117 @@ class DocumentIngestor(
         } ?: return DocumentIngestResult.Error(DocumentError.IO_ERROR, "Unable to open document file descriptor.")
 
         return pfd.use { fd ->
+            if (resolvedType == DocumentType.PDF && ocrBridge is PdfRendererOcrBridge) {
+                try {
+                    ocrBridge.openPdf(fd)
+                } catch (_: Throwable) {
+                    // Password-protected/corrupt PDFs are reported cleanly by extractor.open()
+                }
+            }
             ingest(
                 docId = docId,
                 mimeType = resolvedMime,
                 fileName = fileName,
                 sink = SessionSearchStoreIndexSink(searchStore),
                 openExtractor = { extractor -> extractor.open(fd, password) },
+                ocrBridge = ocrBridge,
+                isCancelled = isCancelled,
+                onProgress = onProgress,
+                onStatusMessage = onStatusMessage,
+            )
+        }
+    }
+
+    /**
+     * Ingests a single scanned image (JPG/PNG) as a 1-page OCR document.
+     */
+    fun ingestImage(
+        docId: String,
+        sink: DocumentIndexSink,
+        ocrBridge: PageOcrBridge,
+        isCancelled: () -> Boolean = { false },
+        onProgress: (indexedUnits: Int, totalUnits: Int) -> Unit = { _, _ -> },
+        onStatusMessage: (String) -> Unit = {},
+    ): DocumentIngestResult {
+        if (isCancelled()) return DocumentIngestResult.Cancelled
+        val startNs = clockNanos()
+        return try {
+            onStatusMessage("OCR page 1 of 1")
+            val ocr = ocrBridge.ocrImage(isCancelled = isCancelled)
+            if (isCancelled()) {
+                sink.deleteDocument(docId)
+                return DocumentIngestResult.Cancelled
+            }
+            val text = ocr?.text.orEmpty()
+            val uncertain = ocr?.hasUncertainAmount == true
+            val paragraphs = ParagraphSplitter.splitBlocks(text).mapIndexed { idx, block ->
+                DocumentParagraph(
+                    index = idx + 1,
+                    pageNum = 1,
+                    kind = PageKind.PAGE,
+                    text = block,
+                    provenance = TextProvenance.OCR,
+                    hasUncertainAmount = uncertain,
+                )
+            }
+            val page = DocumentPage(
+                docId = docId,
+                pageNum = 1,
+                text = text,
+                kind = PageKind.PAGE,
+                paragraphs = paragraphs,
+                provenance = TextProvenance.OCR,
+                hasUncertainAmount = uncertain,
+            )
+            val idxRes = sink.indexPages(
+                pages = sequenceOf(page),
+                totalPagesHint = 1,
                 isCancelled = isCancelled,
                 onProgress = onProgress,
             )
+            when (idxRes) {
+                IndexResult.Cancelled -> {
+                    sink.deleteDocument(docId)
+                    DocumentIngestResult.Cancelled
+                }
+                is IndexResult.Failure -> {
+                    sink.deleteDocument(docId)
+                    DocumentIngestResult.Error(DocumentError.IO_ERROR, idxRes.message)
+                }
+                is IndexResult.Success -> {
+                    val elapsedMs = ((clockNanos() - startNs) / 1_000_000L).coerceAtLeast(0L)
+                    val warnings = mutableListOf(
+                        DocumentWarning(DocumentWarningCode.OCR_APPROXIMATE_TEXT, OCR_VERIFICATION_NOTICE)
+                    )
+                    if (uncertain) {
+                        warnings.add(
+                            DocumentWarning(
+                                DocumentWarningCode.OCR_AMOUNT_UNCERTAIN,
+                                "Possible misread currency symbol (7/R/F/3 before amount); verify amounts manually."
+                            )
+                        )
+                    }
+                    DocumentIngestResult.Success(
+                        DocumentInfo(
+                            docId = docId,
+                            type = DocumentType.IMAGE_OCR,
+                            pageKind = PageKind.PAGE,
+                            unitCount = 1,
+                            paragraphCount = paragraphs.size,
+                            characterCount = text.length.toLong(),
+                            pagesNeedingOcr = if (text.isBlank()) listOf(1) else emptyList(),
+                            warnings = warnings,
+                            dbSizeBytes = idxRes.dbSizeBytes,
+                            elapsedMs = elapsedMs,
+                            ocrProcessedPages = if (text.isNotBlank()) listOf(1) else emptyList(),
+                            hasUncertainAmounts = uncertain,
+                        )
+                    )
+                }
+            }
+        } catch (t: Throwable) {
+            sink.deleteDocument(docId)
+            DocumentIngestResult.Error(DocumentError.IO_ERROR, t.message ?: "Image OCR failed.", t)
         }
     }
 
@@ -154,8 +292,10 @@ class DocumentIngestor(
         fileName: String?,
         sink: DocumentIndexSink,
         openExtractor: (DocumentExtractor) -> Unit,
+        ocrBridge: PageOcrBridge? = null,
         isCancelled: () -> Boolean = { false },
         onProgress: (indexedUnits: Int, totalUnits: Int) -> Unit = { _, _ -> },
+        onStatusMessage: (String) -> Unit = {},
     ): DocumentIngestResult {
         if (isCancelled()) return DocumentIngestResult.Cancelled
 
@@ -180,22 +320,68 @@ class DocumentIngestor(
             var unitCount = 0
             var paragraphCount = 0
             var charCount = 0L
-            val ocrPages = ArrayList<Int>()
+            var nextGlobalParaIdx = 1
+            val ocrPendingPages = ArrayList<Int>()
+            val ocrDonePages = ArrayList<Int>()
+            var anyUncertainAmount = false
             var streamError: DocumentException? = null
 
             val countedSequence = sequence {
                 try {
-                    for (page in extractor.extractPages(docId)) {
+                    for (rawPage in extractor.extractPages(docId)) {
                         if (isCancelled()) {
                             return@sequence
                         }
-                        unitCount++
-                        paragraphCount += page.paragraphs.size
-                        charCount += page.text.length.toLong()
-                        if (page.kind == PageKind.PAGE && page.text.trim().length < ocrCharThreshold) {
-                            ocrPages.add(page.pageNum)
+                        val needsOcr = rawPage.kind == PageKind.PAGE && rawPage.text.trim().length < ocrCharThreshold
+                        val finalPage = if (needsOcr && ocrBridge != null) {
+                            val totalLabel = if (totalHint > 0) " of $totalHint" else ""
+                            onStatusMessage("OCR page ${rawPage.pageNum}$totalLabel")
+                            val ocr = ocrBridge.ocrPdfPage(
+                                pageIndex = rawPage.pageNum - 1,
+                                pageNum = rawPage.pageNum,
+                                totalPages = totalHint,
+                                isCancelled = isCancelled,
+                            )
+                            if (isCancelled()) return@sequence
+                            if (ocr != null && ocr.text.isNotBlank()) {
+                                ocrDonePages.add(rawPage.pageNum)
+                                if (ocr.hasUncertainAmount) anyUncertainAmount = true
+                                val ocrParas = ParagraphSplitter.splitBlocks(ocr.text).map { block ->
+                                    DocumentParagraph(
+                                        index = nextGlobalParaIdx++,
+                                        pageNum = rawPage.pageNum,
+                                        kind = PageKind.PAGE,
+                                        text = block,
+                                        provenance = TextProvenance.OCR,
+                                        hasUncertainAmount = ocr.hasUncertainAmount,
+                                    )
+                                }
+                                rawPage.copy(
+                                    text = ocr.text,
+                                    paragraphs = ocrParas,
+                                    provenance = TextProvenance.OCR,
+                                    hasUncertainAmount = ocr.hasUncertainAmount,
+                                )
+                            } else {
+                                ocrPendingPages.add(rawPage.pageNum)
+                                val renumbered = rawPage.paragraphs.map { it.copy(index = nextGlobalParaIdx++) }
+                                rawPage.copy(paragraphs = renumbered)
+                            }
+                        } else {
+                            if (needsOcr) ocrPendingPages.add(rawPage.pageNum)
+                            // Re-number monotonically if earlier PDF pages were OCR'd (paragraph count changed).
+                            val renumbered = if (ocrDonePages.isNotEmpty() || rawPage.paragraphs.isNotEmpty()) {
+                                rawPage.paragraphs.map { it.copy(index = nextGlobalParaIdx++) }
+                            } else {
+                                emptyList()
+                            }
+                            rawPage.copy(paragraphs = renumbered)
                         }
-                        yield(page)
+
+                        unitCount++
+                        paragraphCount += finalPage.paragraphs.size
+                        charCount += finalPage.text.length.toLong()
+                        yield(finalPage)
                     }
                 } catch (e: DocumentException) {
                     streamError = e
@@ -227,13 +413,26 @@ class DocumentIngestor(
                 }
                 is IndexResult.Success -> {
                     val elapsedMs = ((clockNanos() - startNs) / 1_000_000L).coerceAtLeast(0L)
-                    val warnings = ArrayList<DocumentWarning>(extractor.warnings.size + 1)
+                    val warnings = ArrayList<DocumentWarning>(extractor.warnings.size + 3)
                     warnings.addAll(extractor.warnings)
-                    if (ocrPages.isNotEmpty()) {
+                    if (ocrDonePages.isNotEmpty()) {
+                        warnings.add(
+                            DocumentWarning(DocumentWarningCode.OCR_APPROXIMATE_TEXT, OCR_VERIFICATION_NOTICE)
+                        )
+                    }
+                    if (anyUncertainAmount) {
+                        warnings.add(
+                            DocumentWarning(
+                                DocumentWarningCode.OCR_AMOUNT_UNCERTAIN,
+                                "Possible misread currency symbol (7/R/F/3 before amount); verify amounts manually."
+                            )
+                        )
+                    }
+                    if (ocrPendingPages.isNotEmpty()) {
                         warnings.add(
                             DocumentWarning(
                                 DocumentWarningCode.PAGES_NEED_OCR,
-                                "${ocrPages.size} page(s) have < $ocrCharThreshold characters and need OCR (Task 4.3)."
+                                "${ocrPendingPages.size} page(s) have < $ocrCharThreshold characters and need OCR."
                             )
                         )
                     }
@@ -246,12 +445,14 @@ class DocumentIngestor(
                             unitCount = unitCount,
                             paragraphCount = paragraphCount,
                             characterCount = charCount,
-                            pagesNeedingOcr = ocrPages,
+                            pagesNeedingOcr = ocrPendingPages,
                             warnings = warnings,
                             hasTrackedChanges = meta.hasTrackedChanges,
                             detectedEncoding = meta.detectedEncoding,
                             dbSizeBytes = indexResult.dbSizeBytes,
                             elapsedMs = elapsedMs,
+                            ocrProcessedPages = ocrDonePages,
+                            hasUncertainAmounts = anyUncertainAmount,
                         )
                     )
                 }

@@ -15,16 +15,22 @@ object DocumentMimeTypes {
     const val TXT = "text/plain"
     const val MARKDOWN = "text/markdown"
     const val X_MARKDOWN = "text/x-markdown"
+    const val JPEG = "image/jpeg"
+    const val JPG = "image/jpg"
+    const val PNG = "image/png"
+    const val WEBP = "image/webp"
     const val LEGACY_DOC = "application/msword"
 
-    val SUPPORTED: Set<String> = setOf(PDF, DOCX, TXT, MARKDOWN, X_MARKDOWN)
+    val IMAGE_TYPES: Set<String> = setOf(JPEG, JPG, PNG, WEBP)
+    val SUPPORTED: Set<String> = setOf(PDF, DOCX, TXT, MARKDOWN, X_MARKDOWN) + IMAGE_TYPES
 }
 
 enum class DocumentType(val displayName: String) {
     PDF("PDF"),
     DOCX("DOCX"),
     TXT("TXT"),
-    MARKDOWN("Markdown")
+    MARKDOWN("Markdown"),
+    IMAGE_OCR("Scanned Image (OCR)")
 }
 
 enum class DocumentError {
@@ -49,6 +55,8 @@ enum class DocumentWarningCode {
     EXTRA_PARTS_TRUNCATED,
     PAGES_NEED_OCR,
     ENCODING_FALLBACK,
+    OCR_APPROXIMATE_TEXT,
+    OCR_AMOUNT_UNCERTAIN,
 }
 
 data class DocumentWarning(
@@ -122,6 +130,8 @@ object DocumentExtractorFactory {
                 val ext = fileName?.substringAfterLast('.', "")?.lowercase().orEmpty()
                 return if (ext == "md" || ext == "markdown") DocumentType.MARKDOWN else DocumentType.TXT
             }
+            DocumentMimeTypes.JPEG, DocumentMimeTypes.JPG, DocumentMimeTypes.PNG, DocumentMimeTypes.WEBP ->
+                return DocumentType.IMAGE_OCR
             DocumentMimeTypes.LEGACY_DOC -> return null
         }
         val ext = fileName?.substringAfterLast('.', "")?.lowercase().orEmpty()
@@ -130,6 +140,7 @@ object DocumentExtractorFactory {
             "docx" -> DocumentType.DOCX
             "md", "markdown" -> DocumentType.MARKDOWN
             "txt" -> DocumentType.TXT
+            "jpg", "jpeg", "png", "webp" -> DocumentType.IMAGE_OCR
             else -> null
         }
     }
@@ -151,9 +162,13 @@ object DocumentExtractorFactory {
             DocumentType.DOCX -> SaxDocxExtractor()
             DocumentType.TXT -> TextDocumentExtractor(isMarkdown = false)
             DocumentType.MARKDOWN -> TextDocumentExtractor(isMarkdown = true)
+            DocumentType.IMAGE_OCR -> throw DocumentException(
+                DocumentError.UNSUPPORTED_FORMAT,
+                "Image documents require the OCR bridge (PdfRendererOcrBridge)."
+            )
             null -> throw DocumentException(
                 DocumentError.UNSUPPORTED_FORMAT,
-                "Unsupported document format: ${normalized.ifBlank { ext.ifBlank { "unknown" } }}. Supported formats are PDF, DOCX, TXT, and Markdown."
+                "Unsupported document format: ${normalized.ifBlank { ext.ifBlank { "unknown" } }}. Supported formats are PDF, DOCX, TXT, Markdown, and scanned images (JPG/PNG)."
             )
         }
     }

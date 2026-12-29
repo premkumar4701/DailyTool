@@ -2,6 +2,7 @@ package io.github.premkumar4701.dailytool.domain.skills.executors
 
 import io.github.premkumar4701.dailytool.core.common.RecoveryAction
 import io.github.premkumar4701.dailytool.core.common.SkillExecutionResult
+import io.github.premkumar4701.dailytool.core.storage.search.OCR_VERIFICATION_NOTICE
 import io.github.premkumar4701.dailytool.core.storage.search.PageKind
 import io.github.premkumar4701.dailytool.core.storage.search.SearchResult
 import io.github.premkumar4701.dailytool.core.storage.search.SessionSearchStore
@@ -19,6 +20,8 @@ data class DocumentSearchHitOutput(
     val kind: PageKind,
     val snippet: String,
     val matchCount: Int,
+    val isOcrDerived: Boolean = false,
+    val ocrNotice: String? = null,
 ) {
     val label: String
         get() = if (kind == PageKind.SECTION) "Section $unitNumber" else "Page $unitNumber"
@@ -31,6 +34,8 @@ data class DocumentSearchSkillOutput(
     val truncated: Boolean,
     val elapsedMs: Long,
     val summary: String,
+    val containsOcrText: Boolean = false,
+    val ocrNotice: String? = null,
 )
 
 private val AMOUNT_LIKE_REGEX = Regex("""^[₹$€£]?\s*\d{1,3}(?:,\d{3})*(?:\.\d{1,2})?\.?$""")
@@ -71,13 +76,18 @@ class SearchDocumentSkillExecutor(
                         kind = kind,
                         snippet = hit.snippet,
                         matchCount = hit.matchCount,
+                        isOcrDerived = hit.isOcrDerived,
+                        ocrNotice = hit.ocrNotice,
                     )
                 }
+                val anyOcr = hits.any { it.isOcrDerived }
+                val notice = if (anyOcr) OCR_VERIFICATION_NOTICE else null
+                val ocrSuffix = if (anyOcr) " [$OCR_VERIFICATION_NOTICE]" else ""
                 val summary = if (hits.isEmpty()) {
                     "No matches for \"${request.query}\" (${request.mode.wireName}) in ${elapsedMs}ms."
                 } else {
                     val truncNote = if (rawResult.truncated) " (truncated)" else ""
-                    "${hits.size} match(es)$truncNote for \"${request.query}\" (${request.mode.wireName}) in ${elapsedMs}ms."
+                    "${hits.size} match(es)$truncNote for \"${request.query}\" (${request.mode.wireName}) in ${elapsedMs}ms.$ocrSuffix"
                 }
                 SkillExecutionResult.Success(
                     data = DocumentSearchSkillOutput(
@@ -87,6 +97,8 @@ class SearchDocumentSkillExecutor(
                         truncated = rawResult.truncated,
                         elapsedMs = elapsedMs,
                         summary = summary,
+                        containsOcrText = anyOcr,
+                        ocrNotice = notice,
                     ),
                     summary = summary,
                 )

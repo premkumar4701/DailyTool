@@ -10,6 +10,17 @@ enum class PageKind {
 }
 
 /**
+ * Origin of extracted text so downstream consumers (search, summary, Smart Patch)
+ * can distinguish exact digital text from approximate OCR output.
+ */
+enum class TextProvenance {
+    DIGITAL,
+    OCR
+}
+
+const val OCR_VERIFICATION_NOTICE = "OCR text, verify important numbers"
+
+/**
  * Single paragraph (or table row) inside a [DocumentPage], with a stable
  * 1-based global index across the entire document.
  */
@@ -17,8 +28,29 @@ data class DocumentParagraph(
     val index: Int,
     val pageNum: Int,
     val kind: PageKind,
-    val text: String
-)
+    val text: String,
+    val provenance: TextProvenance = TextProvenance.DIGITAL,
+    val hasUncertainAmount: Boolean = false
+) {
+    /** True when extracted by OCR rather than digital text. */
+    val isOcrDerived: Boolean
+        get() = provenance == TextProvenance.OCR
+}
+
+/**
+ * Type-system guard enforcing that Smart Patch never silently edits OCR-only text.
+ */
+sealed interface PatchEligibility {
+    data class Allowed(val paragraph: DocumentParagraph) : PatchEligibility
+    data class RefusedOcrOnly(
+        val paragraph: DocumentParagraph,
+        val reason: String = "Edits cannot be applied from OCR-only text. Verify important numbers and edit manually."
+    ) : PatchEligibility
+}
+
+fun DocumentParagraph.checkPatchEligibility(): PatchEligibility =
+    if (isOcrDerived) PatchEligibility.RefusedOcrOnly(this)
+    else PatchEligibility.Allowed(this)
 
 /**
  * Single extracted document page or logical section to be indexed into a
@@ -29,8 +61,13 @@ data class DocumentPage(
     val pageNum: Int,
     val text: String,
     val kind: PageKind = PageKind.PAGE,
-    val paragraphs: List<DocumentParagraph> = emptyList()
-)
+    val paragraphs: List<DocumentParagraph> = emptyList(),
+    val provenance: TextProvenance = TextProvenance.DIGITAL,
+    val hasUncertainAmount: Boolean = false
+) {
+    val isOcrDerived: Boolean
+        get() = provenance == TextProvenance.OCR
+}
 
 /**
  * Lookup helper mapping 1-based global paragraph indexes to their owning
@@ -89,7 +126,9 @@ data class SearchHit(
     val pageNum: Int,
     val snippet: String,
     val matchCount: Int = 1,
-    val matchedValues: List<String> = emptyList()
+    val matchedValues: List<String> = emptyList(),
+    val isOcrDerived: Boolean = false,
+    val ocrNotice: String? = null
 )
 
 sealed interface SearchErrorReason {

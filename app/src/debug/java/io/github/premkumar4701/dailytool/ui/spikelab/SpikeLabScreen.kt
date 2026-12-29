@@ -56,8 +56,10 @@ import io.github.premkumar4701.dailytool.core.storage.session.SaveResult
 import io.github.premkumar4701.dailytool.domain.skills.executors.DocumentSearchSkillOutput
 import io.github.premkumar4701.dailytool.engine.document.ingest.DocumentIngestResult
 import io.github.premkumar4701.dailytool.engine.document.ingest.DocumentIngestor
+import io.github.premkumar4701.dailytool.engine.document.ocr.PdfRendererOcrBridge
 import io.github.premkumar4701.dailytool.task41.Task41DocxRunner
 import io.github.premkumar4701.dailytool.task42.Task42IngestRunner
+import io.github.premkumar4701.dailytool.task43.Task43OcrRunner
 import java.util.concurrent.atomic.AtomicBoolean
 import io.github.premkumar4701.dailytool.core.storage.session.SessionCacheManager
 import io.github.premkumar4701.dailytool.core.storage.session.SessionFileKind
@@ -424,29 +426,37 @@ fun SpikeLabScreen(
             val (freshStore, res) = withContext(Dispatchers.IO) {
                 SessionSearchStore(context.applicationContext, dbFile).use { it.deleteDatabaseFiles() }
                 val s = SessionSearchStore(context.applicationContext, dbFile, batchSize = 20)
-                val r = DocumentIngestor().ingestUri(
-                    context = context,
-                    uri = uri,
-                    mimeType = mime,
-                    fileName = fileName,
-                    docId = docId,
-                    searchStore = s,
-                    password = password,
-                    isCancelled = { ingestCancelFlag.get() },
-                    onProgress = { done, total ->
-                        val label = if (total > 0) "$done / $total" else "$done"
-                        statusText = "Ingesting $fileName ($label)..."
-                    }
-                )
+                val r = PdfRendererOcrBridge().use { bridge ->
+                    DocumentIngestor().ingestUri(
+                        context = context,
+                        uri = uri,
+                        mimeType = mime,
+                        fileName = fileName,
+                        docId = docId,
+                        searchStore = s,
+                        password = password,
+                        ocrBridge = bridge,
+                        isCancelled = { ingestCancelFlag.get() },
+                        onProgress = { done, total ->
+                            val label = if (total > 0) "$done / $total" else "$done"
+                            statusText = "Ingesting $fileName ($label)..."
+                        },
+                        onStatusMessage = { msg -> statusText = msg }
+                    )
+                }
                 s to r
             }
             when (res) {
                 is DocumentIngestResult.Success -> {
                     commandSearchStore = freshStore
                     val info = res.info
-                    val ocrNote = if (info.pagesNeedingOcr.isNotEmpty()) {
-                        "\nNeeds OCR: ${info.pagesNeedingOcr.joinToString(", ")}"
-                    } else ""
+                    val ocrNote = when {
+                        info.ocrProcessedPages.isNotEmpty() ->
+                            "\nOCR processed: ${info.ocrProcessedPages.joinToString(", ")} (OCR text, verify important numbers)"
+                        info.pagesNeedingOcr.isNotEmpty() ->
+                            "\nNeeds OCR: ${info.pagesNeedingOcr.joinToString(", ")}"
+                        else -> ""
+                    }
                     val warnNote = if (info.warnings.isNotEmpty()) {
                         "\nWarnings: ${info.warnings.joinToString("; ") { it.message }}"
                     } else ""
@@ -501,6 +511,19 @@ fun SpikeLabScreen(
         commandSearchOutput = null
         commandDocInfoSummary = null
         stageCommandUri(uri, SessionFileKind.IMAGE)
+    }
+
+    val commandPhotoOfDocLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.OpenDocument()
+    ) { uri: Uri? ->
+        if (uri == null) return@rememberLauncherForActivityResult
+        commandFileUri = uri
+        commandFileIsImage = false
+        commandFileName = CanvasTransformTool.resolveDisplayName(context, uri)
+        commandExecutionPreview = null
+        commandExecutionError = null
+        commandSearchOutput = null
+        ingestCommandDocument(uri, null)
     }
 
     val commandDocPickerLauncher = rememberLauncherForActivityResult(
@@ -634,9 +657,14 @@ fun SpikeLabScreen(
                                 arrayOf(
                                     "application/pdf",
                                     "text/*",
-                                    "application/vnd.openxmlformats-officedocument.wordprocessingml.document"
+                                    "application/vnd.openxmlformats-officedocument.wordprocessingml.document",
+                                    "image/jpeg",
+                                    "image/png"
                                 )
                             )
+                        },
+                        onPickPhotoOfDoc = {
+                            commandPhotoOfDocLauncher.launch(arrayOf("image/jpeg", "image/png", "image/webp"))
                         },
                         onActionChipClick = { action ->
                             commandExecutionPreview = null
@@ -1324,6 +1352,22 @@ fun SpikeLabScreen(
                                 }
                                 mlKitOcrReportText = report
                                 statusText = "ML Kit OCR spike complete"
+                                refreshMemory()
+                                isBusy = false
+                            }
+                        },
+                        onRunTask43OcrBench = {
+                            scope.launch {
+                                isBusy = true
+                                statusText = "Running Task 4.3 OCR Bridge benchmark..."
+                                val report = withContext(Dispatchers.IO) {
+                                    Task43OcrRunner.runBenchmark(
+                                        context = context,
+                                        onProgress = { msg -> statusText = msg }
+                                    )
+                                }
+                                mlKitOcrReportText = report
+                                statusText = "Task 4.3 OCR Bridge complete"
                                 refreshMemory()
                                 isBusy = false
                             }
