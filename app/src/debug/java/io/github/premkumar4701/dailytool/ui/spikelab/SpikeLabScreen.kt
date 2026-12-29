@@ -14,6 +14,7 @@ import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll
+import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.Card
 import androidx.compose.material3.CardDefaults
@@ -24,6 +25,7 @@ import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.PrimaryScrollableTabRow
 import androidx.compose.material3.Tab
 import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
@@ -49,7 +51,14 @@ import io.github.premkumar4701.dailytool.core.modeldelivery.ModelImportResult
 import io.github.premkumar4701.dailytool.core.modeldelivery.Sha256Verifier
 import io.github.premkumar4701.dailytool.core.modeldelivery.model.ModelState
 import io.github.premkumar4701.dailytool.core.modeldelivery.model.PadDeliveryState
+import io.github.premkumar4701.dailytool.core.storage.search.SessionSearchStore
 import io.github.premkumar4701.dailytool.core.storage.session.SaveResult
+import io.github.premkumar4701.dailytool.domain.skills.executors.DocumentSearchSkillOutput
+import io.github.premkumar4701.dailytool.engine.document.ingest.DocumentIngestResult
+import io.github.premkumar4701.dailytool.engine.document.ingest.DocumentIngestor
+import io.github.premkumar4701.dailytool.task41.Task41DocxRunner
+import io.github.premkumar4701.dailytool.task42.Task42IngestRunner
+import java.util.concurrent.atomic.AtomicBoolean
 import io.github.premkumar4701.dailytool.core.storage.session.SessionCacheManager
 import io.github.premkumar4701.dailytool.core.storage.session.SessionFileKind
 import io.github.premkumar4701.dailytool.core.storage.session.SessionSnapshot
@@ -78,7 +87,6 @@ import io.github.premkumar4701.dailytool.spikec2.SpikeC2PdfiumRunner
 import io.github.premkumar4701.dailytool.spikeocr.MlKitOcrSpikeRunner
 import io.github.premkumar4701.dailytool.task33.Task33InpaintRunner
 import io.github.premkumar4701.dailytool.task35.Task35RecolorRunner
-import io.github.premkumar4701.dailytool.task41.Task41DocxRunner
 import io.github.premkumar4701.dailytool.telemetry.MemoryTelemetry
 import io.github.premkumar4701.dailytool.telemetry.MemoryTelemetryCollector
 import io.github.premkumar4701.dailytool.telemetry.model.MemoryTelemetrySnapshot
@@ -133,6 +141,14 @@ fun SpikeLabScreen(
     var commandExecutionPreview by remember { mutableStateOf<CommandExecutionPreview?>(null) }
     var commandExecutionWarnings by remember { mutableStateOf<List<String>>(emptyList()) }
     var commandExecutionError by remember { mutableStateOf<String?>(null) }
+    var commandDocInfoSummary by remember { mutableStateOf<String?>(null) }
+    var commandSearchOutput by remember { mutableStateOf<DocumentSearchSkillOutput?>(null) }
+    var commandSearchStore by remember { mutableStateOf<SessionSearchStore?>(null) }
+    var isIngestingDoc by remember { mutableStateOf(false) }
+    val ingestCancelFlag = remember { AtomicBoolean(false) }
+    var passwordPromptUri by remember { mutableStateOf<Uri?>(null) }
+    var passwordPromptMessage by remember { mutableStateOf<String?>(null) }
+    var passwordInput by remember { mutableStateOf("") }
     var task8ReportText by remember { mutableStateOf("") }
     var statusText by remember { mutableStateOf("Ready to load model (.gguf)") }
     var loadedModelPath by remember { mutableStateOf<String?>(null) }
@@ -182,7 +198,11 @@ fun SpikeLabScreen(
 
     DisposableEffect(modelRepository) {
         modelRepository.start()
-        onDispose { modelRepository.close() }
+        onDispose {
+            commandSearchStore?.close()
+            commandSearchStore = null
+            modelRepository.close()
+        }
     }
 
     LaunchedEffect(modelRepository) {
@@ -382,6 +402,93 @@ fun SpikeLabScreen(
         }
     }
 
+    val ingestCommandDocument: (Uri, String?) -> Unit = { uri, password ->
+        scope.launch {
+            isBusy = true
+            isIngestingDoc = true
+            ingestCancelFlag.set(false)
+            commandExecutionError = null
+            commandSearchOutput = null
+            commandDocInfoSummary = "Ingesting document..."
+            statusText = "Ingesting ${commandFileName ?: "document"}..."
+            val mime = runCatching { context.contentResolver.getType(uri) }.getOrNull()
+            val fileName = commandFileName ?: CanvasTransformTool.resolveDisplayName(context, uri)
+            val prevStore = commandSearchStore
+            commandSearchStore = null
+            withContext(Dispatchers.IO) { prevStore?.close() }
+            val dbFile = withContext(Dispatchers.IO) {
+                val sid = activeSession?.sessionId ?: "cmd_doc_session"
+                sessionCacheManager.getSessionSearchDbFile(sid)
+            }
+            val docId = "cmd-$fileName"
+            val (freshStore, res) = withContext(Dispatchers.IO) {
+                SessionSearchStore(context.applicationContext, dbFile).use { it.deleteDatabaseFiles() }
+                val s = SessionSearchStore(context.applicationContext, dbFile, batchSize = 20)
+                val r = DocumentIngestor().ingestUri(
+                    context = context,
+                    uri = uri,
+                    mimeType = mime,
+                    fileName = fileName,
+                    docId = docId,
+                    searchStore = s,
+                    password = password,
+                    isCancelled = { ingestCancelFlag.get() },
+                    onProgress = { done, total ->
+                        val label = if (total > 0) "$done / $total" else "$done"
+                        statusText = "Ingesting $fileName ($label)..."
+                    }
+                )
+                s to r
+            }
+            when (res) {
+                is DocumentIngestResult.Success -> {
+                    commandSearchStore = freshStore
+                    val info = res.info
+                    val ocrNote = if (info.pagesNeedingOcr.isNotEmpty()) {
+                        "\nNeeds OCR: ${info.pagesNeedingOcr.joinToString(", ")}"
+                    } else ""
+                    val warnNote = if (info.warnings.isNotEmpty()) {
+                        "\nWarnings: ${info.warnings.joinToString("; ") { it.message }}"
+                    } else ""
+                    val encNote = info.detectedEncoding?.let { " | enc=$it" } ?: ""
+                    commandDocInfoSummary = "${info.type.displayName} | ${info.unitCount} ${info.unitLabel} | " +
+                        "${info.paragraphCount} paragraphs | ${info.characterCount} chars$encNote | " +
+                        "${info.elapsedMs}ms | DB ${info.dbSizeBytes} B$ocrNote$warnNote"
+                    statusText = "Ingested ${info.unitCount} ${info.unitLabel} in ${info.elapsedMs}ms"
+                }
+                is DocumentIngestResult.PasswordRequired -> {
+                    freshStore.close()
+                    commandDocInfoSummary = null
+                    passwordPromptUri = uri
+                    passwordPromptMessage = res.message
+                    statusText = res.message
+                }
+                is DocumentIngestResult.WrongPassword -> {
+                    freshStore.close()
+                    commandDocInfoSummary = null
+                    passwordPromptUri = uri
+                    passwordPromptMessage = res.message
+                    commandExecutionError = res.message
+                    statusText = res.message
+                }
+                DocumentIngestResult.Cancelled -> {
+                    freshStore.close()
+                    commandDocInfoSummary = "Ingestion cancelled (no partial index left)."
+                    statusText = "Ingestion cancelled"
+                }
+                is DocumentIngestResult.Error -> {
+                    freshStore.close()
+                    commandDocInfoSummary = null
+                    commandExecutionError = res.message
+                    statusText = res.message
+                }
+            }
+            isIngestingDoc = false
+            refreshMemory()
+            isBusy = false
+        }
+    }
+
     val commandPhotoPickerLauncher = rememberLauncherForActivityResult(
         contract = ActivityResultContracts.OpenDocument()
     ) { uri: Uri? ->
@@ -391,6 +498,8 @@ fun SpikeLabScreen(
         commandFileName = CanvasTransformTool.resolveDisplayName(context, uri)
         commandExecutionPreview = null
         commandExecutionError = null
+        commandSearchOutput = null
+        commandDocInfoSummary = null
         stageCommandUri(uri, SessionFileKind.IMAGE)
     }
 
@@ -403,7 +512,56 @@ fun SpikeLabScreen(
         commandFileName = CanvasTransformTool.resolveDisplayName(context, uri)
         commandExecutionPreview = null
         commandExecutionError = null
+        commandSearchOutput = null
         stageCommandUri(uri, SessionFileKind.DOCUMENT)
+        ingestCommandDocument(uri, null)
+    }
+
+    val pendingPwUri = passwordPromptUri
+    if (pendingPwUri != null) {
+        AlertDialog(
+            onDismissRequest = {
+                passwordPromptUri = null
+                passwordPromptMessage = null
+                passwordInput = ""
+            },
+            title = { Text("Password Required") },
+            text = {
+                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    Text(passwordPromptMessage ?: "Enter password to unlock this document.")
+                    OutlinedTextField(
+                        value = passwordInput,
+                        onValueChange = { passwordInput = it },
+                        label = { Text("Password") },
+                        singleLine = true
+                    )
+                }
+            },
+            confirmButton = {
+                TextButton(
+                    onClick = {
+                        val pw = passwordInput
+                        passwordPromptUri = null
+                        passwordPromptMessage = null
+                        passwordInput = ""
+                        ingestCommandDocument(pendingPwUri, pw)
+                    }
+                ) {
+                    Text("Unlock")
+                }
+            },
+            dismissButton = {
+                TextButton(
+                    onClick = {
+                        passwordPromptUri = null
+                        passwordPromptMessage = null
+                        passwordInput = ""
+                    }
+                ) {
+                    Text("Cancel")
+                }
+            }
+        )
     }
 
     Column(modifier = modifier.fillMaxSize()) {
@@ -443,6 +601,10 @@ fun SpikeLabScreen(
                         executionWarnings = commandExecutionWarnings,
                         executionError = commandExecutionError,
                         isBusy = isBusy,
+                        documentInfoSummary = commandDocInfoSummary,
+                        searchOutput = commandSearchOutput,
+                        isIngesting = isIngestingDoc,
+                        onCancelIngest = { ingestCancelFlag.set(true) },
                         onCommandChange = {
                             commandText = it
                             commandExecutionWarnings = emptyList()
@@ -516,10 +678,12 @@ fun SpikeLabScreen(
                                         imageSelected = commandFileIsImage && commandFileName != null,
                                         dispatch = dispatch,
                                         passportSkill = passportSkill,
-                                        segmenterEngine = imageSegmenterEngine
+                                        segmenterEngine = imageSegmenterEngine,
+                                        searchStore = commandSearchStore
                                     )
                                 }
                                 commandExecutionPreview = outcome.preview
+                                commandSearchOutput = outcome.searchOutput
                                 commandExecutionWarnings = outcome.warnings
                                 commandExecutionError = outcome.error
                                 statusText = outcome.status
@@ -1222,6 +1386,22 @@ fun SpikeLabScreen(
                                 }
                                 spikeC2ReportText = report
                                 statusText = "Task 4.1 DOCX complete"
+                                refreshMemory()
+                                isBusy = false
+                            }
+                        },
+                        onRunIngestBench = {
+                            scope.launch {
+                                isBusy = true
+                                statusText = "Running Task 4.2 Ingest benchmark..."
+                                val report = withContext(Dispatchers.IO) {
+                                    Task42IngestRunner.runBenchmark(
+                                        context = context,
+                                        onProgress = { msg -> statusText = msg }
+                                    )
+                                }
+                                spikeC2ReportText = report
+                                statusText = "Task 4.2 Ingest complete"
                                 refreshMemory()
                                 isBusy = false
                             }
