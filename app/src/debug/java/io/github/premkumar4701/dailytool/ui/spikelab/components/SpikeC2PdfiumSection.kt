@@ -19,6 +19,7 @@ internal fun SpikeC2PdfiumSection(
     isBusy: Boolean,
     reportText: String,
     onRunPdfiumBench: () -> Unit,
+    onRunDocxBench: () -> Unit = {},
     modifier: Modifier = Modifier
 ) {
     Column(
@@ -31,6 +32,14 @@ internal fun SpikeC2PdfiumSection(
             modifier = Modifier.fillMaxWidth()
         ) {
             Text(text = "Run PDFium Bench (100p + edge cases)")
+        }
+
+        Button(
+            onClick = onRunDocxBench,
+            enabled = !isBusy,
+            modifier = Modifier.fillMaxWidth()
+        ) {
+            Text(text = "Run Task 4.1 DOCX Bench (35p + edge cases)")
         }
 
         if (reportText.isNotBlank()) {

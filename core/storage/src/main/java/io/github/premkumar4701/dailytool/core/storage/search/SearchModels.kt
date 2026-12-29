@@ -1,13 +1,73 @@
 package io.github.premkumar4701.dailytool.core.storage.search
 
 /**
- * Single extracted document page to be indexed into a session's FTS5 database.
+ * Whether a [DocumentPage] represents a fixed physical page (PDF) or a logical
+ * split section (DOCX, TXT, Markdown).
+ */
+enum class PageKind {
+    PAGE,
+    SECTION
+}
+
+/**
+ * Single paragraph (or table row) inside a [DocumentPage], with a stable
+ * 1-based global index across the entire document.
+ */
+data class DocumentParagraph(
+    val index: Int,
+    val pageNum: Int,
+    val kind: PageKind,
+    val text: String
+)
+
+/**
+ * Single extracted document page or logical section to be indexed into a
+ * session's FTS5 database.
  */
 data class DocumentPage(
     val docId: String,
     val pageNum: Int,
-    val text: String
+    val text: String,
+    val kind: PageKind = PageKind.PAGE,
+    val paragraphs: List<DocumentParagraph> = emptyList()
 )
+
+/**
+ * Lookup helper mapping 1-based global paragraph indexes to their owning
+ * paragraph and page/section number.
+ */
+class DocumentParagraphIndex(pages: Iterable<DocumentPage>) {
+    private val byIndex: Map<Int, DocumentParagraph> = buildMap {
+        for (page in pages) {
+            for (para in page.paragraphs) {
+                put(para.index, para)
+            }
+        }
+    }
+
+    val size: Int get() = byIndex.size
+
+    fun getParagraph(index: Int): DocumentParagraph? = byIndex[index]
+
+    fun getPageNum(index: Int): Int? = byIndex[index]?.pageNum
+
+    fun getKind(index: Int): PageKind? = byIndex[index]?.kind
+}
+
+/**
+ * Splits extracted PDF page text into blank-line-separated paragraphs.
+ */
+object ParagraphSplitter {
+    private val BLANK_LINE_REGEX = Regex("""\r?\n[ \t]*\r?\n+""")
+
+    fun splitBlocks(text: String): List<String> {
+        if (text.isBlank()) return emptyList()
+        return text
+            .split(BLANK_LINE_REGEX)
+            .map { it.trim() }
+            .filter { it.isNotEmpty() }
+    }
+}
 
 /**
  * Search mode executed by [SessionSearchStore].

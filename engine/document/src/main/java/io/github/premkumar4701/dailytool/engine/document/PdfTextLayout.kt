@@ -131,9 +131,8 @@ object PdfTextLayout {
         val gutters = detectGutters(preliminaryLines, effectiveWidth, medianHeight)
 
         if (gutters.isEmpty()) {
-            val text = preliminaryLines
-                .sortedBy { it.centerY }
-                .joinToString("\n") { line -> renderLine(line.glyphs, medianHeight) }
+            val orderedLines = preliminaryLines.sortedBy { it.centerY }
+            val text = joinLinesWithParagraphGaps(orderedLines, medianHeight)
             return PdfLayoutResult(
                 text = text,
                 columnCount = 1,
@@ -193,17 +192,41 @@ object PdfTextLayout {
             }
         }
 
-        val outLines = ArrayList<String>(preliminaryLines.size)
-        outLines.addAll(headerLines)
+        val outBuilder = StringBuilder()
+        var prevBottom = Float.NaN
+        val paraGapThreshold = max(medianHeight * 0.9f, 6f)
+
+        fun appendBlockLine(text: String, top: Float, bottom: Float, forceGap: Boolean = false) {
+            if (text.isEmpty()) return
+            if (outBuilder.isNotEmpty()) {
+                val gap = if (!prevBottom.isNaN() && !top.isNaN()) top - prevBottom else 0f
+                if (forceGap || gap > paraGapThreshold) {
+                    outBuilder.append("\n\n")
+                } else {
+                    outBuilder.append('\n')
+                }
+            }
+            outBuilder.append(text)
+            prevBottom = bottom
+        }
+
+        for (line in headerLines) {
+            appendBlockLine(line, Float.NaN, Float.NaN, forceGap = outBuilder.isNotEmpty())
+        }
         for (col in columns) {
+            prevBottom = Float.NaN
+            var firstInCol = true
             for (line in col.sortedBy { it.centerY }) {
-                outLines.add(renderLine(line.glyphs, medianHeight))
+                appendBlockLine(renderLine(line.glyphs, medianHeight), line.top, line.bottom, forceGap = firstInCol)
+                firstInCol = false
             }
         }
-        outLines.addAll(footerLines)
+        for (line in footerLines) {
+            appendBlockLine(line, Float.NaN, Float.NaN, forceGap = true)
+        }
 
         return PdfLayoutResult(
-            text = outLines.joinToString("\n"),
+            text = outBuilder.toString(),
             columnCount = colCount,
             normalizedNbspCount = nbspCount,
             strippedWordJoinerCount = wordJoinerCount,
@@ -386,6 +409,27 @@ object PdfTextLayout {
             if (centerX > g.mid) idx++
         }
         return idx
+    }
+
+    private fun joinLinesWithParagraphGaps(
+        orderedLines: List<PreliminaryLine>,
+        medianHeight: Float,
+    ): String {
+        if (orderedLines.isEmpty()) return ""
+        val sb = StringBuilder(orderedLines.size * 32)
+        val paraGapThreshold = max(medianHeight * 0.9f, 6f)
+        var prevBottom = Float.NaN
+        for (line in orderedLines) {
+            val rendered = renderLine(line.glyphs, medianHeight)
+            if (rendered.isEmpty()) continue
+            if (sb.isNotEmpty()) {
+                val gap = if (!prevBottom.isNaN()) line.top - prevBottom else 0f
+                sb.append(if (gap > paraGapThreshold) "\n\n" else "\n")
+            }
+            sb.append(rendered)
+            prevBottom = line.bottom
+        }
+        return sb.toString()
     }
 
     private fun renderLine(glyphs: List<PositionedGlyph>, fallbackHeight: Float): String {

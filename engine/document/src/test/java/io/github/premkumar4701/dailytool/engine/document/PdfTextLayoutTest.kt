@@ -74,7 +74,18 @@ class PdfTextLayoutTest {
         }
         val result = PdfTextLayout.build(chars, pageWidth = 595f, pageHeight = 842f)
         assertEquals(1, result.columnCount)
-        assertEquals("Invoice INV-2026-001\nTotal $1,971.50", result.text)
+        assertEquals("Invoice INV-2026-001\n\nTotal $1,971.50", result.text)
         assertFalse(result.text.contains("\u2060"))
+    }
+
+    @Test
+    fun separatesParagraphBlocksByVerticalGap() {
+        val chars = buildList {
+            addAll(lineChars("Para one line one", startX = 40f, y = 50f, h = 10f))
+            addAll(lineChars("Para one line two", startX = 40f, y = 63f, h = 10f)) // gap 3
+            addAll(lineChars("Para two line one", startX = 40f, y = 92f, h = 10f)) // gap 19
+        }
+        val result = PdfTextLayout.build(chars, pageWidth = 595f, pageHeight = 842f)
+        assertEquals("Para one line one\nPara one line two\n\nPara two line one", result.text)
     }
 }

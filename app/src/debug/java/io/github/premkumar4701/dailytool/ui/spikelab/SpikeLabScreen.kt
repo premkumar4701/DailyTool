@@ -78,6 +78,7 @@ import io.github.premkumar4701.dailytool.spikec2.SpikeC2PdfiumRunner
 import io.github.premkumar4701.dailytool.spikeocr.MlKitOcrSpikeRunner
 import io.github.premkumar4701.dailytool.task33.Task33InpaintRunner
 import io.github.premkumar4701.dailytool.task35.Task35RecolorRunner
+import io.github.premkumar4701.dailytool.task41.Task41DocxRunner
 import io.github.premkumar4701.dailytool.telemetry.MemoryTelemetry
 import io.github.premkumar4701.dailytool.telemetry.MemoryTelemetryCollector
 import io.github.premkumar4701.dailytool.telemetry.model.MemoryTelemetrySnapshot
@@ -1205,6 +1206,22 @@ fun SpikeLabScreen(
                                 }
                                 spikeC2ReportText = report
                                 statusText = "Spike C2 PDFium complete"
+                                refreshMemory()
+                                isBusy = false
+                            }
+                        },
+                        onRunDocxBench = {
+                            scope.launch {
+                                isBusy = true
+                                statusText = "Running Task 4.1 DOCX benchmark..."
+                                val report = withContext(Dispatchers.IO) {
+                                    Task41DocxRunner.runBenchmark(
+                                        context = context,
+                                        onProgress = { msg -> statusText = msg }
+                                    )
+                                }
+                                spikeC2ReportText = report
+                                statusText = "Task 4.1 DOCX complete"
                                 refreshMemory()
                                 isBusy = false
                             }
