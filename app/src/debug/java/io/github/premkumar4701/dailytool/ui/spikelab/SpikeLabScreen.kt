@@ -1,5 +1,8 @@
 package io.github.premkumar4701.dailytool.ui.spikelab
 
+import android.content.ClipData
+import android.content.ClipboardManager
+import android.content.Context
 import android.net.Uri
 import android.widget.Toast
 import androidx.activity.compose.rememberLauncherForActivityResult
@@ -53,8 +56,14 @@ import io.github.premkumar4701.dailytool.core.modeldelivery.model.ModelState
 import io.github.premkumar4701.dailytool.core.modeldelivery.model.PadDeliveryState
 import io.github.premkumar4701.dailytool.core.storage.search.SessionSearchStore
 import io.github.premkumar4701.dailytool.core.storage.session.SaveResult
+import io.github.premkumar4701.dailytool.domain.skills.DocumentExportFormat
+import io.github.premkumar4701.dailytool.domain.skills.DocumentExporter
 import io.github.premkumar4701.dailytool.domain.skills.DocumentSummarySkill
+import io.github.premkumar4701.dailytool.domain.skills.PatchSession
+import io.github.premkumar4701.dailytool.domain.skills.SmartPatchOutcome
+import io.github.premkumar4701.dailytool.domain.skills.SmartPatchSkill
 import io.github.premkumar4701.dailytool.domain.skills.SummaryOutcome
+import io.github.premkumar4701.dailytool.task45.Task45PatchRunner
 import io.github.premkumar4701.dailytool.domain.skills.executors.DocumentSearchSkillOutput
 import io.github.premkumar4701.dailytool.engine.document.ingest.DocumentIngestResult
 import io.github.premkumar4701.dailytool.engine.document.ingest.DocumentIngestor
@@ -152,6 +161,17 @@ fun SpikeLabScreen(
     var commandSummaryProgress by remember { mutableStateOf<String?>(null) }
     var isSummarizingDoc by remember { mutableStateOf(false) }
     val summaryCancelFlag = remember { AtomicBoolean(false) }
+    var commandPatchProposal by remember { mutableStateOf<SmartPatchOutcome.Proposed?>(null) }
+    var commandOcrPatchRefusal by remember { mutableStateOf<SmartPatchOutcome.RefusedOcrOnly?>(null) }
+    var acceptedPatchCount by remember { mutableStateOf(0) }
+    var canUndoPatch by remember { mutableStateOf(false) }
+    var canRedoPatch by remember { mutableStateOf(false) }
+    var pendingExportContent by remember { mutableStateOf<String?>(null) }
+    var pendingExportNotice by remember { mutableStateOf<String?>(null) }
+    val smartPatchSkill = remember { SmartPatchSkill() }
+    val patchSession = remember(context) {
+        PatchSession(storageFile = File(context.cacheDir, "sessions/command_patches.bin"))
+    }
     var commandSearchStore by remember { mutableStateOf<SessionSearchStore?>(null) }
     var commandDocId by remember { mutableStateOf<String?>(null) }
     val summarySkill = remember(llmEngine, context) {
@@ -544,7 +564,61 @@ fun SpikeLabScreen(
         commandExecutionPreview = null
         commandExecutionError = null
         commandSearchOutput = null
+        commandPatchProposal = null
+        commandOcrPatchRefusal = null
+        patchSession.clear()
+        acceptedPatchCount = 0
+        canUndoPatch = false
+        canRedoPatch = false
         ingestCommandDocument(uri, null)
+    }
+
+    val commandExportMdLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.CreateDocument("text/markdown")
+    ) { uri: Uri? ->
+        val content = pendingExportContent ?: return@rememberLauncherForActivityResult
+        if (uri == null) return@rememberLauncherForActivityResult
+        scope.launch {
+            val saved = withContext(Dispatchers.IO) {
+                runCatching {
+                    context.contentResolver.openOutputStream(uri)?.use { os ->
+                        os.write(content.toByteArray(Charsets.UTF_8))
+                        os.flush()
+                    } ?: error("Could not open output stream")
+                }
+            }
+            statusText = if (saved.isSuccess) {
+                "Exported edited Markdown copy. ${pendingExportNotice.orEmpty()}"
+            } else {
+                "Export failed: ${saved.exceptionOrNull()?.message ?: "write error"}"
+            }
+            pendingExportContent = null
+            pendingExportNotice = null
+        }
+    }
+
+    val commandExportTxtLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.CreateDocument("text/plain")
+    ) { uri: Uri? ->
+        val content = pendingExportContent ?: return@rememberLauncherForActivityResult
+        if (uri == null) return@rememberLauncherForActivityResult
+        scope.launch {
+            val saved = withContext(Dispatchers.IO) {
+                runCatching {
+                    context.contentResolver.openOutputStream(uri)?.use { os ->
+                        os.write(content.toByteArray(Charsets.UTF_8))
+                        os.flush()
+                    } ?: error("Could not open output stream")
+                }
+            }
+            statusText = if (saved.isSuccess) {
+                "Exported edited TXT copy. ${pendingExportNotice.orEmpty()}"
+            } else {
+                "Export failed: ${saved.exceptionOrNull()?.message ?: "write error"}"
+            }
+            pendingExportContent = null
+            pendingExportNotice = null
+        }
     }
 
     val commandDocPickerLauncher = rememberLauncherForActivityResult(
@@ -557,6 +631,12 @@ fun SpikeLabScreen(
         commandExecutionPreview = null
         commandExecutionError = null
         commandSearchOutput = null
+        commandPatchProposal = null
+        commandOcrPatchRefusal = null
+        patchSession.clear()
+        acceptedPatchCount = 0
+        canUndoPatch = false
+        canRedoPatch = false
         stageCommandUri(uri, SessionFileKind.DOCUMENT)
         ingestCommandDocument(uri, null)
     }
@@ -651,6 +731,69 @@ fun SpikeLabScreen(
                         summaryProgressText = commandSummaryProgress,
                         isSummarizing = isSummarizingDoc,
                         onCancelSummary = { summaryCancelFlag.set(true) },
+                        patchProposal = commandPatchProposal,
+                        ocrPatchRefusal = commandOcrPatchRefusal,
+                        acceptedPatchCount = acceptedPatchCount,
+                        canUndoPatch = canUndoPatch,
+                        canRedoPatch = canRedoPatch,
+                        onAcceptPatch = {
+                            val prop = commandPatchProposal?.proposal ?: return@CommandLabSection
+                            if (patchSession.accept(prop)) {
+                                acceptedPatchCount = patchSession.acceptedPatches.size
+                                canUndoPatch = patchSession.canUndo
+                                canRedoPatch = patchSession.canRedo
+                                commandPatchProposal = null
+                                statusText = "Accepted patch for ${prop.locationLabel}. ${prop.copyNotice}"
+                            } else {
+                                commandExecutionError = "Patch session limit reached (50 patches)."
+                            }
+                        },
+                        onCopyPatchText = { copyText ->
+                            val cm = context.getSystemService(Context.CLIPBOARD_SERVICE) as? ClipboardManager
+                            cm?.setPrimaryClip(ClipData.newPlainText("DailyTool suggested text", copyText))
+                            Toast.makeText(context, "Copied text", Toast.LENGTH_SHORT).show()
+                            statusText = "Copied suggested text to clipboard."
+                        },
+                        onUndoPatch = {
+                            val undone = patchSession.undo()
+                            acceptedPatchCount = patchSession.acceptedPatches.size
+                            canUndoPatch = patchSession.canUndo
+                            canRedoPatch = patchSession.canRedo
+                            statusText = if (undone != null) "Undid patch for paragraph #${undone.paragraphIndex}" else "Nothing to undo"
+                        },
+                        onRedoPatch = {
+                            val redone = patchSession.redo()
+                            acceptedPatchCount = patchSession.acceptedPatches.size
+                            canUndoPatch = patchSession.canUndo
+                            canRedoPatch = patchSession.canRedo
+                            statusText = if (redone != null) "Redid patch for paragraph #${redone.paragraphIndex}" else "Nothing to redo"
+                        },
+                        onExportMarkdown = {
+                            val store = commandSearchStore ?: return@CommandLabSection
+                            val docId = commandDocId ?: return@CommandLabSection
+                            scope.launch {
+                                val res = withContext(Dispatchers.IO) {
+                                    val paras = patchSession.applyTo(store.getAllParagraphs(docId))
+                                    DocumentExporter.export(paras, DocumentExportFormat.MARKDOWN, commandFileName, patchSession.acceptedPatches.size)
+                                }
+                                pendingExportContent = res.content
+                                pendingExportNotice = res.notice
+                                commandExportMdLauncher.launch(res.suggestedFileName)
+                            }
+                        },
+                        onExportTxt = {
+                            val store = commandSearchStore ?: return@CommandLabSection
+                            val docId = commandDocId ?: return@CommandLabSection
+                            scope.launch {
+                                val res = withContext(Dispatchers.IO) {
+                                    val paras = patchSession.applyTo(store.getAllParagraphs(docId))
+                                    DocumentExporter.export(paras, DocumentExportFormat.TXT, commandFileName, patchSession.acceptedPatches.size)
+                                }
+                                pendingExportContent = res.content
+                                pendingExportNotice = res.notice
+                                commandExportTxtLauncher.launch(res.suggestedFileName)
+                            }
+                        },
                         isIngesting = isIngestingDoc,
                         onCancelIngest = { ingestCancelFlag.set(true) },
                         onCommandChange = {
@@ -724,6 +867,8 @@ fun SpikeLabScreen(
                                 commandSearchOutput = null
                                 commandSummaryOutput = null
                                 commandSummaryProgress = null
+                                commandPatchProposal = null
+                                commandOcrPatchRefusal = null
                                 commandExecutionWarnings = emptyList()
                                 commandExecutionError = null
                                 val isSum = dispatch.skillId == "skill_summarize_document"
@@ -743,6 +888,7 @@ fun SpikeLabScreen(
                                         searchStore = commandSearchStore,
                                         docId = commandDocId,
                                         summarySkill = summarySkill,
+                                        smartPatchSkill = smartPatchSkill,
                                         isSummaryCancelled = { summaryCancelFlag.get() },
                                         onSummaryProgress = { prog ->
                                             commandSummaryProgress = prog.label
@@ -755,6 +901,8 @@ fun SpikeLabScreen(
                                 commandExecutionPreview = outcome.preview
                                 commandSearchOutput = outcome.searchOutput
                                 commandSummaryOutput = outcome.summaryOutput
+                                commandPatchProposal = outcome.patchProposal
+                                commandOcrPatchRefusal = outcome.ocrPatchRefusal
                                 commandExecutionWarnings = outcome.warnings
                                 commandExecutionError = outcome.error
                                 statusText = outcome.status
@@ -1506,6 +1654,22 @@ fun SpikeLabScreen(
                                 }
                                 spikeC2ReportText = report
                                 statusText = "Task 4.4 Summary complete"
+                                refreshMemory()
+                                isBusy = false
+                            }
+                        },
+                        onRunPatchBench = {
+                            scope.launch {
+                                isBusy = true
+                                statusText = "Running Task 4.5 Smart Patch benchmark (DOCX + PDF + OCR)..."
+                                val report = withContext(Dispatchers.IO) {
+                                    Task45PatchRunner.runBenchmark(
+                                        context = context,
+                                        onProgress = { msg -> statusText = msg }
+                                    )
+                                }
+                                spikeC2ReportText = report
+                                statusText = "Task 4.5 Smart Patch complete"
                                 refreshMemory()
                                 isBusy = false
                             }

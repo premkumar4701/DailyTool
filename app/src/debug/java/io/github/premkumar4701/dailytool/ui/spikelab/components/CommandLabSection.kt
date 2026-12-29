@@ -38,6 +38,8 @@ import io.github.premkumar4701.dailytool.core.common.SkillExecutionResult
 import io.github.premkumar4701.dailytool.core.storage.search.SessionSearchStore
 import io.github.premkumar4701.dailytool.domain.skills.DocumentSummarySkill
 import io.github.premkumar4701.dailytool.domain.skills.PassportPhotoSkill
+import io.github.premkumar4701.dailytool.domain.skills.SmartPatchOutcome
+import io.github.premkumar4701.dailytool.domain.skills.SmartPatchSkill
 import io.github.premkumar4701.dailytool.domain.skills.SummaryOutcome
 import io.github.premkumar4701.dailytool.domain.skills.SummaryProgress
 import io.github.premkumar4701.dailytool.domain.skills.executors.DocumentSearchSkillOutput
@@ -86,6 +88,17 @@ fun CommandLabSection(
     summaryProgressText: String? = null,
     isSummarizing: Boolean = false,
     onCancelSummary: () -> Unit = {},
+    patchProposal: SmartPatchOutcome.Proposed? = null,
+    ocrPatchRefusal: SmartPatchOutcome.RefusedOcrOnly? = null,
+    acceptedPatchCount: Int = 0,
+    canUndoPatch: Boolean = false,
+    canRedoPatch: Boolean = false,
+    onAcceptPatch: () -> Unit = {},
+    onCopyPatchText: (String) -> Unit = {},
+    onUndoPatch: () -> Unit = {},
+    onRedoPatch: () -> Unit = {},
+    onExportMarkdown: () -> Unit = {},
+    onExportTxt: () -> Unit = {},
     isIngesting: Boolean = false,
     onCancelIngest: () -> Unit = {},
     onCommandChange: (String) -> Unit,
@@ -308,6 +321,93 @@ fun CommandLabSection(
             }
         }
 
+        if (patchProposal != null) {
+            val p = patchProposal.proposal
+            Card(
+                colors = CardDefaults.cardColors(containerColor = Color(0xFF1E1E1E)),
+                modifier = Modifier.fillMaxWidth()
+            ) {
+                Column(modifier = Modifier.padding(10.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                    val text = buildString {
+                        appendLine("Smart Patch Proposal: ${p.locationLabel}")
+                        appendLine("Note: ${p.copyNotice}")
+                        for (w in p.warnings) appendLine("⚠ $w")
+                        appendLine("DIFF: ${p.diffText}")
+                        appendLine("BEFORE: ${p.beforeText}")
+                        append("AFTER: ${p.afterText}")
+                    }
+                    Text(
+                        text = text,
+                        color = Color(0xFFA5D6A7),
+                        fontSize = 11.sp,
+                        fontFamily = FontFamily.Monospace
+                    )
+                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp), modifier = Modifier.fillMaxWidth()) {
+                        Button(onClick = onAcceptPatch, modifier = Modifier.weight(1f)) {
+                            Text("Accept")
+                        }
+                        OutlinedButton(onClick = { onCopyPatchText(p.afterText) }, modifier = Modifier.weight(1f)) {
+                            Text("Copy")
+                        }
+                    }
+                }
+            }
+        }
+
+        if (ocrPatchRefusal != null) {
+            Card(
+                colors = CardDefaults.cardColors(containerColor = Color(0xFFFFEBEE)),
+                modifier = Modifier.fillMaxWidth()
+            ) {
+                Column(modifier = Modifier.padding(10.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                    Text(
+                        text = "Patch refused (OCR-only paragraph #${ocrPatchRefusal.paragraphIndex}): ${ocrPatchRefusal.reason}",
+                        color = Color(0xFFB71C1C),
+                        fontSize = 11.sp,
+                        fontFamily = FontFamily.Monospace
+                    )
+                    OutlinedButton(
+                        onClick = { onCopyPatchText(ocrPatchRefusal.suggestedText) },
+                        modifier = Modifier.fillMaxWidth()
+                    ) {
+                        Text("Copy suggested text")
+                    }
+                }
+            }
+        }
+
+        if (!selectedIsImage && selectedFileName != null && (acceptedPatchCount > 0 || canRedoPatch)) {
+            Card(
+                colors = CardDefaults.cardColors(containerColor = Color(0xFFE8F5E9)),
+                modifier = Modifier.fillMaxWidth()
+            ) {
+                Column(modifier = Modifier.padding(10.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                    Text(
+                        text = "Patch Session: $acceptedPatchCount accepted (edited copy only; original unchanged)",
+                        color = Color(0xFF1B5E20),
+                        fontSize = 11.sp,
+                        fontFamily = FontFamily.Monospace
+                    )
+                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp), modifier = Modifier.fillMaxWidth()) {
+                        OutlinedButton(onClick = onUndoPatch, enabled = canUndoPatch, modifier = Modifier.weight(1f)) {
+                            Text("Undo")
+                        }
+                        OutlinedButton(onClick = onRedoPatch, enabled = canRedoPatch, modifier = Modifier.weight(1f)) {
+                            Text("Redo")
+                        }
+                    }
+                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp), modifier = Modifier.fillMaxWidth()) {
+                        Button(onClick = onExportMarkdown, modifier = Modifier.weight(1f)) {
+                            Text("Export .md")
+                        }
+                        OutlinedButton(onClick = onExportTxt, modifier = Modifier.weight(1f)) {
+                            Text("Export .txt")
+                        }
+                    }
+                }
+            }
+        }
+
         if (searchOutput != null) {
             Card(
                 colors = CardDefaults.cardColors(containerColor = Color(0xFF1E1E1E)),
@@ -493,6 +593,8 @@ data class CommandDispatchUiResult(
     val preview: CommandExecutionPreview? = null,
     val searchOutput: DocumentSearchSkillOutput? = null,
     val summaryOutput: SummaryOutcome.Success? = null,
+    val patchProposal: SmartPatchOutcome.Proposed? = null,
+    val ocrPatchRefusal: SmartPatchOutcome.RefusedOcrOnly? = null,
     val warnings: List<String> = emptyList(),
     val error: String? = null,
     val status: String
@@ -508,6 +610,7 @@ suspend fun executeDispatchedSkill(
     searchStore: SessionSearchStore? = null,
     docId: String? = null,
     summarySkill: DocumentSummarySkill? = null,
+    smartPatchSkill: SmartPatchSkill? = null,
     isSummaryCancelled: () -> Boolean = { false },
     onSummaryProgress: (SummaryProgress) -> Unit = {}
 ): CommandDispatchUiResult {
@@ -519,6 +622,7 @@ suspend fun executeDispatchedSkill(
                 searchStore = searchStore,
                 docId = docId,
                 summarySkill = summarySkill,
+                smartPatchSkill = smartPatchSkill,
                 isCancelled = isSummaryCancelled,
                 onSummaryProgress = onSummaryProgress,
             )
@@ -530,7 +634,8 @@ suspend fun executeDispatchedSkill(
             val imageData = result.data as? ImageSkillOutput
             val searchData = result.data as? DocumentSearchSkillOutput
             val summaryData = result.data as? SummaryOutcome.Success
-            val combinedWarnings = output.warnings + (imageData?.warnings ?: emptyList())
+            val patchData = result.data as? SmartPatchOutcome.Proposed
+            val combinedWarnings = output.warnings + (imageData?.warnings ?: emptyList()) + (patchData?.proposal?.warnings ?: emptyList())
             CommandDispatchUiResult(
                 preview = imageData?.let {
                     CommandExecutionPreview(
@@ -541,11 +646,13 @@ suspend fun executeDispatchedSkill(
                 },
                 searchOutput = searchData,
                 summaryOutput = summaryData,
+                patchProposal = patchData,
                 warnings = combinedWarnings,
                 status = result.summary
             )
         }
         is SkillExecutionResult.PartialFailure -> CommandDispatchUiResult(
+            ocrPatchRefusal = result.rollbackState as? SmartPatchOutcome.RefusedOcrOnly,
             warnings = output.warnings,
             error = result.reason,
             status = result.reason

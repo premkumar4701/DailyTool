@@ -7,6 +7,8 @@ import io.github.premkumar4701.dailytool.core.storage.search.PageKind
 import io.github.premkumar4701.dailytool.core.storage.search.SearchResult
 import io.github.premkumar4701.dailytool.core.storage.search.SessionSearchStore
 import io.github.premkumar4701.dailytool.domain.skills.DocumentSummarySkill
+import io.github.premkumar4701.dailytool.domain.skills.SmartPatchOutcome
+import io.github.premkumar4701.dailytool.domain.skills.SmartPatchSkill
 import io.github.premkumar4701.dailytool.domain.skills.SummaryOutcome
 import io.github.premkumar4701.dailytool.domain.skills.SummaryProgress
 import io.github.premkumar4701.dailytool.domain.skills.registry.dispatch.SkillDispatcher
@@ -170,15 +172,52 @@ class SummarizeDocumentSkillExecutor(
     }
 }
 
+class SmartPatchSkillExecutor(
+    private val searchStore: SessionSearchStore,
+    private val docId: String,
+    private val smartPatchSkill: SmartPatchSkill,
+) : SkillExecutor<SkillExecutionRequest.SmartPatch, SmartPatchOutcome.Proposed> {
+
+    override suspend fun execute(
+        request: SkillExecutionRequest.SmartPatch
+    ): SkillExecutionResult<SmartPatchOutcome.Proposed> {
+        val paragraphs = searchStore.getAllParagraphs(docId)
+        return when (val outcome = smartPatchSkill.propose(
+            paragraphs = paragraphs,
+            targetParagraph = request.targetParagraph,
+            replacementText = request.replacementText,
+            page = request.page,
+        )) {
+            is SmartPatchOutcome.Proposed -> {
+                val p = outcome.proposal
+                SkillExecutionResult.Success(
+                    data = outcome,
+                    summary = "Patch proposed for ${p.locationLabel}. ${p.copyNotice}"
+                )
+            }
+            is SmartPatchOutcome.RefusedOcrOnly -> SkillExecutionResult.PartialFailure(
+                rollbackState = outcome,
+                reason = outcome.reason,
+                recoveryAction = RecoveryAction.PROMPT_USER_FOR_PARAMS,
+            )
+            is SmartPatchOutcome.Refused -> SkillExecutionResult.PartialFailure(
+                rollbackState = outcome,
+                reason = outcome.message,
+                recoveryAction = RecoveryAction.PROMPT_USER_FOR_PARAMS,
+            )
+        }
+    }
+}
+
 /**
  * Creates a [SkillDispatcher] with `skill_search_document` (and optionally
- * `skill_summarize_document`) bound to the active session's [SessionSearchStore].
- * Smart Patch remains unbound so it honestly reports "not available yet".
+ * `skill_summarize_document` and `skill_create_smart_patch`) bound to the active session's [SessionSearchStore].
  */
 fun createDocumentSkillDispatcher(
     searchStore: SessionSearchStore,
     docId: String? = null,
     summarySkill: DocumentSummarySkill? = null,
+    smartPatchSkill: SmartPatchSkill? = null,
     isCancelled: () -> Boolean = { false },
     onSummaryProgress: (SummaryProgress) -> Unit = {},
 ): SkillDispatcher = SkillDispatcher.Builder()
@@ -192,6 +231,15 @@ fun createDocumentSkillDispatcher(
                     summarySkill = summarySkill,
                     isCancelled = isCancelled,
                     onProgress = onSummaryProgress,
+                )
+            )
+        }
+        if (docId != null && smartPatchSkill != null) {
+            bindSmartPatch(
+                SmartPatchSkillExecutor(
+                    searchStore = searchStore,
+                    docId = docId,
+                    smartPatchSkill = smartPatchSkill,
                 )
             )
         }
