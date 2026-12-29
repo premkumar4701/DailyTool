@@ -22,6 +22,7 @@ android {
 
 dependencies {
     api(project(":core:common"))
+    api(project(":core:storage"))
     api(project(":engine:image"))
     testImplementation(libs.junit)
 }

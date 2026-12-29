@@ -93,6 +93,7 @@ android {
     defaultConfig {
         minSdk = 28
         consumerProguardFiles("consumer-rules.pro")
+        testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
     }
 
     compileOptions {
@@ -110,4 +111,6 @@ dependencies {
     implementation(project(":core:storage"))
     testImplementation(libs.junit)
     testImplementation(libs.kxml2)
+    androidTestImplementation(libs.androidx.junit)
+    androidTestImplementation(libs.androidx.espresso.core)
 }

@@ -35,8 +35,11 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import io.github.premkumar4701.dailytool.core.common.SkillExecutionResult
+import io.github.premkumar4701.dailytool.core.storage.search.SessionSearchStore
 import io.github.premkumar4701.dailytool.domain.skills.PassportPhotoSkill
+import io.github.premkumar4701.dailytool.domain.skills.executors.DocumentSearchSkillOutput
 import io.github.premkumar4701.dailytool.domain.skills.executors.ImageSkillOutput
+import io.github.premkumar4701.dailytool.domain.skills.executors.createDocumentSkillDispatcher
 import io.github.premkumar4701.dailytool.domain.skills.executors.createImageSkillDispatcher
 import io.github.premkumar4701.dailytool.domain.skills.registry.dispatch.SkillDispatcher
 import io.github.premkumar4701.dailytool.domain.skills.registry.model.FileKind
@@ -52,6 +55,7 @@ data class CommandExecutionPreview(
 )
 
 private val SAMPLE_COMMANDS = listOf(
+    "search for force majeure",
     "US visa photo white bg under 240kb",
     "resize photo to 120x120 under 50kb",
     "remove background light blue",
@@ -73,6 +77,10 @@ fun CommandLabSection(
     executionWarnings: List<String>,
     executionError: String?,
     isBusy: Boolean,
+    documentInfoSummary: String? = null,
+    searchOutput: DocumentSearchSkillOutput? = null,
+    isIngesting: Boolean = false,
+    onCancelIngest: () -> Unit = {},
     onCommandChange: (String) -> Unit,
     onRouteCommand: () -> Unit,
     onPickPhoto: () -> Unit,
@@ -142,6 +150,30 @@ fun CommandLabSection(
                 fontSize = 12.sp,
                 fontFamily = FontFamily.Monospace
             )
+        }
+
+        if (isIngesting) {
+            OutlinedButton(
+                onClick = onCancelIngest,
+                modifier = Modifier.fillMaxWidth()
+            ) {
+                Text("Cancel Ingestion")
+            }
+        }
+
+        if (!documentInfoSummary.isNullOrBlank()) {
+            Card(
+                colors = CardDefaults.cardColors(containerColor = Color(0xFFE3F2FD)),
+                modifier = Modifier.fillMaxWidth()
+            ) {
+                Text(
+                    text = documentInfoSummary,
+                    color = Color(0xFF0D47A1),
+                    fontSize = 11.sp,
+                    fontFamily = FontFamily.Monospace,
+                    modifier = Modifier.padding(10.dp)
+                )
+            }
         }
 
         Row(
@@ -217,6 +249,30 @@ fun CommandLabSection(
                 fontFamily = FontFamily.Monospace,
                 color = MaterialTheme.colorScheme.error
             )
+        }
+
+        if (searchOutput != null) {
+            Card(
+                colors = CardDefaults.cardColors(containerColor = Color(0xFF1E1E1E)),
+                modifier = Modifier.fillMaxWidth()
+            ) {
+                val text = buildString {
+                    appendLine(searchOutput.summary)
+                    for (hit in searchOutput.hits.take(15)) {
+                        appendLine("${hit.label}: ${hit.snippet}")
+                    }
+                    if (searchOutput.hits.size > 15) {
+                        appendLine("... +${searchOutput.hits.size - 15} more hit(s)")
+                    }
+                }.trimEnd()
+                Text(
+                    text = text,
+                    color = Color(0xFF81C784),
+                    fontSize = 11.sp,
+                    fontFamily = FontFamily.Monospace,
+                    modifier = Modifier.padding(10.dp)
+                )
+            }
         }
 
         if (executionPreview != null) {
@@ -374,6 +430,7 @@ private fun RoutingDecisionCard(
 
 data class CommandDispatchUiResult(
     val preview: CommandExecutionPreview? = null,
+    val searchOutput: DocumentSearchSkillOutput? = null,
     val warnings: List<String> = emptyList(),
     val error: String? = null,
     val status: String
@@ -385,17 +442,21 @@ suspend fun executeDispatchedSkill(
     imageSelected: Boolean,
     dispatch: RoutingResult.Dispatch,
     passportSkill: PassportPhotoSkill,
-    segmenterEngine: ImageSegmenterEngine
+    segmenterEngine: ImageSegmenterEngine,
+    searchStore: SessionSearchStore? = null
 ): CommandDispatchUiResult {
-    val dispatcher = if (imageUri != null && imageSelected) {
-        createImageSkillDispatcher(context, imageUri, passportSkill, segmenterEngine)
-    } else {
-        SkillDispatcher.Builder().build()
+    val dispatcher = when {
+        imageUri != null && imageSelected ->
+            createImageSkillDispatcher(context, imageUri, passportSkill, segmenterEngine)
+        !imageSelected && searchStore != null ->
+            createDocumentSkillDispatcher(searchStore)
+        else -> SkillDispatcher.Builder().build()
     }
     val output = dispatcher.dispatch(dispatch)
     return when (val result = output.result) {
         is SkillExecutionResult.Success -> {
             val imageData = result.data as? ImageSkillOutput
+            val searchData = result.data as? DocumentSearchSkillOutput
             val combinedWarnings = output.warnings + (imageData?.warnings ?: emptyList())
             CommandDispatchUiResult(
                 preview = imageData?.let {
@@ -405,6 +466,7 @@ suspend fun executeDispatchedSkill(
                         summary = it.summary
                     )
                 },
+                searchOutput = searchData,
                 warnings = combinedWarnings,
                 status = result.summary
             )

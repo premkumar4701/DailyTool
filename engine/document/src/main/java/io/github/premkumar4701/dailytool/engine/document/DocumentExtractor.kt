@@ -3,6 +3,7 @@ package io.github.premkumar4701.dailytool.engine.document
 import android.os.ParcelFileDescriptor
 import io.github.premkumar4701.dailytool.core.storage.search.DocumentPage
 import io.github.premkumar4701.dailytool.engine.document.docx.SaxDocxExtractor
+import io.github.premkumar4701.dailytool.engine.document.text.TextDocumentExtractor
 import java.io.Closeable
 
 /**
@@ -11,9 +12,19 @@ import java.io.Closeable
 object DocumentMimeTypes {
     const val PDF = "application/pdf"
     const val DOCX = "application/vnd.openxmlformats-officedocument.wordprocessingml.document"
+    const val TXT = "text/plain"
+    const val MARKDOWN = "text/markdown"
+    const val X_MARKDOWN = "text/x-markdown"
     const val LEGACY_DOC = "application/msword"
 
-    val SUPPORTED: Set<String> = setOf(PDF, DOCX)
+    val SUPPORTED: Set<String> = setOf(PDF, DOCX, TXT, MARKDOWN, X_MARKDOWN)
+}
+
+enum class DocumentType(val displayName: String) {
+    PDF("PDF"),
+    DOCX("DOCX"),
+    TXT("TXT"),
+    MARKDOWN("Markdown")
 }
 
 enum class DocumentError {
@@ -36,6 +47,8 @@ enum class DocumentWarningCode {
     TRACKED_CHANGES_PRESENT,
     ENTRIES_SKIPPED_OR_TRUNCATED,
     EXTRA_PARTS_TRUNCATED,
+    PAGES_NEED_OCR,
+    ENCODING_FALLBACK,
 }
 
 data class DocumentWarning(
@@ -51,6 +64,7 @@ data class DocumentMetadata(
     val headerCount: Int = 0,
     val footerCount: Int = 0,
     val footnoteCount: Int = 0,
+    val detectedEncoding: String? = null,
 )
 
 /**
@@ -98,25 +112,55 @@ interface DocumentExtractor : Closeable {
  * unsupported formats such as legacy `.doc` (`application/msword`).
  */
 object DocumentExtractorFactory {
+    fun resolveDocumentType(mimeType: String?, fileName: String? = null): DocumentType? {
+        val normalized = normalizeMime(mimeType)
+        when (normalized) {
+            DocumentMimeTypes.PDF -> return DocumentType.PDF
+            DocumentMimeTypes.DOCX -> return DocumentType.DOCX
+            DocumentMimeTypes.MARKDOWN, DocumentMimeTypes.X_MARKDOWN -> return DocumentType.MARKDOWN
+            DocumentMimeTypes.TXT -> {
+                val ext = fileName?.substringAfterLast('.', "")?.lowercase().orEmpty()
+                return if (ext == "md" || ext == "markdown") DocumentType.MARKDOWN else DocumentType.TXT
+            }
+            DocumentMimeTypes.LEGACY_DOC -> return null
+        }
+        val ext = fileName?.substringAfterLast('.', "")?.lowercase().orEmpty()
+        return when (ext) {
+            "pdf" -> DocumentType.PDF
+            "docx" -> DocumentType.DOCX
+            "md", "markdown" -> DocumentType.MARKDOWN
+            "txt" -> DocumentType.TXT
+            else -> null
+        }
+    }
+
     @Throws(DocumentException::class)
-    fun createForMimeType(mimeType: String?): DocumentExtractor {
-        val normalized = mimeType?.trim()?.lowercase()?.substringBefore(';')?.trim().orEmpty()
-        return when (normalized) {
-            DocumentMimeTypes.PDF -> PdfiumTextExtractor()
-            DocumentMimeTypes.DOCX -> SaxDocxExtractor()
-            DocumentMimeTypes.LEGACY_DOC -> throw DocumentException(
+    fun createForMimeType(mimeType: String?, fileName: String? = null): DocumentExtractor {
+        val normalized = normalizeMime(mimeType)
+        val ext = fileName?.substringAfterLast('.', "")?.lowercase().orEmpty()
+        if (normalized == DocumentMimeTypes.LEGACY_DOC || (normalized.isEmpty() && ext == "doc") || ext == "doc") {
+            if (normalized != DocumentMimeTypes.DOCX && normalized != DocumentMimeTypes.PDF) {
+                throw DocumentException(
+                    DocumentError.UNSUPPORTED_FORMAT,
+                    "Legacy .doc format is not supported. Please convert or save the file as .docx or PDF."
+                )
+            }
+        }
+        return when (resolveDocumentType(normalized, fileName)) {
+            DocumentType.PDF -> PdfiumTextExtractor()
+            DocumentType.DOCX -> SaxDocxExtractor()
+            DocumentType.TXT -> TextDocumentExtractor(isMarkdown = false)
+            DocumentType.MARKDOWN -> TextDocumentExtractor(isMarkdown = true)
+            null -> throw DocumentException(
                 DocumentError.UNSUPPORTED_FORMAT,
-                "Legacy .doc format is not supported. Please convert or save the file as .docx or PDF."
-            )
-            else -> throw DocumentException(
-                DocumentError.UNSUPPORTED_FORMAT,
-                "Unsupported document format: ${normalized.ifBlank { "unknown" }}. Supported formats are PDF and DOCX."
+                "Unsupported document format: ${normalized.ifBlank { ext.ifBlank { "unknown" } }}. Supported formats are PDF, DOCX, TXT, and Markdown."
             )
         }
     }
 
-    fun isSupported(mimeType: String?): Boolean {
-        val normalized = mimeType?.trim()?.lowercase()?.substringBefore(';')?.trim().orEmpty()
-        return normalized in DocumentMimeTypes.SUPPORTED
-    }
+    fun isSupported(mimeType: String?, fileName: String? = null): Boolean =
+        resolveDocumentType(mimeType, fileName) != null
+
+    private fun normalizeMime(mimeType: String?): String =
+        mimeType?.trim()?.lowercase()?.substringBefore(';')?.trim().orEmpty()
 }
