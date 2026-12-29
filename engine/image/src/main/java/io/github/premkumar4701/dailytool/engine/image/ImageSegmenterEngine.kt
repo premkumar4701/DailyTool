@@ -259,7 +259,7 @@ class AssetSegmentationModelLoader(
             throw SegmentationModelUnavailableException(
                 packName = "assets",
                 assetPath = assetPath,
-                diagnostic = "Unable to load segmentation model '$assetPath': ${err.message ?: err::class.simpleName}",
+                diagnostic = "Unable to load segmentation model '$assetPath': ${err.message ?: "unknown error"}",
                 cause = err.apply { openFdFailure?.let(::addSuppressed) }
             )
         }
@@ -416,7 +416,7 @@ class PlayAssetPackSegmentationModelLoader internal constructor(
             throw SegmentationModelUnavailableException(
                 packName = packName,
                 assetPath = assetPath,
-                diagnostic = "Failed to load segmentation model '$assetPath' from pack '$packName': ${err.message ?: err::class.simpleName}",
+                diagnostic = "Failed to load segmentation model '$assetPath' from pack '$packName': ${err.message ?: "unknown error"}",
                 cause = err.apply { openFdFailure?.let(::addSuppressed) }
             )
         }
@@ -736,7 +736,7 @@ class LiteRtImageSegmenter(
         return runCatching { modelLoader.checkAvailability() }
             .getOrElse { err ->
                 SegmentationModelState.Error(
-                    reason = err.message ?: err::class.simpleName.orEmpty(),
+                    reason = err.message ?: "Model availability check failed.",
                     cause = err
                 )
             }
@@ -793,7 +793,7 @@ class LiteRtImageSegmenter(
             throw e
         } catch (t: Throwable) {
             _modelState.value = SegmentationModelState.Error(
-                reason = t.message ?: t::class.simpleName.orEmpty(),
+                reason = t.message ?: "Segmentation failed.",
                 cause = t
             )
             throw t

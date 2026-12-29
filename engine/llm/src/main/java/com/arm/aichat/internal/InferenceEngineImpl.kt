@@ -48,7 +48,21 @@ internal class InferenceEngineImpl private constructor(
 ) : InferenceEngine {
 
     companion object {
-        private val TAG = InferenceEngineImpl::class.java.simpleName
+        private const val TAG = "InferenceEngineImpl"
+
+        private fun stateLabel(state: InferenceEngine.State): String = when (state) {
+            InferenceEngine.State.Uninitialized -> "Uninitialized"
+            InferenceEngine.State.Initializing -> "Initializing"
+            InferenceEngine.State.Initialized -> "Initialized"
+            InferenceEngine.State.LoadingModel -> "LoadingModel"
+            InferenceEngine.State.UnloadingModel -> "UnloadingModel"
+            InferenceEngine.State.ModelReady -> "ModelReady"
+            InferenceEngine.State.Benchmarking -> "Benchmarking"
+            InferenceEngine.State.ProcessingSystemPrompt -> "ProcessingSystemPrompt"
+            InferenceEngine.State.ProcessingUserPrompt -> "ProcessingUserPrompt"
+            InferenceEngine.State.Generating -> "Generating"
+            is InferenceEngine.State.Error -> "Error"
+        }
 
         @Volatile
         private var instance: InferenceEngine? = null
@@ -161,7 +175,7 @@ internal class InferenceEngineImpl private constructor(
         llamaScope.launch {
             try {
                 check(_state.value is InferenceEngine.State.Uninitialized) {
-                    "Cannot load native library in ${_state.value.javaClass.simpleName}!"
+                    "Cannot load native library in ${stateLabel(_state.value)}!"
                 }
                 _state.value = InferenceEngine.State.Initializing
                 Log.i(TAG, "Loading native library...")
@@ -202,7 +216,7 @@ internal class InferenceEngineImpl private constructor(
                     if (_nativeLibLoaded) unload()
                     _state.value = InferenceEngine.State.Initialized
                 }
-                else -> error("Cannot load model in ${currentState.javaClass.simpleName}!")
+                else -> error("Cannot load model in ${stateLabel(currentState)}!")
             }
 
             try {
@@ -291,7 +305,7 @@ internal class InferenceEngineImpl private constructor(
 
     override suspend fun saveSystemPromptState(): Long = withContext(llamaDispatcher) {
         check(_state.value is InferenceEngine.State.ModelReady) {
-            "Cannot save state in ${_state.value.javaClass.simpleName}"
+            "Cannot save state in ${stateLabel(_state.value)}"
         }
         val bytes = saveSystemPromptStateNative()
         if (bytes <= 0L) throw IOException("saveSystemPromptStateNative failed (code=$bytes)")
@@ -300,7 +314,7 @@ internal class InferenceEngineImpl private constructor(
 
     override suspend fun restoreSystemPromptState() = withContext(llamaDispatcher) {
         check(_state.value is InferenceEngine.State.ModelReady) {
-            "Cannot restore state in ${_state.value.javaClass.simpleName}"
+            "Cannot restore state in ${stateLabel(_state.value)}"
         }
         val code = restoreSystemPromptStateNative()
         if (code != 0) throw IOException("restoreSystemPromptStateNative failed (code=$code)")
@@ -315,7 +329,7 @@ internal class InferenceEngineImpl private constructor(
     override suspend fun recreateContext(nCtx: Int, nBatch: Int, temp: Float, grammar: String?) =
         withContext(llamaDispatcher) {
             check(_state.value is InferenceEngine.State.ModelReady) {
-                "Cannot recreate context in ${_state.value.javaClass.simpleName}"
+                "Cannot recreate context in ${stateLabel(_state.value)}"
             }
             val prepCode = prepareWithConfig(nCtx, nBatch, temp, grammar)
             if (prepCode != 0) throw IOException("Failed to recreate context (code=$prepCode)")
@@ -338,7 +352,7 @@ internal class InferenceEngineImpl private constructor(
 
     override suspend fun resetToSystemPrompt() = withContext(llamaDispatcher) {
         check(_state.value is InferenceEngine.State.ModelReady) {
-            "Cannot reset conversation in ${_state.value.javaClass.simpleName}"
+            "Cannot reset conversation in ${stateLabel(_state.value)}"
         }
         val code = resetToSystemPromptNative()
         if (code != 0) throw IOException("Failed to reset conversation to system prompt (code=$code)")
@@ -362,7 +376,7 @@ internal class InferenceEngineImpl private constructor(
                 if (_nativeLibLoaded) unload()
                 _state.value = InferenceEngine.State.Initialized
             }
-            else -> error("Cannot load model in ${currentState.javaClass.simpleName}!")
+            else -> error("Cannot load model in ${stateLabel(currentState)}!")
         }
     }
 
@@ -384,7 +398,7 @@ internal class InferenceEngineImpl private constructor(
             require(prompt.isNotBlank()) { "Cannot process empty system prompt!" }
             check(_readyForSystemPrompt) { "System prompt must be set ** RIGHT AFTER ** model loaded!" }
             check(_state.value is InferenceEngine.State.ModelReady) {
-                "Cannot process system prompt in ${_state.value.javaClass.simpleName}!"
+                "Cannot process system prompt in ${stateLabel(_state.value)}!"
             }
 
             Log.i(TAG, "Sending system prompt...")
@@ -411,7 +425,7 @@ internal class InferenceEngineImpl private constructor(
     ): Flow<String> = flow {
         require(message.isNotEmpty()) { "User prompt discarded due to being empty!" }
         check(_state.value is InferenceEngine.State.ModelReady) {
-            "User prompt discarded due to: ${_state.value.javaClass.simpleName}"
+            "User prompt discarded due to: ${stateLabel(_state.value)}"
         }
 
         try {
@@ -457,7 +471,7 @@ internal class InferenceEngineImpl private constructor(
     override suspend fun bench(pp: Int, tg: Int, pl: Int, nr: Int): String =
         withContext(llamaDispatcher) {
             check(_state.value is InferenceEngine.State.ModelReady) {
-                "Benchmark request discarded due to: $state"
+                "Benchmark request discarded due to: ${stateLabel(_state.value)}"
             }
             Log.i(TAG, "Start benchmark (pp: $pp, tg: $tg, pl: $pl, nr: $nr)")
             _readyForSystemPrompt = false   // Just to be safe
@@ -476,7 +490,7 @@ internal class InferenceEngineImpl private constructor(
     override suspend fun classifyWithGrammar(userPrompt: String, options: List<String>): String =
         withContext(llamaDispatcher) {
             check(_state.value is InferenceEngine.State.ModelReady) {
-                "Cannot classify in ${_state.value.javaClass.simpleName}"
+                "Cannot classify in ${stateLabel(_state.value)}"
             }
             require(userPrompt.isNotBlank()) { "User prompt cannot be blank" }
             require(options.size >= 2) { "Need at least 2 classification options" }
@@ -513,7 +527,7 @@ internal class InferenceEngineImpl private constructor(
                     Unit
                 }
 
-                else -> throw IllegalStateException("Cannot unload model in ${state.javaClass.simpleName}")
+                else -> throw IllegalStateException("Cannot unload model in ${stateLabel(state)}")
             }
         }
     }

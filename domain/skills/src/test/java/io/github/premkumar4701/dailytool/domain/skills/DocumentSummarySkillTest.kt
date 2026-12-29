@@ -96,6 +96,10 @@ class DocumentSummarySkillTest {
         assertTrue(res is SummaryOutcome.Success)
         val s = res as SummaryOutcome.Success
         assertFalse(s.usedMapReduce)
+        assertEquals(SummaryMode.DIRECT, s.mode)
+        assertTrue(s.aiGenerated)
+        assertEquals("page 1", s.sourceRangeLabel)
+        assertEquals("AI-generated summary of page 1, verify important facts", s.disclosureLabel)
         assertEquals(1, s.chunkCount)
         assertEquals(1, engine.loadCalls)
         assertEquals(1, engine.prompts.size)
@@ -115,6 +119,10 @@ class DocumentSummarySkillTest {
         assertTrue(res is SummaryOutcome.Success)
         val s = res as SummaryOutcome.Success
         assertTrue(s.usedMapReduce)
+        assertEquals(SummaryMode.MAP_REDUCE, s.mode)
+        assertTrue(s.aiGenerated)
+        assertEquals("pages 1-5", s.sourceRangeLabel)
+        assertEquals("AI-generated summary of pages 1-5, verify important facts", s.disclosureLabel)
         assertTrue(s.chunkCount >= 3)
         assertEquals(s.chunkCount + 1, engine.prompts.size) // N map + 1 reduce
         assertTrue(progress.isNotEmpty())
@@ -160,8 +168,17 @@ class DocumentSummarySkillTest {
         assertTrue(res is SummaryOutcome.Success)
         val s = res as SummaryOutcome.Success
         assertEquals(1, s.pageCount)
+        assertEquals("page 2", s.sourceRangeLabel)
         assertTrue(s.containsOcrText)
         assertEquals(OCR_VERIFICATION_NOTICE, s.ocrNotice)
+
+        // Check section label formatting for DOCX/TXT
+        val secPages = listOf(
+            DocumentPage("d", 2, "a", kind = PageKind.SECTION),
+            DocumentPage("d", 3, "b", kind = PageKind.SECTION),
+            DocumentPage("d", 5, "c", kind = PageKind.SECTION),
+        )
+        assertEquals("sections 2-3, 5", formatSourceRangeLabel(secPages))
     }
 
     @Test

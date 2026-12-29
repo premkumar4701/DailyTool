@@ -192,6 +192,42 @@ data class SummaryProgress(
         get() = "$phase ($chunkIndex of $totalChunks, ~${estimatedRemainingSeconds}s remaining)"
 }
 
+enum class SummaryMode(val label: String) {
+    DIRECT("direct"),
+    MAP_REDUCE("map-reduce")
+}
+
+/**
+ * Formats a compact, human-readable range of actually summarized pages or sections
+ * (e.g., `"page 2"`, `"pages 2-9"`, `"section 3"`, `"sections 1-4"`, `"pages 2, 4-6"`).
+ */
+fun formatSourceRangeLabel(pages: List<DocumentPage>): String {
+    if (pages.isEmpty()) return "0 pages"
+    val allSections = pages.all { it.kind.name == "SECTION" }
+    val sorted = pages.map { it.pageNum }.distinct().sorted()
+    val ranges = mutableListOf<String>()
+    var start = sorted[0]
+    var prev = sorted[0]
+    for (i in 1 until sorted.size) {
+        val cur = sorted[i]
+        if (cur == prev + 1) {
+            prev = cur
+        } else {
+            ranges.add(if (start == prev) "$start" else "$start-$prev")
+            start = cur
+            prev = cur
+        }
+    }
+    ranges.add(if (start == prev) "$start" else "$start-$prev")
+    val noun = when {
+        allSections && sorted.size == 1 -> "section"
+        allSections -> "sections"
+        sorted.size == 1 -> "page"
+        else -> "pages"
+    }
+    return "$noun ${ranges.joinToString(", ")}"
+}
+
 sealed interface SummaryOutcome {
     data class Success(
         val summaryText: String,
@@ -205,7 +241,13 @@ sealed interface SummaryOutcome {
         val ocrNotice: String?,
         val focusSection: String?,
         val pageRange: PageRange?,
-    ) : SummaryOutcome
+        val aiGenerated: Boolean = true,
+        val sourceRangeLabel: String = "",
+        val mode: SummaryMode = if (usedMapReduce) SummaryMode.MAP_REDUCE else SummaryMode.DIRECT,
+    ) : SummaryOutcome {
+        val disclosureLabel: String
+            get() = "AI-generated summary of $sourceRangeLabel, verify important facts"
+    }
 
     data class ExceedsCap(
         val pageCount: Int,
@@ -459,6 +501,9 @@ class DocumentSummarySkill(
                 ocrNotice = if (anyOcr) OCR_VERIFICATION_NOTICE else null,
                 focusSection = focusSection,
                 pageRange = pageRange,
+                aiGenerated = true,
+                sourceRangeLabel = formatSourceRangeLabel(selectedPages),
+                mode = if (usedMapReduce) SummaryMode.MAP_REDUCE else SummaryMode.DIRECT,
             )
         } catch (_: CancellationException) {
             cancelled = true

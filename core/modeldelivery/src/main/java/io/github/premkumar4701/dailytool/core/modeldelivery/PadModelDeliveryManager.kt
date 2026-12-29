@@ -217,7 +217,7 @@ class PadModelDeliveryManager internal constructor(
             onFailure = { err ->
                 val errorCode = (err as? AssetPackException)?.errorCode
                 _state.value = PadDeliveryState.NotAvailable(
-                    reason = "PAD pack unavailable (${err.message ?: err::class.simpleName}). " +
+                    reason = "PAD pack unavailable (${err.message ?: "unknown error"}). " +
                         "Note: Plain APK installs do not include Play Asset Delivery packs; use ./gradlew bundleRelease + bundletool --local-testing.",
                     isNotInstalled = true
                 )
@@ -243,7 +243,7 @@ class PadModelDeliveryManager internal constructor(
             onFailure = { err ->
                 val errorCode = (err as? AssetPackException)?.errorCode
                 _state.value = PadDeliveryState.Error(
-                    message = "Fetch failed: ${err.message ?: err::class.simpleName}",
+                    message = "Fetch failed: ${err.message ?: "unknown error"}",
                     errorCode = errorCode
                 )
             }
@@ -264,7 +264,7 @@ class PadModelDeliveryManager internal constructor(
         }.onFailure { err ->
             val errorCode = (err as? AssetPackException)?.errorCode
             _state.value = PadDeliveryState.Error(
-                message = "Cancel failed: ${err.message ?: err::class.simpleName}",
+                message = "Cancel failed: ${err.message ?: "unknown error"}",
                 errorCode = errorCode
             )
         }

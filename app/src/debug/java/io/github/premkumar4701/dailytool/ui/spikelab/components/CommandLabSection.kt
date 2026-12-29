@@ -291,7 +291,8 @@ fun CommandLabSection(
                 modifier = Modifier.fillMaxWidth()
             ) {
                 val txt = buildString {
-                    appendLine("Summary (${summaryOutput.pageCount}p, ${summaryOutput.chunkCount} chunk(s), ${summaryOutput.elapsedMs}ms, est ${summaryOutput.estimatedSeconds}s):")
+                    appendLine(summaryOutput.disclosureLabel)
+                    appendLine("${summaryOutput.mode.label} | ${summaryOutput.chunkCount} chunk(s) | ${summaryOutput.elapsedMs}ms (est ${summaryOutput.estimatedSeconds}s)")
                     if (summaryOutput.containsOcrText && !summaryOutput.ocrNotice.isNullOrBlank()) {
                         appendLine("⚠ ${summaryOutput.ocrNotice}")
                     }
