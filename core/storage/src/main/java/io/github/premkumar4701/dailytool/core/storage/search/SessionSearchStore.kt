@@ -368,6 +368,55 @@ class SessionSearchStore(
         }
     }
 
+    fun getParagraphCount(docId: String): Int {
+        return try {
+            db.rawQuery("SELECT COUNT(*) FROM paragraphs WHERE doc_id = ?", arrayOf(docId)).use { c ->
+                if (c.moveToFirst()) c.getInt(0) else 0
+            }
+        } catch (_: Throwable) {
+            0
+        }
+    }
+
+    fun getPageParagraphs(docId: String, pageNum: Int): List<DocumentParagraph> =
+        queryParagraphs(
+            "SELECT para_idx, page_num, kind, text, provenance, has_uncertain_amount FROM paragraphs WHERE doc_id = ? AND page_num = ? ORDER BY para_idx",
+            arrayOf(docId, pageNum.toString())
+        )
+
+    fun getAllParagraphs(docId: String): List<DocumentParagraph> =
+        queryParagraphs(
+            "SELECT para_idx, page_num, kind, text, provenance, has_uncertain_amount FROM paragraphs WHERE doc_id = ? ORDER BY para_idx",
+            arrayOf(docId)
+        )
+
+    private fun queryParagraphs(sql: String, args: Array<String>): List<DocumentParagraph> {
+        val out = ArrayList<DocumentParagraph>()
+        return try {
+            db.rawQuery(sql, args).use { c ->
+                while (c.moveToNext()) {
+                    val kindName = c.getString(2)
+                    val kind = if (kindName == PageKind.SECTION.name) PageKind.SECTION else PageKind.PAGE
+                    val provName = c.getString(4)
+                    val prov = if (provName == TextProvenance.OCR.name) TextProvenance.OCR else TextProvenance.DIGITAL
+                    out.add(
+                        DocumentParagraph(
+                            index = c.getInt(0),
+                            pageNum = c.getInt(1),
+                            kind = kind,
+                            text = c.getString(3),
+                            provenance = prov,
+                            hasUncertainAmount = c.getInt(5) != 0,
+                        )
+                    )
+                }
+            }
+            out
+        } catch (_: Throwable) {
+            emptyList()
+        }
+    }
+
     fun getParagraph(docId: String, paragraphIndex: Int): DocumentParagraph? {
         return try {
             db.rawQuery(
