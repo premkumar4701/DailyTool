@@ -264,6 +264,75 @@ class LlmChatSessionTest {
     }
 
     @Test
+    fun `preload warms model once and subsequent send reuses loaded engine`() = runBlocking {
+        val fakeEngine = FakeChatLlmEngine()
+        val session = LlmChatSession(
+            engine = fakeEngine,
+            modelPathProvider = { "/models/qwen.gguf" },
+        )
+
+        assertTrue(session.preload().isSuccess)
+        assertEquals(1, fakeEngine.loadCount)
+        assertEquals(1, fakeEngine.prepareCount)
+
+        session.send("Hello after preload").toList()
+        assertEquals(1, fakeEngine.loadCount)
+    }
+
+    @Test
+    fun `LlamaCppEngine load is idempotent for same path`() = runBlocking {
+        var loadCalls = 0
+        val fakeBackend = object : InferenceEngine {
+            private val _s = MutableStateFlow<InferenceEngine.State>(InferenceEngine.State.Initialized)
+            override val state: StateFlow<InferenceEngine.State> = _s.asStateFlow()
+            override suspend fun loadModel(pathToModel: String) = Unit
+            override suspend fun loadModelWithConfig(
+                pathToModel: String,
+                nCtx: Int,
+                nBatch: Int,
+                temp: Float,
+                grammar: String?,
+                useExtraBufts: Boolean,
+            ) {
+                loadCalls++
+                _s.value = InferenceEngine.State.ModelReady
+            }
+            override suspend fun loadWeightsOnly(pathToModel: String, useExtraBufts: Boolean) = Unit
+            override suspend fun saveSystemPromptState(): Long = 0L
+            override suspend fun restoreSystemPromptState() = Unit
+            override suspend fun getNativeSystemInfo(): String = "fake"
+            override suspend fun recreateContext(nCtx: Int, nBatch: Int, temp: Float, grammar: String?) = Unit
+            override suspend fun freeContextOnly() = Unit
+            override suspend fun clearKvCache(clearData: Boolean) = Unit
+            override suspend fun resetToSystemPrompt() = Unit
+            override suspend fun setSystemPrompt(systemPrompt: String) = Unit
+            override fun sendUserPrompt(message: String, predictLength: Int): Flow<String> = flow {}
+            override suspend fun bench(pp: Int, tg: Int, pl: Int, nr: Int): String = ""
+            override suspend fun verifyPosixMmap(filePath: String): String = "OK"
+            override suspend fun classifyWithGrammar(userPrompt: String, options: List<String>): String = ""
+            override fun cleanUp() { _s.value = InferenceEngine.State.Initialized }
+            override fun destroy() = cleanUp()
+        }
+        val scope = CoroutineScope(SupervisorJob() + Dispatchers.Default)
+        try {
+            val engine = LlamaCppEngine(
+                config = LlmLoadConfig.LOCKED_DEFAULT,
+                inferenceMutex = Mutex(),
+                idleTimeoutMs = 0L,
+                scope = scope,
+                backendFactory = { fakeBackend },
+                fileValidator = { true },
+            )
+            assertTrue(engine.load("/models/qwen.gguf").isSuccess)
+            assertTrue(engine.load("/models/qwen.gguf").isSuccess)
+            assertEquals(1, loadCalls)
+            engine.close()
+        } finally {
+            scope.cancel()
+        }
+    }
+
+    @Test
     fun `chat mode stays loaded in foreground and unloads after background timeout`() = runBlocking {
         val fakeBackend = object : InferenceEngine {
             private val _s = MutableStateFlow<InferenceEngine.State>(InferenceEngine.State.Initialized)

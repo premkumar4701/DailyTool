@@ -5,6 +5,7 @@ import android.net.Uri
 import android.os.Build
 import android.os.Bundle
 import android.provider.OpenableColumns
+import android.util.Log
 import android.widget.Toast
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.setContent
@@ -19,15 +20,20 @@ import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
+import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.lifecycleScope
+import androidx.lifecycle.repeatOnLifecycle
 import io.github.premkumar4701.dailytool.core.designsystem.theme.DailyToolTheme
 import io.github.premkumar4701.dailytool.core.modeldelivery.DefaultModelRepository
 import io.github.premkumar4701.dailytool.core.modeldelivery.ModelDeliveryManager
 import io.github.premkumar4701.dailytool.core.modeldelivery.PadModelDeliveryManager
+import io.github.premkumar4701.dailytool.core.modeldelivery.model.ModelState
 import io.github.premkumar4701.dailytool.core.storage.session.SessionCacheManager
+import io.github.premkumar4701.dailytool.data.preferences.ThemeMode
+import io.github.premkumar4701.dailytool.data.preferences.ThemePreferences
 import io.github.premkumar4701.dailytool.engine.image.ImageSegmenterEngine
 import io.github.premkumar4701.dailytool.engine.image.LiteRtImageSegmenter
-import io.github.premkumar4701.dailytool.core.modeldelivery.model.ModelState
+import io.github.premkumar4701.dailytool.engine.llm.ChatSession
 import io.github.premkumar4701.dailytool.engine.llm.LlamaCppEngine
 import io.github.premkumar4701.dailytool.engine.llm.LlmChatSession
 import io.github.premkumar4701.dailytool.engine.llm.LlmEngine
@@ -39,9 +45,11 @@ import io.github.premkumar4701.dailytool.feature.studio.StudioEffect
 import io.github.premkumar4701.dailytool.feature.studio.StudioEvent
 import io.github.premkumar4701.dailytool.feature.studio.StudioExportFormat
 import io.github.premkumar4701.dailytool.feature.studio.StudioViewModel
-import io.github.premkumar4701.dailytool.ui.ThemePreferences
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.cancel
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.sync.Mutex
 
@@ -51,7 +59,10 @@ class MainActivity : ComponentActivity() {
     // around StudioViewModel dispatches because those engines acquire it themselves (non-reentrant).
     private val sharedInferenceMutex = Mutex()
     private val studioOperationMutex = Mutex()
+    private val cleanupScope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
+
     private lateinit var llmEngine: LlmEngine
+    private lateinit var chatSession: ChatSession
     private lateinit var modelDeliveryManager: ModelDeliveryManager
     private lateinit var modelRepository: DefaultModelRepository
     private lateinit var imageSegmenterEngine: ImageSegmenterEngine
@@ -59,6 +70,7 @@ class MainActivity : ComponentActivity() {
     private lateinit var studioViewModel: StudioViewModel
     private lateinit var themePreferences: ThemePreferences
 
+    private var preloadJob: Job? = null
     private var pendingExportFormat: StudioExportFormat? = null
 
     private val openAttachmentLauncher = registerForActivityResult(
@@ -115,7 +127,7 @@ class MainActivity : ComponentActivity() {
             ingestPort = ingestPort,
         )
         val exportPort = AndroidStudioExportPort(applicationContext, sessionCacheManager)
-        val chatSession = LlmChatSession(
+        chatSession = LlmChatSession(
             engine = llmEngine,
             modelPathProvider = { (modelRepository.state.value as? ModelState.Ready)?.path },
         )
@@ -135,6 +147,18 @@ class MainActivity : ComponentActivity() {
             modelRepository.checkStartupState()
         }
 
+        // Preload the model and warm up the chat session in the background whenever the app
+        // is foregrounded and the model is installed, instead of waiting for the first message.
+        lifecycleScope.launch {
+            repeatOnLifecycle(Lifecycle.State.STARTED) {
+                modelRepository.state.collect { latest ->
+                    if (latest is ModelState.Ready && !chatSession.isModelLoaded) {
+                        scheduleBackgroundPreload()
+                    }
+                }
+            }
+        }
+
         val handledShare = if (savedInstanceState == null) {
             handleIncomingIntent(intent)
         } else {
@@ -151,7 +175,7 @@ class MainActivity : ComponentActivity() {
             val systemDark = isSystemInDarkTheme()
             var themeMode by remember { mutableStateOf(initialThemeMode) }
             val isDarkTheme = themeMode.resolveDarkTheme(systemDark)
-            val updateThemeMode: (io.github.premkumar4701.dailytool.ui.ThemeMode) -> Unit = { mode ->
+            val updateThemeMode: (ThemeMode) -> Unit = { mode ->
                 themeMode = mode
                 themePreferences.save(mode)
             }
@@ -212,15 +236,33 @@ class MainActivity : ComponentActivity() {
 
     override fun onStop() {
         super.onStop()
+        preloadJob?.cancel()
+        preloadJob = null
         llmEngine.onAppBackgrounded()
     }
 
     override fun onDestroy() {
         super.onDestroy()
+        preloadJob?.cancel()
+        preloadJob = null
+        chatSession.stop()
         modelRepository.close()
-        val engineToUnload = llmEngine
-        CoroutineScope(Dispatchers.IO).launch { engineToUnload.unload() }
         imageSegmenterEngine.close()
+        val engineToClose = llmEngine
+        cleanupScope.launch {
+            runCatching { engineToClose.unload() }
+            engineToClose.close()
+            cleanupScope.cancel()
+        }
+    }
+
+    private fun scheduleBackgroundPreload() {
+        if (preloadJob?.isActive == true) return
+        preloadJob = lifecycleScope.launch(Dispatchers.IO) {
+            Log.i(TAG, "Preloading LLM in background")
+            val result = chatSession.preload()
+            Log.i(TAG, "Background preload finished (ok=${result.isSuccess})")
+        }
     }
 
     private fun handleIncomingIntent(intent: Intent?): Boolean {
@@ -280,6 +322,7 @@ class MainActivity : ComponentActivity() {
     }.getOrNull()
 
     companion object {
+        private const val TAG = "MainActivity"
         private const val CONTENT_SCHEME = "content"
     }
 }

@@ -3,8 +3,6 @@ package io.github.premkumar4701.dailytool.engine.llm
 import android.util.Log
 import com.arm.aichat.ContextFullException
 import io.github.premkumar4701.dailytool.engine.llm.model.LlmChatTurnMeta
-import io.github.premkumar4701.dailytool.engine.llm.model.LlmGenerateParams
-import io.github.premkumar4701.dailytool.engine.llm.model.LlmLoadConfig
 import io.github.premkumar4701.dailytool.engine.llm.model.LlmState
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.flow.Flow
@@ -12,78 +10,10 @@ import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.flow
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
 import java.io.FileNotFoundException
-import java.time.LocalDateTime
-import java.time.format.DateTimeFormatter
 import java.util.concurrent.atomic.AtomicBoolean
-
-enum class ChatStopReason {
-    END_OF_TURN,
-    MAX_TOKENS,
-    STOPPED,
-    CONTEXT_FULL,
-    ERROR,
-}
-
-data class ChatTurnStats(
-    val turnNumber: Int,
-    val prefillMs: Long,
-    val firstTokenMs: Long,
-    val totalMs: Long,
-    val generatedTokens: Int,
-    val tokensPerSecond: Float,
-    val stopReason: ChatStopReason,
-    val contextShifted: Boolean,
-    val contextPositionsUsed: Int,
-    val contextCapacity: Int,
-)
-
-data class LlmChatConfig(
-    val maxTokensPerReply: Int = LlmLoadConfig.DEFAULT_CHAT_MAX_TOKENS,
-    val temperature: Float = LlmLoadConfig.DEFAULT_CHAT_TEMPERATURE,
-    val topP: Float = LlmLoadConfig.DEFAULT_CHAT_TOP_P,
-    val topK: Int = LlmLoadConfig.DEFAULT_CHAT_TOP_K,
-    val repeatPenalty: Float = LlmLoadConfig.DEFAULT_CHAT_REPEAT_PENALTY,
-) {
-    fun toGenerateParams(systemPrompt: String? = null): LlmGenerateParams = LlmGenerateParams(
-        maxTokens = maxTokensPerReply,
-        temperature = temperature,
-        topP = topP,
-        topK = topK,
-        repeatPenalty = repeatPenalty,
-        systemPrompt = systemPrompt,
-        grammar = null,
-    )
-}
-
-interface ChatSession {
-    val lastTurnStats: StateFlow<ChatTurnStats?>
-    val isModelLoaded: Boolean
-    val isLoadingModel: StateFlow<Boolean>
-    val canContinue: Boolean
-
-    fun start(systemPrompt: String)
-    fun send(userMessage: String): Flow<String>
-    fun continueGeneration(): Flow<String>
-    fun stop()
-    suspend fun reset()
-}
-
-/**
- * Builds the concise (<150 tokens) system prompt for offline general chat,
- * including the current device date and time.
- */
-object ChatSystemPromptBuilder {
-    private val formatter = DateTimeFormatter.ofPattern("yyyy-MM-dd HH:mm")
-
-    fun build(now: LocalDateTime = LocalDateTime.now()): String =
-        "You are DailyTool, a helpful offline AI assistant running entirely on the user's phone with no internet. " +
-            "Current device time: ${now.format(formatter)}. " +
-            "You cannot browse the web or look up live information (news, weather, prices, scores). " +
-            "Your knowledge may be outdated or wrong—say so when unsure. " +
-            "Reply concisely in the user's language (including Hindi or Hinglish). " +
-            "You cannot see the user's files unless text is provided here, and you never edit files yourself."
-}
 
 /**
  * Stateful in-memory multi-turn chat session layered directly over [LlmEngine].
@@ -100,8 +30,8 @@ class LlmChatSession(
     private val clockMs: () -> Long = { System.currentTimeMillis() },
 ) : ChatSession {
 
+    private val prepareMutex = Mutex()
     private var activeSystemPrompt: String? = null
-    private var preparedForTurn: Boolean = false
     private var turnCount: Int = 0
     private var lastWasTruncated: Boolean = false
     private val stopRequested = AtomicBoolean(false)
@@ -120,10 +50,13 @@ class LlmChatSession(
 
     override fun start(systemPrompt: String) {
         activeSystemPrompt = systemPrompt
-        preparedForTurn = false
         turnCount = 0
         lastWasTruncated = false
         _lastTurnStats.value = null
+    }
+
+    override suspend fun preload(): Result<Unit> = runCatching {
+        ensureReadyAndPrepared()
     }
 
     override fun send(userMessage: String): Flow<String> = flow {
@@ -286,15 +219,16 @@ class LlmChatSession(
     override suspend fun reset() {
         stopRequested.set(true)
         engine.cancelActiveGeneration()
-        engine.resetChatSession()
-        activeSystemPrompt = null
-        preparedForTurn = false
-        turnCount = 0
-        lastWasTruncated = false
-        _lastTurnStats.value = null
+        prepareMutex.withLock {
+            engine.resetChatSession()
+            activeSystemPrompt = null
+            turnCount = 0
+            lastWasTruncated = false
+            _lastTurnStats.value = null
+        }
     }
 
-    private suspend fun ensureReadyAndPrepared() {
+    private suspend fun ensureReadyAndPrepared() = prepareMutex.withLock {
         val currentState = engine.state.value
         if (currentState !is LlmState.Ready) {
             val modelPath = modelPathProvider()
@@ -302,7 +236,6 @@ class LlmChatSession(
             _isLoadingModel.value = true
             try {
                 engine.load(modelPath).getOrThrow()
-                preparedForTurn = false
             } finally {
                 _isLoadingModel.value = false
             }
@@ -311,9 +244,8 @@ class LlmChatSession(
             activeSystemPrompt = it
         }
         // prepareChatSession is idempotent when the chat KV cache is already active;
-        // always calling it ensures recovery if a document summary cleared the context.
+        // calling it ensures recovery if a document summary cleared the context.
         engine.prepareChatSession(sysPrompt, config.toGenerateParams(sysPrompt))
-        preparedForTurn = true
     }
 
     private fun recordStats(

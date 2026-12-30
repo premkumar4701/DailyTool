@@ -14,19 +14,13 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.res.stringResource
 import io.github.premkumar4701.dailytool.core.designsystem.gallery.ComponentGalleryScreen
 import io.github.premkumar4701.dailytool.core.modeldelivery.ModelDeliveryManager
+import io.github.premkumar4701.dailytool.data.preferences.ThemeMode
 import io.github.premkumar4701.dailytool.engine.image.ImageSegmenterEngine
 import io.github.premkumar4701.dailytool.engine.llm.LlmEngine
 import io.github.premkumar4701.dailytool.feature.studio.StudioEvent
 import io.github.premkumar4701.dailytool.feature.studio.StudioUiState
-import io.github.premkumar4701.dailytool.ui.AppShell
-import io.github.premkumar4701.dailytool.ui.ThemeMode
+import io.github.premkumar4701.dailytool.ui.navigation.AppShell
 import io.github.premkumar4701.dailytool.ui.spikelab.SpikeLabScreen
-
-private enum class DebugOverlay {
-    NONE,
-    SPIKE_LAB,
-    GALLERY,
-}
 
 @Composable
 internal fun AppRootContent(

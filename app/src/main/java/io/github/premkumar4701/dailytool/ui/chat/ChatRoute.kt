@@ -1,0 +1,180 @@
+package io.github.premkumar4701.dailytool.ui.chat
+
+import android.graphics.Bitmap
+import android.graphics.BitmapFactory
+import android.widget.Toast
+import androidx.compose.foundation.lazy.rememberLazyListState
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.derivedStateOf
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.produceState
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.saveable.rememberSaveable
+import androidx.compose.runtime.setValue
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.res.stringResource
+import io.github.premkumar4701.dailytool.R
+import io.github.premkumar4701.dailytool.core.storage.session.SessionFileKind
+import io.github.premkumar4701.dailytool.feature.studio.StudioEvent
+import io.github.premkumar4701.dailytool.feature.studio.StudioPhase
+import io.github.premkumar4701.dailytool.feature.studio.StudioUiState
+import io.github.premkumar4701.dailytool.feature.studio.TimelineItem
+import io.github.premkumar4701.dailytool.ui.chat.model.ReportReason
+import io.github.premkumar4701.dailytool.ui.util.buildReportText
+import io.github.premkumar4701.dailytool.ui.util.copyTextToClipboard
+import io.github.premkumar4701.dailytool.ui.util.launchReportEmail
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.withContext
+
+/**
+ * Stateful route wrapper that owns ephemeral UI state, auto-scroll behavior,
+ * downsampled thumbnail decoding, and Android side effects, keeping [ChatScreen] stateless.
+ */
+@Composable
+fun ChatRoute(
+    uiState: StudioUiState,
+    isDarkTheme: Boolean,
+    onToggleTheme: () -> Unit,
+    onOpenSettings: () -> Unit,
+    onEvent: (StudioEvent) -> Unit,
+    modifier: Modifier = Modifier,
+    debugOverflowItems: @Composable ((dismissMenu: () -> Unit) -> Unit)? = null,
+) {
+    val context = LocalContext.current
+    var composerText by rememberSaveable { mutableStateOf("") }
+    var menuExpanded by remember { mutableStateOf(false) }
+    var reportingReplyText by remember { mutableStateOf<String?>(null) }
+    var selectedReportReason by remember { mutableStateOf(ReportReason.INACCURATE) }
+    var reportNote by remember { mutableStateOf("") }
+
+    val passwordPrompt = uiState.pendingPasswordPrompt
+    var passwordInput by remember(passwordPrompt?.fileName, passwordPrompt?.isWrongPassword) {
+        mutableStateOf("")
+    }
+
+    val listState = rememberLazyListState()
+    val processing = uiState.phase as? StudioPhase.Processing
+    val totalItemCount = uiState.timeline.size + if (processing != null) 1 else 0
+    val streamingTailLength = (uiState.timeline.lastOrNull() as? TimelineItem.AssistantMessage)
+        ?.takeIf { it.isStreaming }
+        ?.text
+        ?.length
+        ?: 0
+
+    // Auto-scroll when the user sends a message or stays near the bottom of the timeline.
+    val isNearBottom by remember {
+        derivedStateOf {
+            val layoutInfo = listState.layoutInfo
+            val lastVisible = layoutInfo.visibleItemsInfo.lastOrNull()?.index ?: 0
+            layoutInfo.totalItemsCount <= 1 || lastVisible >= layoutInfo.totalItemsCount - 2
+        }
+    }
+    var pendingForceScroll by remember { mutableStateOf(false) }
+
+    LaunchedEffect(totalItemCount) {
+        if (totalItemCount > 0 && (pendingForceScroll || isNearBottom || totalItemCount <= 2)) {
+            pendingForceScroll = false
+            listState.animateScrollToItem(totalItemCount - 1)
+        }
+    }
+
+    LaunchedEffect(streamingTailLength) {
+        if (streamingTailLength > 0 && totalItemCount > 0 && isNearBottom) {
+            listState.scrollToItem(totalItemCount - 1)
+        }
+    }
+
+    val activeFile = uiState.activeFile
+    val activeFileThumbnail by produceState<Bitmap?>(
+        initialValue = null,
+        key1 = activeFile?.thumbnailPath,
+        key2 = activeFile?.fileKind,
+    ) {
+        value = if (activeFile?.fileKind == SessionFileKind.IMAGE) {
+            decodeThumbnailDownsampled(activeFile.thumbnailPath, targetPx = 144)
+        } else {
+            null
+        }
+    }
+
+    val emailSubject = stringResource(R.string.chat_report_email_subject)
+    val selectedReasonLabel = stringResource(selectedReportReason.labelRes)
+
+    ChatScreen(
+        uiState = uiState,
+        composerText = composerText,
+        menuExpanded = menuExpanded,
+        activeFileThumbnail = activeFileThumbnail,
+        isDarkTheme = isDarkTheme,
+        passwordInput = passwordInput,
+        showReportDialog = reportingReplyText != null,
+        selectedReportReason = selectedReportReason,
+        reportNote = reportNote,
+        onComposerTextChange = { composerText = it },
+        onMenuExpandedChange = { menuExpanded = it },
+        onToggleTheme = onToggleTheme,
+        onOpenSettings = onOpenSettings,
+        onSendClick = {
+            val trimmed = composerText.trim()
+            if (trimmed.isNotEmpty()) {
+                composerText = ""
+                pendingForceScroll = true
+                onEvent(StudioEvent.SendCommand(trimmed))
+            }
+        },
+        onExampleClick = { example -> composerText = example },
+        onCopyReply = { text ->
+            copyTextToClipboard(context, "DailyTool reply", text)
+            Toast.makeText(context, R.string.chat_copied_toast, Toast.LENGTH_SHORT).show()
+        },
+        onOpenReportDialog = { replyText ->
+            selectedReportReason = ReportReason.INACCURATE
+            reportNote = ""
+            reportingReplyText = replyText
+        },
+        onDismissReportDialog = { reportingReplyText = null },
+        onReportReasonSelected = { selectedReportReason = it },
+        onReportNoteChange = { reportNote = it },
+        onCopyReport = {
+            val reply = reportingReplyText ?: return@ChatScreen
+            val body = buildReportText(selectedReasonLabel, reportNote, reply)
+            copyTextToClipboard(context, "DailyTool report", body)
+            Toast.makeText(context, R.string.chat_report_copied, Toast.LENGTH_SHORT).show()
+            reportingReplyText = null
+        },
+        onSendReportEmail = {
+            val reply = reportingReplyText ?: return@ChatScreen
+            val body = buildReportText(selectedReasonLabel, reportNote, reply)
+            val launched = launchReportEmail(context, emailSubject, body)
+            if (!launched) {
+                Toast.makeText(context, R.string.chat_report_no_email, Toast.LENGTH_SHORT).show()
+            }
+            reportingReplyText = null
+        },
+        onPasswordInputChange = { passwordInput = it },
+        onEvent = onEvent,
+        modifier = modifier,
+        listState = listState,
+        debugOverflowItems = debugOverflowItems,
+    )
+}
+
+private suspend fun decodeThumbnailDownsampled(path: String?, targetPx: Int): Bitmap? =
+    withContext(Dispatchers.IO) {
+        if (path.isNullOrBlank()) return@withContext null
+        runCatching {
+            val bounds = BitmapFactory.Options().apply { inJustDecodeBounds = true }
+            BitmapFactory.decodeFile(path, bounds)
+            var sampleSize = 1
+            while (bounds.outWidth / (sampleSize * 2) >= targetPx &&
+                bounds.outHeight / (sampleSize * 2) >= targetPx
+            ) {
+                sampleSize *= 2
+            }
+            val decodeOpts = BitmapFactory.Options().apply { inSampleSize = sampleSize }
+            BitmapFactory.decodeFile(path, decodeOpts)
+        }.getOrNull()
+    }

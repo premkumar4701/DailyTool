@@ -13,6 +13,7 @@ import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.cancel
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -35,6 +36,7 @@ class LlamaCppEngine internal constructor(
     private val inferenceMutex: Mutex,
     private val idleTimeoutMs: Long,
     private val scope: CoroutineScope,
+    private val ownsScope: Boolean = false,
     private val backendFactory: () -> InferenceEngine,
     private val fileValidator: (String) -> Boolean
 ) : LlmEngine {
@@ -44,12 +46,13 @@ class LlamaCppEngine internal constructor(
         config: LlmLoadConfig = LlmLoadConfig.LOCKED_DEFAULT,
         inferenceMutex: Mutex = Mutex(),
         idleTimeoutMs: Long = LlmLoadConfig.DEFAULT_IDLE_TIMEOUT_MS,
-        scope: CoroutineScope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
+        scope: CoroutineScope? = null
     ) : this(
         config = config,
         inferenceMutex = inferenceMutex,
         idleTimeoutMs = idleTimeoutMs,
-        scope = scope,
+        scope = scope ?: CoroutineScope(SupervisorJob() + Dispatchers.IO),
+        ownsScope = scope == null,
         backendFactory = { AiChat.getInferenceEngine(context.applicationContext) },
         fileValidator = { path ->
             val file = File(path)
@@ -78,6 +81,9 @@ class LlamaCppEngine internal constructor(
 
     override suspend fun load(modelPath: String): Result<Unit> = inferenceMutex.withLock {
         cancelIdleTimer()
+        if (_state.value is LlmState.Ready && lastModelPath == modelPath) {
+            return@withLock Result.success(Unit)
+        }
         loadLocked(modelPath)
     }
 
@@ -281,6 +287,14 @@ class LlamaCppEngine internal constructor(
         appInBackground = false
         if (chatModeActive) {
             cancelIdleTimer()
+        }
+    }
+
+    override fun close() {
+        cancelIdleTimer()
+        backend?.requestCancelGeneration()
+        if (ownsScope) {
+            scope.cancel()
         }
     }
 

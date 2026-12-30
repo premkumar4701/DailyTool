@@ -48,4 +48,6 @@ interface LlmEngine {
     fun onAppBackgrounded() {}
 
     fun onAppForegrounded() {}
+
+    fun close() {}
 }
