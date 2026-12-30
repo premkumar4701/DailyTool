@@ -8,6 +8,52 @@ import io.github.premkumar4701.dailytool.domain.skills.registry.dispatch.SkillNo
 import io.github.premkumar4701.dailytool.domain.skills.registry.model.SearchMode
 import io.github.premkumar4701.dailytool.domain.skills.registry.router.RoutingResult
 
+/**
+ * Supported MIME types for the single SAF attachment picker and external share/view intents.
+ */
+val STUDIO_SUPPORTED_MIME_TYPES: List<String> = listOf(
+    "image/*",
+    "application/pdf",
+    "application/vnd.openxmlformats-officedocument.wordprocessingml.document",
+    "text/plain",
+    "text/markdown",
+)
+
+private val IMAGE_EXTENSIONS = setOf("jpg", "jpeg", "png", "webp", "heic", "heif", "bmp", "gif")
+private val DOCUMENT_EXTENSIONS = setOf("pdf", "docx", "txt", "md", "markdown")
+
+/**
+ * Detects whether an attached file is a photo or document strictly from its MIME type
+ * (falling back to filename extension when the provider reports a generic MIME type).
+ */
+fun resolveSessionFileKind(
+    mimeType: String?,
+    displayNameOrUri: String? = null,
+): SessionFileKind? {
+    val normalizedMime = mimeType?.trim()?.lowercase()?.substringBefore(';')
+    if (!normalizedMime.isNullOrEmpty()) {
+        when {
+            normalizedMime.startsWith("image/") -> return SessionFileKind.IMAGE
+            normalizedMime == "application/pdf" ||
+                normalizedMime == "application/vnd.openxmlformats-officedocument.wordprocessingml.document" ||
+                normalizedMime == "text/plain" ||
+                normalizedMime == "text/markdown" ||
+                normalizedMime == "text/x-markdown" -> return SessionFileKind.DOCUMENT
+        }
+    }
+    val ext = displayNameOrUri
+        ?.substringAfterLast('/')
+        ?.substringBefore('?')
+        ?.substringAfterLast('.', "")
+        ?.lowercase()
+        .orEmpty()
+    return when {
+        ext in IMAGE_EXTENSIONS -> SessionFileKind.IMAGE
+        ext in DOCUMENT_EXTENSIONS -> SessionFileKind.DOCUMENT
+        else -> null
+    }
+}
+
 data class ActiveFileInfo(
     val sessionId: String,
     val displayName: String,
@@ -22,6 +68,13 @@ data class ActiveFileInfo(
     val containsOcrText: Boolean = false,
     val imageWidthPx: Int? = null,
     val imageHeightPx: Int? = null,
+)
+
+data class PendingFileReplacement(
+    val uriString: String,
+    val fileKind: SessionFileKind,
+    val displayName: String? = null,
+    val mimeType: String? = null,
 )
 
 enum class StudioExportFormat(val extension: String, val mimeType: String) {
@@ -121,12 +174,28 @@ sealed interface TimelineItem {
     data class UserMessage(
         override val id: String,
         val text: String,
+        val attachmentName: String? = null,
+        val attachmentKind: SessionFileKind? = null,
+        val attachmentSizeBytes: Long? = null,
     ) : TimelineItem
 
     data class AssistantMessage(
         override val id: String,
         val text: String,
         val notices: List<SkillNotice> = emptyList(),
+    ) : TimelineItem
+
+    data class AttachRequiredCard(
+        override val id: String,
+        val message: String,
+        val pendingCommand: String? = null,
+    ) : TimelineItem
+
+    data class ModelSetupCard(
+        override val id: String,
+        val modelState: ModelState,
+        val message: String,
+        val canImport: Boolean = true,
     ) : TimelineItem
 
     data class ImageResultCard(
@@ -198,19 +267,30 @@ data class StudioUiState(
     val canRedo: Boolean = false,
     val hasUnsavedEdits: Boolean = false,
     val pendingDiscardConfirmation: Boolean = false,
+    val pendingNewChatConfirmation: PendingFileReplacement? = null,
     val pendingPasswordPrompt: PasswordPromptState? = null,
     val pendingLargeFillConfirmation: LargeFillConfirmationState? = null,
     val pendingModelSetupPrompt: Boolean = false,
 )
 
 sealed interface StudioEvent {
+    data object PickAnyFile : StudioEvent
+
     data class PickFile(val fileKind: SessionFileKind) : StudioEvent
 
     data class FileSelected(
         val uriString: String,
-        val fileKind: SessionFileKind,
+        val fileKind: SessionFileKind? = null,
         val displayName: String? = null,
+        val mimeType: String? = null,
+        val fromExternalIntent: Boolean = false,
     ) : StudioEvent
+
+    data object ConfirmReplaceFile : StudioEvent
+
+    data object DismissReplaceFile : StudioEvent
+
+    data object RemoveAttachment : StudioEvent
 
     data class SendCommand(val text: String) : StudioEvent
 
@@ -247,13 +327,20 @@ sealed interface StudioEvent {
 
     data object OpenModelSetup : StudioEvent
 
+    data object ImportModel : StudioEvent
+
+    data object RetryModelDownload : StudioEvent
+
     data object Retry : StudioEvent
 
     data object RestoreLastSession : StudioEvent
 }
 
 sealed interface StudioEffect {
-    data class OpenFilePicker(val fileKind: SessionFileKind) : StudioEffect
+    data class OpenFilePicker(
+        val fileKind: SessionFileKind? = null,
+        val mimeTypes: List<String> = STUDIO_SUPPORTED_MIME_TYPES,
+    ) : StudioEffect
 
     data class OpenSaveAs(
         val suggestedFileName: String,
@@ -273,4 +360,8 @@ sealed interface StudioEffect {
     ) : StudioEffect
 
     data object NavigateToSetup : StudioEffect
+
+    data object OpenModelImporter : StudioEffect
+
+    data object TriggerModelDownload : StudioEffect
 }

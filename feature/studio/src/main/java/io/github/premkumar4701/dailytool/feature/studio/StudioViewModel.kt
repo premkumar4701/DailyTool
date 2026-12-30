@@ -39,7 +39,9 @@ import kotlin.math.abs
  * Unified MVI state machine for the DailyTool Studio.
  * Coordinates [StudioSessionPort] (SessionCacheManager), [StudioDocumentIngestPort]
  * (DocumentIngestor), [SkillPreRouter], [StudioSkillDispatchPort] (createSkillDispatcher),
- * [ModelState] (ModelRepository), [PatchSession], and [StudioExportPort] under a shared [Mutex].
+ * [ModelState] (ModelRepository), [PatchSession], and [StudioExportPort] under an
+ * orchestration [Mutex] (must be distinct from the inner engine inference mutex used by
+ * `LlamaCppEngine` / `LiteRtImageSegmenter`, since `Mutex` is non-reentrant).
  */
 class StudioViewModel(
     private val sessionPort: StudioSessionPort,
@@ -63,6 +65,7 @@ class StudioViewModel(
     private var patchSession: PatchSession? = null
     private var lastIngestUri: String? = null
     private var lastIngestFileKind: SessionFileKind? = null
+    private var pendingCommandAfterAttach: String? = null
 
     private val _uiState = MutableStateFlow(
         StudioUiState(modelState = modelStateFlow.value)
@@ -75,7 +78,22 @@ class StudioViewModel(
     init {
         modelObserverJob = scope.launch {
             modelStateFlow.collect { latest ->
-                _uiState.update { it.copy(modelState = latest) }
+                _uiState.update { state ->
+                    val updatedTimeline = state.timeline.map { item ->
+                        if (item is TimelineItem.ModelSetupCard) {
+                            item.copy(
+                                modelState = latest,
+                                message = modelStatusMessage(latest),
+                            )
+                        } else {
+                            item
+                        }
+                    }
+                    state.copy(
+                        modelState = latest,
+                        timeline = updatedTimeline,
+                    )
+                }
             }
         }
     }
@@ -92,10 +110,33 @@ class StudioViewModel(
 
     fun onEvent(event: StudioEvent) {
         when (event) {
+            StudioEvent.PickAnyFile -> {
+                _effects.tryEmit(StudioEffect.OpenFilePicker(fileKind = null, mimeTypes = STUDIO_SUPPORTED_MIME_TYPES))
+            }
             is StudioEvent.PickFile -> {
-                _effects.tryEmit(StudioEffect.OpenFilePicker(event.fileKind))
+                val mimes = if (event.fileKind == SessionFileKind.IMAGE) {
+                    listOf("image/*")
+                } else {
+                    STUDIO_SUPPORTED_MIME_TYPES.filterNot { it == "image/*" }
+                }
+                _effects.tryEmit(StudioEffect.OpenFilePicker(fileKind = event.fileKind, mimeTypes = mimes))
             }
             is StudioEvent.FileSelected -> handleFileSelected(event)
+            StudioEvent.ConfirmReplaceFile -> {
+                val pending = _uiState.value.pendingNewChatConfirmation ?: return
+                _uiState.update { it.copy(pendingNewChatConfirmation = null) }
+                closeCurrentSessionInternal()
+                stageSelectedFile(
+                    uriString = pending.uriString,
+                    fileKind = pending.fileKind,
+                    displayName = pending.displayName,
+                    fromExternalIntent = false,
+                )
+            }
+            StudioEvent.DismissReplaceFile -> {
+                _uiState.update { it.copy(pendingNewChatConfirmation = null) }
+            }
+            StudioEvent.RemoveAttachment -> handleCloseSession(forceDiscard = false)
             is StudioEvent.SendCommand -> handleSendCommand(event.text)
             is StudioEvent.TapChip -> handleSendCommand(event.chip.commandText)
             StudioEvent.Accept -> handleAccept()
@@ -132,30 +173,85 @@ class StudioViewModel(
                 _uiState.update { it.copy(pendingModelSetupPrompt = false) }
                 _effects.tryEmit(StudioEffect.NavigateToSetup)
             }
+            StudioEvent.ImportModel -> {
+                _effects.tryEmit(StudioEffect.OpenModelImporter)
+            }
+            StudioEvent.RetryModelDownload -> {
+                _effects.tryEmit(StudioEffect.TriggerModelDownload)
+            }
             StudioEvent.Retry -> handleRetry()
             StudioEvent.RestoreLastSession -> handleRestoreLastSession()
         }
     }
 
     private fun handleFileSelected(event: StudioEvent.FileSelected) {
+        val resolvedKind = event.fileKind
+            ?: resolveSessionFileKind(event.mimeType, event.displayName ?: event.uriString)
+        if (resolvedKind == null) {
+            appendTimeline(
+                TimelineItem.UnsupportedCard(
+                    id = newId("unsupported_file"),
+                    query = event.displayName ?: event.uriString.substringAfterLast('/'),
+                    reason = "That file type is not supported yet. Choose an image, PDF, DOCX, TXT, or MD file.",
+                    alternatives = emptyList(),
+                )
+            )
+            return
+        }
+
+        // Single-file session guard: ask "Start a new chat?" before replacing unsaved edits.
+        if (currentSnapshot != null && _uiState.value.hasUnsavedEdits) {
+            _uiState.update {
+                it.copy(
+                    pendingNewChatConfirmation = PendingFileReplacement(
+                        uriString = event.uriString,
+                        fileKind = resolvedKind,
+                        displayName = event.displayName,
+                        mimeType = event.mimeType,
+                    )
+                )
+            }
+            return
+        }
+
+        if (currentSnapshot != null) {
+            closeCurrentSessionInternal(clearTimeline = event.fromExternalIntent)
+        }
+
+        stageSelectedFile(
+            uriString = event.uriString,
+            fileKind = resolvedKind,
+            displayName = event.displayName,
+            fromExternalIntent = event.fromExternalIntent,
+        )
+    }
+
+    private fun stageSelectedFile(
+        uriString: String,
+        fileKind: SessionFileKind,
+        displayName: String?,
+        fromExternalIntent: Boolean,
+    ) {
         activeJob?.cancel()
         cancelFlag.set(false)
-        lastIngestUri = event.uriString
-        lastIngestFileKind = event.fileKind
+        lastIngestUri = uriString
+        lastIngestFileKind = fileKind
+        val keepTimelineForPendingCommand = !fromExternalIntent && pendingCommandAfterAttach != null
 
         _uiState.update {
             it.copy(
-                phase = StudioPhase.Staging(event.fileKind, event.displayName),
+                phase = StudioPhase.Staging(fileKind, displayName),
                 pendingDiscardConfirmation = false,
+                pendingNewChatConfirmation = null,
                 pendingPasswordPrompt = null,
                 pendingLargeFillConfirmation = null,
                 pendingModelSetupPrompt = false,
-                timeline = emptyList(),
+                timeline = if (keepTimelineForPendingCommand) it.timeline else emptyList(),
             )
         }
 
         activeJob = scope.launch(ioDispatcher) {
-            when (val stage = sessionPort.startSessionFromUri(event.uriString, event.fileKind)) {
+            when (val stage = sessionPort.startSessionFromUri(uriString, fileKind)) {
                 is StageResult.Failure -> {
                     _uiState.update {
                         it.copy(
@@ -163,7 +259,12 @@ class StudioViewModel(
                                 fileInfo = null,
                                 message = stage.reason.message,
                                 recoveryAction = StudioErrorRecovery.PICK_ANOTHER_FILE,
-                                retryEvent = event,
+                                retryEvent = StudioEvent.FileSelected(
+                                    uriString = uriString,
+                                    fileKind = fileKind,
+                                    displayName = displayName,
+                                    fromExternalIntent = fromExternalIntent,
+                                ),
                             )
                         )
                     }
@@ -193,12 +294,23 @@ class StudioViewModel(
                     if (snapshot.fileKind == SessionFileKind.DOCUMENT) {
                         ingestActiveDocument(snapshot = snapshot, info = info, password = null)
                     } else {
-                        appendTimeline(
-                            TimelineItem.AssistantMessage(
-                                id = newId("msg"),
-                                text = "Photo ready: ${info.displayName}. What would you like to do?",
+                        val queued = pendingCommandAfterAttach
+                        pendingCommandAfterAttach = null
+                        if (queued != null) {
+                            handleSendCommand(queued, appendUserBubble = false)
+                        } else {
+                            val greeting = if (fromExternalIntent) {
+                                "Photo attached: ${info.displayName}. What would you like to do?"
+                            } else {
+                                "Photo ready: ${info.displayName}. What would you like to do?"
+                            }
+                            appendTimeline(
+                                TimelineItem.AssistantMessage(
+                                    id = newId("msg"),
+                                    text = greeting,
+                                )
                             )
-                        )
+                        }
                     }
                 }
             }
@@ -284,13 +396,19 @@ class StudioViewModel(
                         pendingPasswordPrompt = null,
                     )
                 }
-                appendTimeline(
-                    TimelineItem.AssistantMessage(
-                        id = newId("msg"),
-                        text = "Document ready: ${updatedInfo.displayName} (${outcome.info.unitCount} ${outcome.info.unitLabel}).",
-                        notices = notices,
+                val queued = pendingCommandAfterAttach
+                pendingCommandAfterAttach = null
+                if (queued != null) {
+                    handleSendCommand(queued, appendUserBubble = false)
+                } else {
+                    appendTimeline(
+                        TimelineItem.AssistantMessage(
+                            id = newId("msg"),
+                            text = "Document ready: ${updatedInfo.displayName} (${outcome.info.unitCount} ${outcome.info.unitLabel}).",
+                            notices = notices,
+                        )
                     )
-                )
+                }
             }
             is DocumentIngestResult.PasswordRequired -> {
                 _uiState.update {
@@ -371,16 +489,36 @@ class StudioViewModel(
         }
     }
 
-    private fun handleSendCommand(rawText: String) {
+    private fun handleSendCommand(rawText: String, appendUserBubble: Boolean = true) {
         val text = rawText.trim()
         if (text.isEmpty()) return
         val info = _uiState.value.activeFile
         if (info == null) {
-            _effects.tryEmit(StudioEffect.ShowMessage("Select a photo or document first."))
+            if (appendUserBubble) {
+                appendTimeline(TimelineItem.UserMessage(id = newId("user"), text = text))
+            }
+            pendingCommandAfterAttach = text
+            appendTimeline(
+                TimelineItem.AttachRequiredCard(
+                    id = newId("attach"),
+                    message = "Attach a photo or document first, and I'll run this right away.",
+                    pendingCommand = text,
+                )
+            )
             return
         }
 
-        appendTimeline(TimelineItem.UserMessage(id = newId("user"), text = text))
+        if (appendUserBubble) {
+            appendTimeline(
+                TimelineItem.UserMessage(
+                    id = newId("user"),
+                    text = text,
+                    attachmentName = info.displayName,
+                    attachmentKind = info.fileKind,
+                    attachmentSizeBytes = info.sizeBytes,
+                )
+            )
+        }
 
         val fileKind = if (info.fileKind == SessionFileKind.IMAGE) FileKind.IMAGE else FileKind.DOCUMENT
         when (val routing = SkillPreRouter.route(text, fileKind)) {
@@ -432,27 +570,23 @@ class StudioViewModel(
             }
             is RoutingResult.Dispatch -> {
                 // Pre-flight 1: summarize requires the local LLM model to be Ready.
+                // Show an in-chat ModelSetupCard instead of blocking the session or opening Setup.
                 if (routing.skillId == SkillRegistry.ID_SUMMARIZE_DOCUMENT &&
                     _uiState.value.modelState !is ModelState.Ready
                 ) {
-                    val msg = "Download or import the AI model to summarize documents. Image edits and document search still work offline."
+                    val state = _uiState.value.modelState
                     _uiState.update {
                         it.copy(
                             pendingModelSetupPrompt = true,
-                            phase = StudioPhase.Error(
-                                fileInfo = info,
-                                message = msg,
-                                recoveryAction = StudioErrorRecovery.OPEN_SETUP,
-                                retryEvent = StudioEvent.SendCommand(text),
-                            ),
+                            phase = StudioPhase.Ready(info),
                         )
                     }
                     appendTimeline(
-                        TimelineItem.ErrorCard(
-                            id = newId("err"),
-                            message = msg,
-                            recoveryAction = StudioErrorRecovery.OPEN_SETUP,
-                            canRetry = true,
+                        TimelineItem.ModelSetupCard(
+                            id = newId("model_setup"),
+                            modelState = state,
+                            message = modelStatusMessage(state),
+                            canImport = state !is ModelState.Importing && state !is ModelState.Verifying,
                         )
                     )
                     return
@@ -631,23 +765,19 @@ class StudioViewModel(
                     _uiState.update { it.copy(phase = StudioPhase.Ready(info)) }
                 }
                 is StudioDispatchOutcome.ModelMissing -> {
+                    val state = _uiState.value.modelState
                     _uiState.update {
                         it.copy(
                             pendingModelSetupPrompt = true,
-                            phase = StudioPhase.Error(
-                                fileInfo = info,
-                                message = outcome.message,
-                                recoveryAction = StudioErrorRecovery.OPEN_SETUP,
-                                retryEvent = StudioEvent.SendCommand(commandText),
-                            ),
+                            phase = StudioPhase.Ready(info),
                         )
                     }
                     appendTimeline(
-                        TimelineItem.ErrorCard(
-                            id = newId("err"),
+                        TimelineItem.ModelSetupCard(
+                            id = newId("model_setup"),
+                            modelState = state,
                             message = outcome.message,
-                            recoveryAction = StudioErrorRecovery.OPEN_SETUP,
-                            canRetry = true,
+                            canImport = state !is ModelState.Importing && state !is ModelState.Verifying,
                         )
                     )
                 }
@@ -856,6 +986,10 @@ class StudioViewModel(
             _uiState.update { it.copy(pendingDiscardConfirmation = true) }
             return
         }
+        closeCurrentSessionInternal(clearTimeline = true)
+    }
+
+    private fun closeCurrentSessionInternal(clearTimeline: Boolean = true) {
         cancelFlag.set(true)
         activeJob?.cancel()
         activeJob = null
@@ -867,9 +1001,35 @@ class StudioViewModel(
         }
         currentSnapshot = null
         patchSession = null
-        _uiState.update {
-            StudioUiState(modelState = it.modelState)
+        if (clearTimeline) {
+            pendingCommandAfterAttach = null
         }
+        _uiState.update { current ->
+            if (clearTimeline) {
+                StudioUiState(modelState = current.modelState)
+            } else {
+                current.copy(
+                    activeFile = null,
+                    phase = StudioPhase.NoFile,
+                    canUndo = false,
+                    canRedo = false,
+                    hasUnsavedEdits = false,
+                    pendingDiscardConfirmation = false,
+                    pendingPasswordPrompt = null,
+                    pendingLargeFillConfirmation = null,
+                )
+            }
+        }
+    }
+
+    private fun modelStatusMessage(state: ModelState): String = when (state) {
+        is ModelState.Ready -> "AI model is ready. You can ask to summarize again."
+        ModelState.NotInstalled -> "Summarizing needs the offline AI model. You can import a GGUF file or keep using search and photo edits."
+        is ModelState.Downloading -> "Downloading AI model (${(state.progress * 100).toInt()}%)…"
+        is ModelState.AwaitingUserConfirmation -> state.message
+        is ModelState.Importing -> "Importing AI model (${(state.progress * 100).toInt()}%)…"
+        is ModelState.Verifying -> state.message
+        is ModelState.Error -> "AI model unavailable: ${state.message}"
     }
 
     private fun handleRetry() {

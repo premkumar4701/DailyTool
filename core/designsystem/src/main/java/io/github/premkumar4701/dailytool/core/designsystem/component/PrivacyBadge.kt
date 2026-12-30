@@ -23,15 +23,20 @@ import io.github.premkumar4701.dailytool.core.designsystem.R
 import io.github.premkumar4701.dailytool.core.designsystem.theme.DailyToolTheme
 
 /**
- * Prominent offline privacy indicator ("Works offline, no internet permission").
+ * Offline privacy indicator: full banner text by default ("Works offline, no internet permission")
+ * or compact pill ("Offline") for tight spaces such as top app bars.
  */
 @Composable
 fun PrivacyBadge(
     modifier: Modifier = Modifier,
+    compact: Boolean = false,
 ) {
     val spacing = DailyToolTheme.spacing
     val colors = DailyToolTheme.colors
     val accessibilityText = stringResource(R.string.ds_privacy_badge_cd)
+    val label = stringResource(
+        if (compact) R.string.ds_privacy_badge_compact else R.string.ds_privacy_badge
+    )
 
     Surface(
         modifier = modifier.semantics(mergeDescendants = true) {
@@ -43,21 +48,25 @@ fun PrivacyBadge(
     ) {
         Row(
             modifier = Modifier.padding(
-                horizontal = spacing.md,
-                vertical = spacing.xs + spacing.xxs,
+                horizontal = if (compact) spacing.sm else spacing.md,
+                vertical = if (compact) spacing.xs else spacing.xs + spacing.xxs,
             ),
             verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.spacedBy(spacing.xs + spacing.xxs),
+            horizontalArrangement = Arrangement.spacedBy(spacing.xs),
         ) {
             Icon(
                 painter = painterResource(R.drawable.ic_ds_shield),
                 contentDescription = null,
                 tint = colors.privacyIcon,
-                modifier = Modifier.size(16.dp),
+                modifier = Modifier.size(if (compact) 14.dp else 16.dp),
             )
             Text(
-                text = stringResource(R.string.ds_privacy_badge),
-                style = MaterialTheme.typography.labelMedium,
+                text = label,
+                style = if (compact) {
+                    MaterialTheme.typography.labelSmall
+                } else {
+                    MaterialTheme.typography.labelMedium
+                },
             )
         }
     }
@@ -69,7 +78,14 @@ fun PrivacyBadge(
 private fun PrivacyBadgePreview() {
     DailyToolTheme {
         Surface {
-            PrivacyBadge(modifier = Modifier.padding(16.dp))
+            Row(
+                modifier = Modifier.padding(16.dp),
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                PrivacyBadge()
+                PrivacyBadge(compact = true)
+            }
         }
     }
 }

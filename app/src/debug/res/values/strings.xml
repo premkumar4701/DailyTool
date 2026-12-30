@@ -1,6 +1,5 @@
 <resources>
-    <string name="debug_section_title">Developer tools</string>
-    <string name="debug_open_spike_lab">Open Spike Lab</string>
-    <string name="debug_open_gallery">Open Component gallery</string>
-    <string name="debug_toggle_theme">Switch light / dark preview</string>
+    <string name="debug_menu_spike_lab">Spike Lab</string>
+    <string name="debug_menu_gallery">Component gallery</string>
+    <string name="debug_menu_toggle_theme">Switch light / dark theme</string>
 </resources>

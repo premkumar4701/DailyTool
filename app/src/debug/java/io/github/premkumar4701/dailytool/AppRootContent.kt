@@ -2,16 +2,9 @@ package io.github.premkumar4701.dailytool
 
 import androidx.activity.compose.BackHandler
 import androidx.compose.foundation.isSystemInDarkTheme
-import androidx.compose.foundation.layout.Arrangement
-import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.fillMaxSize
-import androidx.compose.foundation.layout.fillMaxWidth
-import androidx.compose.foundation.layout.heightIn
-import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.systemBarsPadding
-import androidx.compose.material3.HorizontalDivider
-import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.OutlinedButton
+import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
@@ -25,6 +18,8 @@ import io.github.premkumar4701.dailytool.core.designsystem.theme.DailyToolTheme
 import io.github.premkumar4701.dailytool.core.modeldelivery.ModelDeliveryManager
 import io.github.premkumar4701.dailytool.engine.image.ImageSegmenterEngine
 import io.github.premkumar4701.dailytool.engine.llm.LlmEngine
+import io.github.premkumar4701.dailytool.feature.studio.StudioEvent
+import io.github.premkumar4701.dailytool.feature.studio.StudioUiState
 import io.github.premkumar4701.dailytool.ui.AppShell
 import io.github.premkumar4701.dailytool.ui.spikelab.SpikeLabScreen
 
@@ -36,6 +31,8 @@ private enum class DebugOverlay {
 
 @Composable
 internal fun AppRootContent(
+    uiState: StudioUiState,
+    onEvent: (StudioEvent) -> Unit,
     llmEngine: LlmEngine,
     modelDeliveryManager: ModelDeliveryManager,
     imageSegmenterEngine: ImageSegmenterEngine,
@@ -52,44 +49,31 @@ internal fun AppRootContent(
     DailyToolTheme(darkTheme = overrideDark ?: systemDark) {
         when (debugOverlay) {
             DebugOverlay.NONE -> AppShell(
+                uiState = uiState,
+                onEvent = onEvent,
                 modifier = modifier,
-                homeDebugFooter = { _ ->
-                    val spacing = DailyToolTheme.spacing
-                    Column(
-                        modifier = Modifier.fillMaxWidth(),
-                        verticalArrangement = Arrangement.spacedBy(spacing.sm),
-                    ) {
-                        HorizontalDivider(modifier = Modifier.padding(vertical = spacing.xs))
-                        Text(
-                            text = stringResource(R.string.debug_section_title),
-                            style = MaterialTheme.typography.titleSmall,
-                            color = MaterialTheme.colorScheme.primary,
-                        )
-                        OutlinedButton(
-                            onClick = { debugOverlay = DebugOverlay.SPIKE_LAB },
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .heightIn(min = spacing.minTouchTarget),
-                        ) {
-                            Text(text = stringResource(R.string.debug_open_spike_lab))
-                        }
-                        OutlinedButton(
-                            onClick = { debugOverlay = DebugOverlay.GALLERY },
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .heightIn(min = spacing.minTouchTarget),
-                        ) {
-                            Text(text = stringResource(R.string.debug_open_gallery))
-                        }
-                        OutlinedButton(
-                            onClick = { overrideDark = !(overrideDark ?: systemDark) },
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .heightIn(min = spacing.minTouchTarget),
-                        ) {
-                            Text(text = stringResource(R.string.debug_toggle_theme))
-                        }
-                    }
+                debugOverflowItems = { dismiss ->
+                    DropdownMenuItem(
+                        text = { Text(text = stringResource(R.string.debug_menu_spike_lab)) },
+                        onClick = {
+                            dismiss()
+                            debugOverlay = DebugOverlay.SPIKE_LAB
+                        },
+                    )
+                    DropdownMenuItem(
+                        text = { Text(text = stringResource(R.string.debug_menu_gallery)) },
+                        onClick = {
+                            dismiss()
+                            debugOverlay = DebugOverlay.GALLERY
+                        },
+                    )
+                    DropdownMenuItem(
+                        text = { Text(text = stringResource(R.string.debug_menu_toggle_theme)) },
+                        onClick = {
+                            dismiss()
+                            overrideDark = !(overrideDark ?: systemDark)
+                        },
+                    )
                 },
             )
             DebugOverlay.SPIKE_LAB -> SpikeLabScreen(

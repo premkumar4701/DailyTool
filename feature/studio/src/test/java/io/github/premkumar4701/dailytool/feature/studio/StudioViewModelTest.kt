@@ -381,11 +381,20 @@ class StudioViewModelTest {
         advanceUntilIdle()
         assertTrue(vm.uiState.value.pendingModelSetupPrompt)
         assertEquals(0, dispatchPort.dispatchCount)
-        assertTrue(
-            vm.uiState.value.timeline.any {
-                it is TimelineItem.ErrorCard && it.recoveryAction == StudioErrorRecovery.OPEN_SETUP
-            }
-        )
+        assertTrue(vm.uiState.value.phase is StudioPhase.Ready)
+        val initialCard = vm.uiState.value.timeline.filterIsInstance<TimelineItem.ModelSetupCard>().single()
+        assertTrue(initialCard.modelState is ModelState.NotInstalled)
+
+        // Progress updates reflect live inside the in-chat ModelSetupCard.
+        modelState.value = ModelState.Downloading(0.45f, 45L, 100L, "Downloading")
+        advanceUntilIdle()
+        val updatedCard = vm.uiState.value.timeline.filterIsInstance<TimelineItem.ModelSetupCard>().single()
+        assertTrue(updatedCard.modelState is ModelState.Downloading)
+        assertTrue(updatedCard.message.contains("45%"))
+
+        vm.onEvent(StudioEvent.ImportModel)
+        advanceUntilIdle()
+        assertTrue(effects.any { it is StudioEffect.OpenModelImporter })
 
         vm.onEvent(StudioEvent.OpenModelSetup)
         advanceUntilIdle()
@@ -393,6 +402,131 @@ class StudioViewModelTest {
         assertTrue(effects.any { it is StudioEffect.NavigateToSetup })
         collectJob.cancel()
         vm.cancelObservers()
+    }
+
+    @Test
+    fun `command first without attachment shows AttachRequiredCard and auto-runs after photo attach`() = runTest {
+        val dispatchPort = FakeSkillDispatchPort()
+        val vm = createVm(this, dispatchPort = dispatchPort)
+
+        vm.onEvent(StudioEvent.SendCommand("make a US visa photo"))
+        advanceUntilIdle()
+        assertEquals(0, dispatchPort.dispatchCount)
+        val attachCard = vm.uiState.value.timeline.filterIsInstance<TimelineItem.AttachRequiredCard>().single()
+        assertEquals("make a US visa photo", attachCard.pendingCommand)
+        assertTrue(vm.uiState.value.timeline.none { it is TimelineItem.ModelSetupCard })
+
+        // Now attach a photo with MIME type only (no explicit fileKind).
+        vm.onEvent(
+            StudioEvent.FileSelected(
+                uriString = "content://media/external/images/42",
+                fileKind = null,
+                displayName = "selfie.jpg",
+                mimeType = "image/jpeg",
+            )
+        )
+        advanceUntilIdle()
+        assertEquals(1, dispatchPort.dispatchCount)
+        assertEquals(SkillRegistry.ID_PASSPORT_PHOTO, dispatchPort.lastSkillId)
+        assertTrue(vm.uiState.value.phase is StudioPhase.HasResult)
+        vm.cancelObservers()
+    }
+
+    @Test
+    fun `shared file preloaded from external intent opens Ready and handles commands`() = runTest {
+        val dispatchPort = FakeSkillDispatchPort()
+        val vm = createVm(this, dispatchPort = dispatchPort)
+
+        vm.onEvent(
+            StudioEvent.FileSelected(
+                uriString = "content://com.android.providers.media.documents/document/gallery_share.jpg",
+                fileKind = null,
+                displayName = "gallery_share.jpg",
+                mimeType = "image/jpeg",
+                fromExternalIntent = true,
+            )
+        )
+        advanceUntilIdle()
+        assertTrue(vm.uiState.value.phase is StudioPhase.Ready)
+        assertEquals("gallery_share.jpg", vm.uiState.value.activeFile?.displayName)
+        assertTrue(
+            vm.uiState.value.timeline.any {
+                it is TimelineItem.AssistantMessage && it.text.contains("attached", ignoreCase = true)
+            }
+        )
+
+        vm.onEvent(StudioEvent.SendCommand("make a US visa photo"))
+        advanceUntilIdle()
+        assertEquals(1, dispatchPort.dispatchCount)
+        assertTrue(vm.uiState.value.phase is StudioPhase.HasResult)
+        vm.cancelObservers()
+    }
+
+    @Test
+    fun `attaching second file with unsaved edits asks to start a new chat`() = runTest {
+        val sessionPort = FakeSessionPort()
+        val vm = createVm(this, sessionPort = sessionPort)
+
+        vm.onEvent(StudioEvent.FileSelected("content://media/first.jpg", SessionFileKind.IMAGE, "first.jpg"))
+        advanceUntilIdle()
+        vm.onEvent(StudioEvent.SendCommand("US visa photo white background"))
+        advanceUntilIdle()
+        vm.onEvent(StudioEvent.Accept)
+        advanceUntilIdle()
+        assertTrue(vm.uiState.value.hasUnsavedEdits)
+        val firstSessionId = vm.uiState.value.activeFile?.sessionId
+
+        // Attaching a second file must prompt before discarding unsaved edits.
+        vm.onEvent(
+            StudioEvent.FileSelected(
+                uriString = "content://docs/second.pdf",
+                fileKind = null,
+                displayName = "second.pdf",
+                mimeType = "application/pdf",
+            )
+        )
+        advanceUntilIdle()
+        assertNotNull(vm.uiState.value.pendingNewChatConfirmation)
+        assertEquals(firstSessionId, vm.uiState.value.activeFile?.sessionId)
+        assertTrue(sessionPort.closedSessionIds.isEmpty())
+
+        // Dismiss keeps the first session.
+        vm.onEvent(StudioEvent.DismissReplaceFile)
+        advanceUntilIdle()
+        assertNull(vm.uiState.value.pendingNewChatConfirmation)
+        assertEquals(firstSessionId, vm.uiState.value.activeFile?.sessionId)
+
+        // Trigger again and confirm replacement.
+        vm.onEvent(
+            StudioEvent.FileSelected(
+                uriString = "content://docs/second.pdf",
+                fileKind = null,
+                displayName = "second.pdf",
+                mimeType = "application/pdf",
+            )
+        )
+        advanceUntilIdle()
+        vm.onEvent(StudioEvent.ConfirmReplaceFile)
+        advanceUntilIdle()
+        assertEquals(listOf(firstSessionId), sessionPort.closedSessionIds)
+        assertEquals("second.pdf", vm.uiState.value.activeFile?.displayName)
+        assertEquals(SessionFileKind.DOCUMENT, vm.uiState.value.activeFile?.fileKind)
+        vm.cancelObservers()
+    }
+
+    @Test
+    fun `resolveSessionFileKind detects image and document from MIME and extension`() {
+        assertEquals(SessionFileKind.IMAGE, resolveSessionFileKind("image/jpeg", "a.bin"))
+        assertEquals(SessionFileKind.IMAGE, resolveSessionFileKind("image/png", null))
+        assertEquals(SessionFileKind.DOCUMENT, resolveSessionFileKind("application/pdf", null))
+        assertEquals(
+            SessionFileKind.DOCUMENT,
+            resolveSessionFileKind("application/vnd.openxmlformats-officedocument.wordprocessingml.document", null)
+        )
+        assertEquals(SessionFileKind.DOCUMENT, resolveSessionFileKind("text/plain", null))
+        assertEquals(SessionFileKind.DOCUMENT, resolveSessionFileKind("text/markdown", null))
+        assertEquals(SessionFileKind.DOCUMENT, resolveSessionFileKind("application/octet-stream", "notes.md"))
+        assertNull(resolveSessionFileKind("application/zip", "archive.zip"))
     }
 
     @Test
