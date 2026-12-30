@@ -76,6 +76,7 @@ android {
             kotlin.directories.add("src/debug/java")
             java.directories.add("src/debug/java")
             assets.directories.add("src/debug/assets")
+            res.directories.add("src/debug/res")
         }
     }
     compileOptions {

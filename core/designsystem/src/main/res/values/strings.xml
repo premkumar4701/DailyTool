@@ -1,0 +1,9 @@
+<resources>
+    <string name="ds_privacy_badge">Works offline, no internet permission</string>
+    <string name="ds_privacy_badge_cd">Privacy guarantee: works offline with no internet permission</string>
+    <string name="ds_warning_cd">Warning</string>
+    <string name="ds_notice_cd">Notice</string>
+    <string name="ds_cancel">Cancel</string>
+    <string name="ds_progress_percent">%1$d%%</string>
+    <string name="ds_dismiss">Dismiss</string>
+</resources>

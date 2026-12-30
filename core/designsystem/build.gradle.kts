@@ -23,6 +23,19 @@ android {
     buildFeatures {
         compose = true
     }
+
+    buildTypes {
+        create("staging") {
+            initWith(getByName("release"))
+            matchingFallbacks += listOf("release")
+        }
+    }
+    sourceSets {
+        getByName("staging") {
+            kotlin.directories.add("src/debug/java")
+            res.directories.add("src/debug/res")
+        }
+    }
 }
 
 dependencies {

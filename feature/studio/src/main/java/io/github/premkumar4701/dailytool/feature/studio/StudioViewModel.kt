@@ -1,0 +1,1047 @@
+package io.github.premkumar4701.dailytool.feature.studio
+
+import androidx.lifecycle.ViewModel
+import androidx.lifecycle.viewModelScope
+import io.github.premkumar4701.dailytool.core.modeldelivery.model.ModelState
+import io.github.premkumar4701.dailytool.core.storage.session.SaveResult
+import io.github.premkumar4701.dailytool.core.storage.session.SessionFileKind
+import io.github.premkumar4701.dailytool.core.storage.session.SessionSnapshot
+import io.github.premkumar4701.dailytool.core.storage.session.StageResult
+import io.github.premkumar4701.dailytool.core.storage.session.VersionCommitResult
+import io.github.premkumar4701.dailytool.domain.skills.PatchSession
+import io.github.premkumar4701.dailytool.domain.skills.registry.SkillRegistry
+import io.github.premkumar4701.dailytool.domain.skills.registry.dispatch.SkillNotice
+import io.github.premkumar4701.dailytool.domain.skills.registry.model.FileKind
+import io.github.premkumar4701.dailytool.domain.skills.registry.router.RoutingResult
+import io.github.premkumar4701.dailytool.domain.skills.registry.router.SkillPreRouter
+import io.github.premkumar4701.dailytool.engine.document.ingest.DocumentIngestResult
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.CoroutineDispatcher
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.flow.MutableSharedFlow
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.SharedFlow
+import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.asSharedFlow
+import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.update
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
+import java.io.File
+import java.util.concurrent.atomic.AtomicBoolean
+import java.util.concurrent.atomic.AtomicInteger
+import kotlin.math.abs
+
+/**
+ * Unified MVI state machine for the DailyTool Studio.
+ * Coordinates [StudioSessionPort] (SessionCacheManager), [StudioDocumentIngestPort]
+ * (DocumentIngestor), [SkillPreRouter], [StudioSkillDispatchPort] (createSkillDispatcher),
+ * [ModelState] (ModelRepository), [PatchSession], and [StudioExportPort] under a shared [Mutex].
+ */
+class StudioViewModel(
+    private val sessionPort: StudioSessionPort,
+    private val documentIngestPort: StudioDocumentIngestPort,
+    private val skillDispatchPort: StudioSkillDispatchPort,
+    private val exportPort: StudioExportPort,
+    private val modelStateFlow: StateFlow<ModelState>,
+    private val sharedMutex: Mutex = Mutex(),
+    private val patchSessionFactory: (File?) -> PatchSession = { PatchSession(storageFile = it) },
+    private val ioDispatcher: CoroutineDispatcher = Dispatchers.IO,
+    externalScope: CoroutineScope? = null,
+    private val largeAreaSideFraction: Float = LARGE_AREA_SIDE_FRACTION,
+) : ViewModel() {
+
+    private val scope: CoroutineScope = externalScope ?: viewModelScope
+    private val modelObserverJob: Job
+    private val nextId = AtomicInteger(1)
+    private val cancelFlag = AtomicBoolean(false)
+    private var activeJob: Job? = null
+    private var currentSnapshot: SessionSnapshot? = null
+    private var patchSession: PatchSession? = null
+    private var lastIngestUri: String? = null
+    private var lastIngestFileKind: SessionFileKind? = null
+
+    private val _uiState = MutableStateFlow(
+        StudioUiState(modelState = modelStateFlow.value)
+    )
+    val uiState: StateFlow<StudioUiState> = _uiState.asStateFlow()
+
+    private val _effects = MutableSharedFlow<StudioEffect>(extraBufferCapacity = 32)
+    val effects: SharedFlow<StudioEffect> = _effects.asSharedFlow()
+
+    init {
+        modelObserverJob = scope.launch {
+            modelStateFlow.collect { latest ->
+                _uiState.update { it.copy(modelState = latest) }
+            }
+        }
+    }
+
+    override fun onCleared() {
+        super.onCleared()
+        cancelObservers()
+    }
+
+    internal fun cancelObservers() {
+        modelObserverJob.cancel()
+        activeJob?.cancel()
+    }
+
+    fun onEvent(event: StudioEvent) {
+        when (event) {
+            is StudioEvent.PickFile -> {
+                _effects.tryEmit(StudioEffect.OpenFilePicker(event.fileKind))
+            }
+            is StudioEvent.FileSelected -> handleFileSelected(event)
+            is StudioEvent.SendCommand -> handleSendCommand(event.text)
+            is StudioEvent.TapChip -> handleSendCommand(event.chip.commandText)
+            StudioEvent.Accept -> handleAccept()
+            StudioEvent.Undo -> handleUndo()
+            StudioEvent.Redo -> handleRedo()
+            is StudioEvent.Export -> handleExportRequest(event.format)
+            is StudioEvent.ExportDestinationSelected -> handleExportDestination(event)
+            StudioEvent.Cancel -> handleCancel()
+            is StudioEvent.CloseSession -> handleCloseSession(event.forceDiscard)
+            StudioEvent.DismissDiscardConfirmation -> {
+                _uiState.update { it.copy(pendingDiscardConfirmation = false) }
+            }
+            is StudioEvent.EnterPassword -> handleEnterPassword(event.password)
+            StudioEvent.DismissPasswordPrompt -> {
+                _uiState.update { it.copy(pendingPasswordPrompt = null) }
+            }
+            StudioEvent.ConfirmLargeFill -> handleConfirmLargeFill()
+            StudioEvent.DismissLargeFillConfirmation -> {
+                val pending = _uiState.value.pendingLargeFillConfirmation
+                _uiState.update { it.copy(pendingLargeFillConfirmation = null) }
+                if (pending != null) {
+                    appendTimeline(
+                        TimelineItem.AssistantMessage(
+                            id = newId("msg"),
+                            text = "Cancelled large fill.",
+                        )
+                    )
+                }
+            }
+            StudioEvent.DismissModelSetupPrompt -> {
+                _uiState.update { it.copy(pendingModelSetupPrompt = false) }
+            }
+            StudioEvent.OpenModelSetup -> {
+                _uiState.update { it.copy(pendingModelSetupPrompt = false) }
+                _effects.tryEmit(StudioEffect.NavigateToSetup)
+            }
+            StudioEvent.Retry -> handleRetry()
+            StudioEvent.RestoreLastSession -> handleRestoreLastSession()
+        }
+    }
+
+    private fun handleFileSelected(event: StudioEvent.FileSelected) {
+        activeJob?.cancel()
+        cancelFlag.set(false)
+        lastIngestUri = event.uriString
+        lastIngestFileKind = event.fileKind
+
+        _uiState.update {
+            it.copy(
+                phase = StudioPhase.Staging(event.fileKind, event.displayName),
+                pendingDiscardConfirmation = false,
+                pendingPasswordPrompt = null,
+                pendingLargeFillConfirmation = null,
+                pendingModelSetupPrompt = false,
+                timeline = emptyList(),
+            )
+        }
+
+        activeJob = scope.launch(ioDispatcher) {
+            when (val stage = sessionPort.startSessionFromUri(event.uriString, event.fileKind)) {
+                is StageResult.Failure -> {
+                    _uiState.update {
+                        it.copy(
+                            phase = StudioPhase.Error(
+                                fileInfo = null,
+                                message = stage.reason.message,
+                                recoveryAction = StudioErrorRecovery.PICK_ANOTHER_FILE,
+                                retryEvent = event,
+                            )
+                        )
+                    }
+                    appendTimeline(
+                        TimelineItem.ErrorCard(
+                            id = newId("err"),
+                            message = stage.reason.message,
+                            recoveryAction = StudioErrorRecovery.PICK_ANOTHER_FILE,
+                            canRetry = true,
+                        )
+                    )
+                }
+                is StageResult.Success -> {
+                    val snapshot = stage.snapshot
+                    currentSnapshot = snapshot
+                    patchSession = patchSessionFactory(sessionPort.getPatchSessionFile(snapshot.sessionId))
+                    val info = buildActiveFileInfo(snapshot)
+                    _uiState.update {
+                        it.copy(
+                            activeFile = info,
+                            canUndo = computeCanUndo(snapshot),
+                            canRedo = computeCanRedo(snapshot),
+                            hasUnsavedEdits = false,
+                            phase = StudioPhase.Ready(info),
+                        )
+                    }
+                    if (snapshot.fileKind == SessionFileKind.DOCUMENT) {
+                        ingestActiveDocument(snapshot = snapshot, info = info, password = null)
+                    } else {
+                        appendTimeline(
+                            TimelineItem.AssistantMessage(
+                                id = newId("msg"),
+                                text = "Photo ready: ${info.displayName}. What would you like to do?",
+                            )
+                        )
+                    }
+                }
+            }
+        }
+    }
+
+    private fun handleEnterPassword(password: String) {
+        val snapshot = currentSnapshot ?: return
+        val info = _uiState.value.activeFile ?: buildActiveFileInfo(snapshot)
+        _uiState.update { it.copy(pendingPasswordPrompt = null) }
+        cancelFlag.set(false)
+        activeJob?.cancel()
+        activeJob = scope.launch(ioDispatcher) {
+            ingestActiveDocument(snapshot = snapshot, info = info, password = password)
+        }
+    }
+
+    private suspend fun ingestActiveDocument(
+        snapshot: SessionSnapshot,
+        info: ActiveFileInfo,
+        password: String?,
+    ) {
+        val filePath = sessionPort.getActiveVersionFilePath(snapshot.sessionId)
+        if (filePath == null) {
+            setErrorState(info, "Staged file is missing.", StudioErrorRecovery.PICK_ANOTHER_FILE, null)
+            return
+        }
+
+        _uiState.update {
+            it.copy(
+                phase = StudioPhase.Processing(
+                    fileInfo = info,
+                    skillId = INTERNAL_INGEST_ID,
+                    statusLabel = "Reading document…",
+                    progress = null,
+                    cancellable = true,
+                )
+            )
+        }
+
+        val outcome = try {
+            sharedMutex.withLock {
+                documentIngestPort.ingest(
+                    sessionId = snapshot.sessionId,
+                    filePath = filePath,
+                    mimeType = snapshot.originalMimeType,
+                    fileName = info.displayName,
+                    password = password,
+                    isCancelled = { cancelFlag.get() },
+                    onProgress = { update ->
+                        _uiState.update { state ->
+                            val current = state.phase
+                            if (current is StudioPhase.Processing) {
+                                state.copy(
+                                    phase = current.copy(
+                                        statusLabel = update.statusLabel,
+                                        progress = update.progress,
+                                    )
+                                )
+                            } else {
+                                state
+                            }
+                        }
+                    },
+                )
+            }
+        } catch (_: CancellationException) {
+            DocumentIngestResult.Cancelled
+        }
+
+        when (outcome) {
+            is DocumentIngestResult.Success -> {
+                val updatedInfo = info.copy(
+                    unitCount = outcome.info.unitCount,
+                    unitLabel = outcome.info.unitLabel,
+                    containsOcrText = outcome.info.containsOcrText,
+                )
+                val notices = if (outcome.info.containsOcrText) listOf(SkillNotice.OcrVerify) else emptyList()
+                _uiState.update {
+                    it.copy(
+                        activeFile = updatedInfo,
+                        phase = StudioPhase.Ready(updatedInfo),
+                        pendingPasswordPrompt = null,
+                    )
+                }
+                appendTimeline(
+                    TimelineItem.AssistantMessage(
+                        id = newId("msg"),
+                        text = "Document ready: ${updatedInfo.displayName} (${outcome.info.unitCount} ${outcome.info.unitLabel}).",
+                        notices = notices,
+                    )
+                )
+            }
+            is DocumentIngestResult.PasswordRequired -> {
+                _uiState.update {
+                    it.copy(
+                        phase = StudioPhase.Error(
+                            fileInfo = info,
+                            message = outcome.message,
+                            recoveryAction = StudioErrorRecovery.ENTER_PASSWORD,
+                            retryEvent = null,
+                        ),
+                        pendingPasswordPrompt = PasswordPromptState(
+                            fileName = info.displayName,
+                            isWrongPassword = false,
+                            message = outcome.message,
+                        ),
+                    )
+                }
+                appendTimeline(
+                    TimelineItem.ErrorCard(
+                        id = newId("err"),
+                        message = outcome.message,
+                        recoveryAction = StudioErrorRecovery.ENTER_PASSWORD,
+                        canRetry = false,
+                    )
+                )
+                _effects.tryEmit(
+                    StudioEffect.RequestPassword(
+                        fileName = info.displayName,
+                        isWrongPassword = false,
+                    )
+                )
+            }
+            is DocumentIngestResult.WrongPassword -> {
+                _uiState.update {
+                    it.copy(
+                        phase = StudioPhase.Error(
+                            fileInfo = info,
+                            message = outcome.message,
+                            recoveryAction = StudioErrorRecovery.ENTER_PASSWORD,
+                            retryEvent = null,
+                        ),
+                        pendingPasswordPrompt = PasswordPromptState(
+                            fileName = info.displayName,
+                            isWrongPassword = true,
+                            message = outcome.message,
+                        ),
+                    )
+                }
+                appendTimeline(
+                    TimelineItem.ErrorCard(
+                        id = newId("err"),
+                        message = outcome.message,
+                        recoveryAction = StudioErrorRecovery.ENTER_PASSWORD,
+                        canRetry = false,
+                    )
+                )
+                _effects.tryEmit(
+                    StudioEffect.RequestPassword(
+                        fileName = info.displayName,
+                        isWrongPassword = true,
+                    )
+                )
+            }
+            DocumentIngestResult.Cancelled -> {
+                _uiState.update { it.copy(phase = StudioPhase.Ready(info)) }
+                appendTimeline(TimelineItem.AssistantMessage(newId("msg"), "Cancelled."))
+            }
+            is DocumentIngestResult.Error -> {
+                setErrorState(
+                    fileInfo = info,
+                    message = outcome.message,
+                    recoveryAction = StudioErrorRecovery.PICK_ANOTHER_FILE,
+                    retryEvent = lastIngestUri?.let { uri ->
+                        StudioEvent.FileSelected(uri, lastIngestFileKind ?: SessionFileKind.DOCUMENT, info.displayName)
+                    },
+                )
+            }
+        }
+    }
+
+    private fun handleSendCommand(rawText: String) {
+        val text = rawText.trim()
+        if (text.isEmpty()) return
+        val info = _uiState.value.activeFile
+        if (info == null) {
+            _effects.tryEmit(StudioEffect.ShowMessage("Select a photo or document first."))
+            return
+        }
+
+        appendTimeline(TimelineItem.UserMessage(id = newId("user"), text = text))
+
+        val fileKind = if (info.fileKind == SessionFileKind.IMAGE) FileKind.IMAGE else FileKind.DOCUMENT
+        when (val routing = SkillPreRouter.route(text, fileKind)) {
+            is RoutingResult.NeedClarification -> {
+                val chips = routing.options.mapIndexed { idx, opt ->
+                    ClarificationChip(
+                        id = "chip_${idx}_${opt.hashCode()}",
+                        label = opt,
+                        commandText = opt,
+                    )
+                }
+                appendTimeline(
+                    TimelineItem.ClarificationCard(
+                        id = newId("clarify"),
+                        question = routing.question,
+                        chips = chips,
+                    )
+                )
+                _uiState.update { it.copy(phase = StudioPhase.Ready(info)) }
+            }
+            is RoutingResult.Unsupported -> {
+                val alternatives = if (routing.alternatives.isNotEmpty()) {
+                    routing.alternatives.mapIndexed { idx, alt ->
+                        ClarificationChip("alt_${idx}_${alt.hashCode()}", alt, alt)
+                    }
+                } else {
+                    defaultAlternativesFor(info.fileKind)
+                }
+                appendTimeline(
+                    TimelineItem.UnsupportedCard(
+                        id = newId("unsupported"),
+                        query = text,
+                        reason = routing.capability.userMessage,
+                        alternatives = alternatives,
+                    )
+                )
+                _uiState.update { it.copy(phase = StudioPhase.Ready(info)) }
+            }
+            is RoutingResult.NoConfidentMatch -> {
+                val alternatives = defaultAlternativesFor(info.fileKind)
+                appendTimeline(
+                    TimelineItem.ClarificationCard(
+                        id = newId("clarify"),
+                        question = routing.reason,
+                        chips = alternatives,
+                    )
+                )
+                _uiState.update { it.copy(phase = StudioPhase.Ready(info)) }
+            }
+            is RoutingResult.Dispatch -> {
+                // Pre-flight 1: summarize requires the local LLM model to be Ready.
+                if (routing.skillId == SkillRegistry.ID_SUMMARIZE_DOCUMENT &&
+                    _uiState.value.modelState !is ModelState.Ready
+                ) {
+                    val msg = "Download or import the AI model to summarize documents. Image edits and document search still work offline."
+                    _uiState.update {
+                        it.copy(
+                            pendingModelSetupPrompt = true,
+                            phase = StudioPhase.Error(
+                                fileInfo = info,
+                                message = msg,
+                                recoveryAction = StudioErrorRecovery.OPEN_SETUP,
+                                retryEvent = StudioEvent.SendCommand(text),
+                            ),
+                        )
+                    }
+                    appendTimeline(
+                        TimelineItem.ErrorCard(
+                            id = newId("err"),
+                            message = msg,
+                            recoveryAction = StudioErrorRecovery.OPEN_SETUP,
+                            canRetry = true,
+                        )
+                    )
+                    return
+                }
+
+                // Pre-flight 2: large inpaint fill (> 15% of image side) requires explicit confirmation.
+                if (routing.skillId == SkillRegistry.ID_INPAINT_BLEMISH) {
+                    val largeCheck = checkLargeInpaintBox(info, routing, text)
+                    if (largeCheck != null) {
+                        _uiState.update {
+                            it.copy(pendingLargeFillConfirmation = largeCheck)
+                        }
+                        _effects.tryEmit(
+                            StudioEffect.RequestLargeFillConfirmation(largeCheck.areaSummary)
+                        )
+                        return
+                    }
+                }
+
+                launchDispatch(info = info, routing = routing, commandText = text)
+            }
+        }
+    }
+
+    private fun handleConfirmLargeFill() {
+        val pending = _uiState.value.pendingLargeFillConfirmation ?: return
+        val info = _uiState.value.activeFile ?: return
+        _uiState.update { it.copy(pendingLargeFillConfirmation = null) }
+        launchDispatch(info = info, routing = pending.routing, commandText = pending.commandText)
+    }
+
+    private fun launchDispatch(
+        info: ActiveFileInfo,
+        routing: RoutingResult.Dispatch,
+        commandText: String,
+    ) {
+        val filePath = sessionPort.getActiveVersionFilePath(info.sessionId)
+        if (filePath == null) {
+            setErrorState(info, "Active file is missing from session cache.", StudioErrorRecovery.PICK_ANOTHER_FILE, null)
+            return
+        }
+
+        cancelFlag.set(false)
+        activeJob?.cancel()
+        val skillDisplayName = SkillRegistry.findById(routing.skillId)?.displayName ?: routing.skillId
+        _uiState.update {
+            it.copy(
+                phase = StudioPhase.Processing(
+                    fileInfo = info,
+                    skillId = routing.skillId,
+                    statusLabel = "Running $skillDisplayName…",
+                    progress = null,
+                    cancellable = true,
+                )
+            )
+        }
+
+        activeJob = scope.launch(ioDispatcher) {
+            val outcome = try {
+                sharedMutex.withLock {
+                    skillDispatchPort.dispatch(
+                        activeFile = info,
+                        filePath = filePath,
+                        routing = routing,
+                        modelState = _uiState.value.modelState,
+                        isCancelled = { cancelFlag.get() },
+                        onProgress = { update ->
+                            _uiState.update { state ->
+                                val phase = state.phase
+                                if (phase is StudioPhase.Processing) {
+                                    state.copy(
+                                        phase = phase.copy(
+                                            statusLabel = update.statusLabel,
+                                            progress = update.progress,
+                                        )
+                                    )
+                                } else {
+                                    state
+                                }
+                            }
+                        },
+                    )
+                }
+            } catch (_: CancellationException) {
+                StudioDispatchOutcome.Cancelled()
+            } catch (t: Throwable) {
+                StudioDispatchOutcome.Failed(
+                    message = t.message ?: "Unexpected error.",
+                    recoveryAction = StudioErrorRecovery.RETRY,
+                )
+            }
+
+            when (outcome) {
+                is StudioDispatchOutcome.ImageReady -> {
+                    val preview = PendingResultPreview.Image(
+                        skillId = outcome.skillId,
+                        summary = outcome.summary,
+                        beforePreviewPath = outcome.beforePreviewPath,
+                        afterPreviewPath = outcome.afterPreviewPath,
+                        stagedOutputPath = outcome.stagedOutputPath,
+                        outputExtension = outcome.outputExtension,
+                        outputMimeType = outcome.outputMimeType,
+                        warnings = outcome.warnings,
+                        notices = outcome.notices,
+                    )
+                    appendTimeline(
+                        TimelineItem.ImageResultCard(
+                            id = newId("img"),
+                            skillId = outcome.skillId,
+                            summary = outcome.summary,
+                            beforePreviewPath = outcome.beforePreviewPath,
+                            afterPreviewPath = outcome.afterPreviewPath,
+                            warnings = outcome.warnings,
+                            notices = outcome.notices,
+                            accepted = false,
+                        )
+                    )
+                    _uiState.update {
+                        it.copy(phase = StudioPhase.HasResult(info, preview))
+                    }
+                }
+                is StudioDispatchOutcome.SearchReady -> {
+                    appendTimeline(
+                        TimelineItem.SearchResultCard(
+                            id = newId("search"),
+                            query = outcome.query,
+                            mode = outcome.mode,
+                            hits = outcome.hits,
+                            truncated = outcome.truncated,
+                            warnings = outcome.warnings,
+                            notices = outcome.notices,
+                        )
+                    )
+                    _uiState.update { it.copy(phase = StudioPhase.Ready(info)) }
+                }
+                is StudioDispatchOutcome.SummaryReady -> {
+                    appendTimeline(
+                        TimelineItem.SummaryResultCard(
+                            id = newId("summary"),
+                            summaryText = outcome.summaryText,
+                            sourceRangeLabel = outcome.sourceRangeLabel,
+                            usedMapReduce = outcome.usedMapReduce,
+                            warnings = outcome.warnings,
+                            notices = outcome.notices,
+                        )
+                    )
+                    _uiState.update { it.copy(phase = StudioPhase.Ready(info)) }
+                }
+                is StudioDispatchOutcome.PatchProposed -> {
+                    val preview = PendingResultPreview.Patch(
+                        proposal = outcome.proposal,
+                        warnings = outcome.warnings,
+                        notices = outcome.notices,
+                    )
+                    appendTimeline(
+                        TimelineItem.PatchProposalCard(
+                            id = newId("patch"),
+                            proposal = outcome.proposal,
+                            warnings = outcome.warnings,
+                            notices = outcome.notices,
+                            accepted = false,
+                        )
+                    )
+                    _uiState.update {
+                        it.copy(phase = StudioPhase.HasResult(info, preview))
+                    }
+                }
+                is StudioDispatchOutcome.RefusedOcrOnly -> {
+                    appendTimeline(
+                        TimelineItem.AssistantMessage(
+                            id = newId("msg"),
+                            text = outcome.reason,
+                            notices = outcome.notices,
+                        )
+                    )
+                    _uiState.update { it.copy(phase = StudioPhase.Ready(info)) }
+                }
+                is StudioDispatchOutcome.ModelMissing -> {
+                    _uiState.update {
+                        it.copy(
+                            pendingModelSetupPrompt = true,
+                            phase = StudioPhase.Error(
+                                fileInfo = info,
+                                message = outcome.message,
+                                recoveryAction = StudioErrorRecovery.OPEN_SETUP,
+                                retryEvent = StudioEvent.SendCommand(commandText),
+                            ),
+                        )
+                    }
+                    appendTimeline(
+                        TimelineItem.ErrorCard(
+                            id = newId("err"),
+                            message = outcome.message,
+                            recoveryAction = StudioErrorRecovery.OPEN_SETUP,
+                            canRetry = true,
+                        )
+                    )
+                }
+                is StudioDispatchOutcome.Cancelled -> {
+                    _uiState.update { it.copy(phase = StudioPhase.Ready(info)) }
+                    appendTimeline(TimelineItem.AssistantMessage(newId("msg"), outcome.message))
+                }
+                is StudioDispatchOutcome.Failed -> {
+                    setErrorState(
+                        fileInfo = info,
+                        message = outcome.message,
+                        recoveryAction = outcome.recoveryAction,
+                        retryEvent = StudioEvent.SendCommand(commandText),
+                    )
+                }
+            }
+        }
+    }
+
+    private fun handleAccept() {
+        val phase = _uiState.value.phase as? StudioPhase.HasResult ?: return
+        val snapshot = currentSnapshot ?: return
+        when (val preview = phase.preview) {
+            is PendingResultPreview.Image -> {
+                val commit = sessionPort.commitVersionFile(
+                    sessionId = snapshot.sessionId,
+                    sourcePath = preview.stagedOutputPath,
+                    label = preview.summary,
+                    extension = preview.outputExtension,
+                    mimeType = preview.outputMimeType,
+                )
+                when (commit) {
+                    is VersionCommitResult.Success -> {
+                        currentSnapshot = commit.snapshot
+                        val updatedInfo = buildActiveFileInfo(commit.snapshot)
+                        _uiState.update { state ->
+                            state.copy(
+                                activeFile = updatedInfo,
+                                phase = StudioPhase.Ready(updatedInfo),
+                                canUndo = computeCanUndo(commit.snapshot),
+                                canRedo = computeCanRedo(commit.snapshot),
+                                hasUnsavedEdits = true,
+                                timeline = markLastPendingCardAccepted(state.timeline),
+                            )
+                        }
+                        _effects.tryEmit(StudioEffect.ShowMessage("Edit accepted."))
+                    }
+                    is VersionCommitResult.Failure -> {
+                        setErrorState(
+                            fileInfo = phase.fileInfo,
+                            message = commit.reason.message,
+                            recoveryAction = StudioErrorRecovery.RETRY,
+                            retryEvent = StudioEvent.Accept,
+                        )
+                    }
+                }
+            }
+            is PendingResultPreview.Patch -> {
+                val session = patchSession ?: patchSessionFactory(sessionPort.getPatchSessionFile(snapshot.sessionId)).also {
+                    patchSession = it
+                }
+                val accepted = session.accept(preview.proposal)
+                if (!accepted) {
+                    _effects.tryEmit(StudioEffect.ShowMessage("Patch limit reached. Export before adding more edits."))
+                    return
+                }
+                _uiState.update { state ->
+                    state.copy(
+                        phase = StudioPhase.Ready(phase.fileInfo),
+                        canUndo = computeCanUndo(snapshot),
+                        canRedo = computeCanRedo(snapshot),
+                        hasUnsavedEdits = true,
+                        timeline = markLastPendingCardAccepted(state.timeline),
+                    )
+                }
+                _effects.tryEmit(StudioEffect.ShowMessage("Patch added to edited copy."))
+            }
+        }
+    }
+
+    private fun handleUndo() {
+        val snapshot = currentSnapshot ?: return
+        val info = _uiState.value.activeFile ?: return
+        if (info.fileKind == SessionFileKind.DOCUMENT && patchSession?.canUndo == true) {
+            patchSession?.undo()
+            val hasEdits = (patchSession?.acceptedPatches?.isNotEmpty() == true)
+            _uiState.update {
+                it.copy(
+                    canUndo = computeCanUndo(snapshot),
+                    canRedo = computeCanRedo(snapshot),
+                    hasUnsavedEdits = hasEdits,
+                )
+            }
+            return
+        }
+        val updated = sessionPort.undo(snapshot.sessionId) ?: return
+        currentSnapshot = updated
+        val updatedInfo = buildActiveFileInfo(updated)
+        _uiState.update {
+            it.copy(
+                activeFile = updatedInfo,
+                phase = StudioPhase.Ready(updatedInfo),
+                canUndo = computeCanUndo(updated),
+                canRedo = computeCanRedo(updated),
+                hasUnsavedEdits = updated.activeVersionIndex > 0,
+            )
+        }
+    }
+
+    private fun handleRedo() {
+        val snapshot = currentSnapshot ?: return
+        val info = _uiState.value.activeFile ?: return
+        if (info.fileKind == SessionFileKind.DOCUMENT && patchSession?.canRedo == true) {
+            patchSession?.redo()
+            _uiState.update {
+                it.copy(
+                    canUndo = computeCanUndo(snapshot),
+                    canRedo = computeCanRedo(snapshot),
+                    hasUnsavedEdits = patchSession?.acceptedPatches?.isNotEmpty() == true,
+                )
+            }
+            return
+        }
+        val updated = sessionPort.redo(snapshot.sessionId) ?: return
+        currentSnapshot = updated
+        val updatedInfo = buildActiveFileInfo(updated)
+        _uiState.update {
+            it.copy(
+                activeFile = updatedInfo,
+                phase = StudioPhase.Ready(updatedInfo),
+                canUndo = computeCanUndo(updated),
+                canRedo = computeCanRedo(updated),
+                hasUnsavedEdits = updated.activeVersionIndex > 0,
+            )
+        }
+    }
+
+    private fun handleExportRequest(requestedFormat: StudioExportFormat?) {
+        val snapshot = currentSnapshot ?: return
+        val info = _uiState.value.activeFile ?: return
+        val format = requestedFormat ?: if (info.fileKind == SessionFileKind.IMAGE) {
+            StudioExportFormat.IMAGE_ACTIVE
+        } else {
+            StudioExportFormat.DOCUMENT_MARKDOWN
+        }
+        val suggested = sessionPort.getSuggestedSaveName(snapshot.sessionId, format)
+            ?: "${info.displayName.substringBeforeLast('.')}_edited.${format.extension}"
+        val mime = if (format == StudioExportFormat.IMAGE_ACTIVE) {
+            snapshot.activeVersion?.mimeType ?: format.mimeType
+        } else {
+            format.mimeType
+        }
+        _effects.tryEmit(StudioEffect.OpenSaveAs(suggested, mime, format))
+    }
+
+    private fun handleExportDestination(event: StudioEvent.ExportDestinationSelected) {
+        val snapshot = currentSnapshot ?: return
+        val info = _uiState.value.activeFile ?: return
+        scope.launch(ioDispatcher) {
+            val patched = if (info.fileKind == SessionFileKind.DOCUMENT) {
+                val baseParagraphs = documentIngestPort.getAllParagraphs(snapshot.sessionId)
+                patchSession?.applyTo(baseParagraphs) ?: baseParagraphs
+            } else {
+                null
+            }
+            val patchCount = patchSession?.acceptedPatches?.size ?: 0
+            when (val res = exportPort.export(
+                sessionId = snapshot.sessionId,
+                activeFile = info,
+                destinationUri = event.destinationUri,
+                format = event.format,
+                patchedParagraphs = patched,
+                appliedPatchCount = patchCount,
+            )) {
+                is SaveResult.Saved -> {
+                    _uiState.update { it.copy(hasUnsavedEdits = false) }
+                    _effects.tryEmit(StudioEffect.ShowMessage("Saved ${res.suggestedFileName}"))
+                }
+                is SaveResult.Error -> {
+                    setErrorState(
+                        fileInfo = info,
+                        message = res.reason.message,
+                        recoveryAction = StudioErrorRecovery.RETRY,
+                        retryEvent = event,
+                    )
+                }
+            }
+        }
+    }
+
+    private fun handleCancel() {
+        cancelFlag.set(true)
+        activeJob?.cancel()
+        activeJob = null
+        val info = _uiState.value.activeFile
+        if (info != null) {
+            _uiState.update { it.copy(phase = StudioPhase.Ready(info)) }
+            appendTimeline(TimelineItem.AssistantMessage(newId("msg"), "Cancelled."))
+        } else {
+            _uiState.update { it.copy(phase = StudioPhase.NoFile) }
+        }
+    }
+
+    private fun handleCloseSession(forceDiscard: Boolean) {
+        if (_uiState.value.hasUnsavedEdits && !forceDiscard) {
+            _uiState.update { it.copy(pendingDiscardConfirmation = true) }
+            return
+        }
+        cancelFlag.set(true)
+        activeJob?.cancel()
+        activeJob = null
+        val sessionId = currentSnapshot?.sessionId
+        if (sessionId != null) {
+            patchSession?.clear()
+            documentIngestPort.closeDocumentStore(sessionId)
+            sessionPort.closeSession(sessionId)
+        }
+        currentSnapshot = null
+        patchSession = null
+        _uiState.update {
+            StudioUiState(modelState = it.modelState)
+        }
+    }
+
+    private fun handleRetry() {
+        val retry = (_uiState.value.phase as? StudioPhase.Error)?.retryEvent ?: return
+        onEvent(retry)
+    }
+
+    private fun handleRestoreLastSession() {
+        scope.launch(ioDispatcher) {
+            val restorable = sessionPort.listRestorableSessions().firstOrNull() ?: return@launch
+            val restored = sessionPort.restoreSession(restorable.sessionId) ?: return@launch
+            currentSnapshot = restored
+            val session = patchSessionFactory(sessionPort.getPatchSessionFile(restored.sessionId))
+            patchSession = session
+            val info = buildActiveFileInfo(restored)
+            val hasEdits = restored.activeVersionIndex > 0 || session.acceptedPatches.isNotEmpty()
+            _uiState.update {
+                it.copy(
+                    activeFile = info,
+                    phase = StudioPhase.Ready(info),
+                    canUndo = computeCanUndo(restored),
+                    canRedo = computeCanRedo(restored),
+                    hasUnsavedEdits = hasEdits,
+                    timeline = listOf(
+                        TimelineItem.AssistantMessage(
+                            id = newId("msg"),
+                            text = "Restored previous session: ${info.displayName}.",
+                        )
+                    ),
+                )
+            }
+        }
+    }
+
+    private fun checkLargeInpaintBox(
+        info: ActiveFileInfo,
+        routing: RoutingResult.Dispatch,
+        commandText: String,
+    ): LargeFillConfirmationState? {
+        val raw = routing.slots["bounding_box"] as? List<*> ?: return null
+        if (raw.size != 4) return null
+        val coords = raw.mapNotNull {
+            when (it) {
+                is Number -> it.toInt()
+                is String -> it.trim().toIntOrNull()
+                else -> null
+            }
+        }
+        if (coords.size != 4) return null
+        val filePath = sessionPort.getActiveVersionFilePath(info.sessionId)
+        val dims = filePath?.let { sessionPort.readImageDimensions(it) }
+            ?: if (info.imageWidthPx != null && info.imageHeightPx != null) {
+                StudioImageDimensions(info.imageWidthPx, info.imageHeightPx)
+            } else {
+                return null
+            }
+        val boxW = abs(coords[2] - coords[0])
+        val boxH = abs(coords[3] - coords[1])
+        val isLarge = boxW > dims.widthPx * largeAreaSideFraction ||
+            boxH > dims.heightPx * largeAreaSideFraction
+        if (!isLarge) return null
+        val summary = "Selected area (${boxW}×${boxH} px) is large for this ${dims.widthPx}×${dims.heightPx} px photo. Large fills can show visible seams."
+        return LargeFillConfirmationState(
+            commandText = commandText,
+            routing = routing,
+            boxWidthPx = boxW,
+            boxHeightPx = boxH,
+            imageWidthPx = dims.widthPx,
+            imageHeightPx = dims.heightPx,
+            areaSummary = summary,
+        )
+    }
+
+    private fun buildActiveFileInfo(snapshot: SessionSnapshot): ActiveFileInfo {
+        val filePath = sessionPort.getActiveVersionFilePath(snapshot.sessionId)
+        val dims = if (snapshot.fileKind == SessionFileKind.IMAGE && filePath != null) {
+            sessionPort.readImageDimensions(filePath)
+        } else {
+            null
+        }
+        return ActiveFileInfo(
+            sessionId = snapshot.sessionId,
+            displayName = snapshot.originalDisplayName.ifBlank { "Untitled" },
+            fileKind = snapshot.fileKind,
+            mimeType = snapshot.activeVersion?.mimeType ?: snapshot.originalMimeType,
+            sizeBytes = snapshot.activeVersion?.sizeBytes ?: snapshot.originalSizeBytes,
+            activeVersionLabel = snapshot.activeVersion?.label ?: "Original",
+            activeVersionCount = snapshot.versions.size,
+            thumbnailPath = sessionPort.getThumbnailFilePath(snapshot.sessionId, snapshot),
+            imageWidthPx = dims?.widthPx,
+            imageHeightPx = dims?.heightPx,
+        )
+    }
+
+    private fun computeCanUndo(snapshot: SessionSnapshot): Boolean =
+        if (snapshot.fileKind == SessionFileKind.DOCUMENT) {
+            (patchSession?.canUndo == true) || snapshot.canUndo
+        } else {
+            snapshot.canUndo
+        }
+
+    private fun computeCanRedo(snapshot: SessionSnapshot): Boolean =
+        if (snapshot.fileKind == SessionFileKind.DOCUMENT) {
+            (patchSession?.canRedo == true) || snapshot.canRedo
+        } else {
+            snapshot.canRedo
+        }
+
+    private fun setErrorState(
+        fileInfo: ActiveFileInfo?,
+        message: String,
+        recoveryAction: StudioErrorRecovery,
+        retryEvent: StudioEvent?,
+    ) {
+        _uiState.update {
+            it.copy(
+                phase = StudioPhase.Error(
+                    fileInfo = fileInfo,
+                    message = message,
+                    recoveryAction = recoveryAction,
+                    retryEvent = retryEvent,
+                )
+            )
+        }
+        appendTimeline(
+            TimelineItem.ErrorCard(
+                id = newId("err"),
+                message = message,
+                recoveryAction = recoveryAction,
+                canRetry = retryEvent != null,
+            )
+        )
+    }
+
+    private fun appendTimeline(item: TimelineItem) {
+        _uiState.update { it.copy(timeline = it.timeline + item) }
+    }
+
+    private fun markLastPendingCardAccepted(items: List<TimelineItem>): List<TimelineItem> {
+        val idx = items.indexOfLast {
+            (it is TimelineItem.ImageResultCard && !it.accepted) ||
+                (it is TimelineItem.PatchProposalCard && !it.accepted)
+        }
+        if (idx < 0) return items
+        return items.toMutableList().apply {
+            val target = this[idx]
+            this[idx] = when (target) {
+                is TimelineItem.ImageResultCard -> target.copy(accepted = true)
+                is TimelineItem.PatchProposalCard -> target.copy(accepted = true)
+                else -> target
+            }
+        }
+    }
+
+    private fun defaultAlternativesFor(kind: SessionFileKind): List<ClarificationChip> =
+        if (kind == SessionFileKind.IMAGE) {
+            listOf(
+                ClarificationChip("alt_passport", "Passport photo", "US visa photo white background"),
+                ClarificationChip("alt_compress", "Compress under 50 KB", "compress photo under 50kb"),
+                ClarificationChip("alt_bg", "White background", "replace background with white"),
+            )
+        } else {
+            listOf(
+                ClarificationChip("alt_summary", "Summarize", "summarize document"),
+                ClarificationChip("alt_search", "Search text", "search for total"),
+            )
+        }
+
+    private fun newId(prefix: String): String = "${prefix}_${nextId.getAndIncrement()}"
+
+    companion object {
+        const val INTERNAL_INGEST_ID = "internal_document_ingest"
+        const val LARGE_AREA_SIDE_FRACTION = 0.15f
+    }
+}

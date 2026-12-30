@@ -1,0 +1,35 @@
+<resources>
+    <string name="ds_gallery_title">Component gallery</string>
+    <string name="ds_gallery_back_cd">Navigate back</string>
+    <string name="ds_gallery_theme_section">Theme</string>
+    <string name="ds_gallery_dark_mode">Dark theme</string>
+    <string name="ds_gallery_dynamic_color">Dynamic color</string>
+    <string name="ds_gallery_privacy_section">Privacy badge</string>
+    <string name="ds_gallery_chips_section">Action chip row</string>
+    <string name="ds_gallery_chip_passport">Passport photo</string>
+    <string name="ds_gallery_chip_compress">Compress under 50 KB</string>
+    <string name="ds_gallery_chip_summarize">Summarize</string>
+    <string name="ds_gallery_chip_search">Search document</string>
+    <string name="ds_gallery_banners_section">Banners</string>
+    <string name="ds_gallery_warning_sample">Output is 63.4 KB, exceeding the 50 KB target budget.</string>
+    <string name="ds_gallery_notice_sample">OCR text — verify important numbers, dates, and amounts.</string>
+    <string name="ds_gallery_notice_ai_sample">AI-generated summary of pages 1–3, verify important facts.</string>
+    <string name="ds_gallery_result_section">Result card shell</string>
+    <string name="ds_gallery_result_title">US visa photo ready</string>
+    <string name="ds_gallery_result_subtitle">600 × 600 px • 142 KB</string>
+    <string name="ds_gallery_result_body">Background replaced with solid white. Head framing is 58% of the photo.</string>
+    <string name="ds_gallery_result_accept">Accept</string>
+    <string name="ds_gallery_result_export">Export</string>
+    <string name="ds_gallery_progress_section">Progress card</string>
+    <string name="ds_gallery_progress_title">Summarizing document</string>
+    <string name="ds_gallery_progress_detail">Chunk 2 of 3 • about 40 seconds remaining</string>
+    <string name="ds_gallery_progress_indeterminate_title">Reading scanned pages</string>
+    <string name="ds_gallery_progress_indeterminate_detail">Running on-device text recognition…</string>
+    <string name="ds_gallery_empty_section">Empty state</string>
+    <string name="ds_gallery_empty_title">No file open</string>
+    <string name="ds_gallery_empty_message">Choose a photo or document to edit privately on your device.</string>
+    <string name="ds_gallery_empty_action">Choose file</string>
+    <string name="ds_gallery_last_action">Last action: %1$s</string>
+    <string name="ds_gallery_preview_notice">Edited copy — original file is unchanged.</string>
+    <string name="ds_gallery_preview_warning">Large fill area selected; review the preview carefully.</string>
+</resources>
