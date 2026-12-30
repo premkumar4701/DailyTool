@@ -6,7 +6,7 @@ import androidx.test.platform.app.InstrumentationRegistry
 import io.github.premkumar4701.dailytool.core.common.SkillExecutionResult
 import io.github.premkumar4701.dailytool.domain.skills.PassportPhotoSkill
 import io.github.premkumar4701.dailytool.domain.skills.executors.ImageSkillOutput
-import io.github.premkumar4701.dailytool.domain.skills.executors.createImageSkillDispatcher
+import io.github.premkumar4701.dailytool.domain.skills.executors.createSkillDispatcher
 import io.github.premkumar4701.dailytool.domain.skills.registry.model.FileKind
 import io.github.premkumar4701.dailytool.domain.skills.registry.router.RoutingResult
 import io.github.premkumar4701.dailytool.domain.skills.registry.router.SkillPreRouter
@@ -66,7 +66,12 @@ class RegressionPhotosInstrumentedTest {
             for (photo in photos) {
                 val hashBefore = sha256(photo)
                 val uri = Uri.fromFile(photo)
-                val dispatcher = createImageSkillDispatcher(context, uri, passportSkill, segmenter)
+                val dispatcher = createSkillDispatcher(
+                    context = context,
+                    imageUri = uri,
+                    passportSkill = passportSkill,
+                    segmenterEngine = segmenter
+                )
 
                 // 1. Passport (US: 600x600, <= 240 KB)
                 val rPassport = SkillPreRouter.route("US visa photo white bg under 240kb", FileKind.IMAGE) as RoutingResult.Dispatch

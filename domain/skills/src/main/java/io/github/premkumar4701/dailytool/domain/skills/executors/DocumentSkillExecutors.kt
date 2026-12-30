@@ -11,8 +11,9 @@ import io.github.premkumar4701.dailytool.domain.skills.SmartPatchOutcome
 import io.github.premkumar4701.dailytool.domain.skills.SmartPatchSkill
 import io.github.premkumar4701.dailytool.domain.skills.SummaryOutcome
 import io.github.premkumar4701.dailytool.domain.skills.SummaryProgress
-import io.github.premkumar4701.dailytool.domain.skills.registry.dispatch.SkillDispatcher
+import io.github.premkumar4701.dailytool.domain.skills.registry.dispatch.SkillDispatchMetadata
 import io.github.premkumar4701.dailytool.domain.skills.registry.dispatch.SkillExecutor
+import io.github.premkumar4701.dailytool.domain.skills.registry.dispatch.SkillNotice
 import io.github.premkumar4701.dailytool.domain.skills.registry.model.SearchMode
 import io.github.premkumar4701.dailytool.domain.skills.registry.request.SkillExecutionRequest
 
@@ -41,7 +42,9 @@ data class DocumentSearchSkillOutput(
     val summary: String,
     val containsOcrText: Boolean = false,
     val ocrNotice: String? = null,
-)
+    override val warnings: List<String> = emptyList(),
+    override val notices: List<SkillNotice> = if (containsOcrText) listOf(SkillNotice.OcrVerify) else emptyList(),
+) : SkillDispatchMetadata
 
 private val AMOUNT_LIKE_REGEX = Regex("""^[₹$€£]?\s*\d{1,3}(?:,\d{3})*(?:\.\d{1,2})?\.?$""")
 
@@ -94,6 +97,11 @@ class SearchDocumentSkillExecutor(
                     val truncNote = if (rawResult.truncated) " (truncated)" else ""
                     "${hits.size} match(es)$truncNote for \"${request.query}\" (${request.mode.wireName}) in ${elapsedMs}ms.$ocrSuffix"
                 }
+                val warnings = if (rawResult.truncated) {
+                    listOf("Search results were truncated to the maximum limit.")
+                } else {
+                    emptyList()
+                }
                 SkillExecutionResult.Success(
                     data = DocumentSearchSkillOutput(
                         query = request.query,
@@ -104,6 +112,8 @@ class SearchDocumentSkillExecutor(
                         summary = summary,
                         containsOcrText = anyOcr,
                         ocrNotice = notice,
+                        warnings = warnings,
+                        notices = if (anyOcr) listOf(SkillNotice.OcrVerify) else emptyList(),
                     ),
                     summary = summary,
                 )
@@ -209,39 +219,3 @@ class SmartPatchSkillExecutor(
     }
 }
 
-/**
- * Creates a [SkillDispatcher] with `skill_search_document` (and optionally
- * `skill_summarize_document` and `skill_create_smart_patch`) bound to the active session's [SessionSearchStore].
- */
-fun createDocumentSkillDispatcher(
-    searchStore: SessionSearchStore,
-    docId: String? = null,
-    summarySkill: DocumentSummarySkill? = null,
-    smartPatchSkill: SmartPatchSkill? = null,
-    isCancelled: () -> Boolean = { false },
-    onSummaryProgress: (SummaryProgress) -> Unit = {},
-): SkillDispatcher = SkillDispatcher.Builder()
-    .bindSearchDocument(SearchDocumentSkillExecutor(searchStore))
-    .apply {
-        if (docId != null && summarySkill != null) {
-            bindSummarizeDocument(
-                SummarizeDocumentSkillExecutor(
-                    searchStore = searchStore,
-                    docId = docId,
-                    summarySkill = summarySkill,
-                    isCancelled = isCancelled,
-                    onProgress = onSummaryProgress,
-                )
-            )
-        }
-        if (docId != null && smartPatchSkill != null) {
-            bindSmartPatch(
-                SmartPatchSkillExecutor(
-                    searchStore = searchStore,
-                    docId = docId,
-                    smartPatchSkill = smartPatchSkill,
-                )
-            )
-        }
-    }
-    .build()

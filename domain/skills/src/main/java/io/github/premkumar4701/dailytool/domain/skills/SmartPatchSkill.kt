@@ -4,6 +4,8 @@ import io.github.premkumar4701.dailytool.core.storage.search.DocumentParagraph
 import io.github.premkumar4701.dailytool.core.storage.search.PageKind
 import io.github.premkumar4701.dailytool.core.storage.search.PatchEligibility
 import io.github.premkumar4701.dailytool.core.storage.search.checkPatchEligibility
+import io.github.premkumar4701.dailytool.domain.skills.registry.dispatch.SkillDispatchMetadata
+import io.github.premkumar4701.dailytool.domain.skills.registry.dispatch.SkillNotice
 import java.io.DataInputStream
 import java.io.DataOutputStream
 import java.io.File
@@ -163,7 +165,13 @@ data class PatchProposal(
 )
 
 sealed interface SmartPatchOutcome {
-    data class Proposed(val proposal: PatchProposal) : SmartPatchOutcome
+    data class Proposed(val proposal: PatchProposal) : SmartPatchOutcome, SkillDispatchMetadata {
+        override val warnings: List<String>
+            get() = proposal.warnings
+
+        override val notices: List<SkillNotice>
+            get() = listOf(SkillNotice.EditedCopy)
+    }
 
     data class RefusedOcrOnly(
         val paragraphIndex: Int,
@@ -172,7 +180,13 @@ sealed interface SmartPatchOutcome {
         val suggestedText: String,
         val reason: String,
         val copyOnly: Boolean = true,
-    ) : SmartPatchOutcome
+    ) : SmartPatchOutcome, SkillDispatchMetadata {
+        override val warnings: List<String>
+            get() = emptyList()
+
+        override val notices: List<SkillNotice>
+            get() = listOf(SkillNotice.OcrCopyOnly)
+    }
 
     data class Refused(
         val code: SmartPatchRefusalCode,

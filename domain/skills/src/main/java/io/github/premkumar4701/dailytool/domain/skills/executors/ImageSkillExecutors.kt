@@ -13,23 +13,47 @@ import io.github.premkumar4701.dailytool.domain.skills.GarmentRecolorSkill
 import io.github.premkumar4701.dailytool.domain.skills.InpaintBlemishSkill
 import io.github.premkumar4701.dailytool.domain.skills.PassportPhotoSkill
 import io.github.premkumar4701.dailytool.engine.image.inpaint.InpaintBox
-import io.github.premkumar4701.dailytool.domain.skills.registry.dispatch.SkillDispatcher
+import io.github.premkumar4701.dailytool.domain.skills.registry.dispatch.SkillDispatchMetadata
 import io.github.premkumar4701.dailytool.domain.skills.registry.dispatch.SkillExecutor
+import io.github.premkumar4701.dailytool.domain.skills.registry.dispatch.SkillNotice
 import io.github.premkumar4701.dailytool.domain.skills.registry.model.FitMode
 import io.github.premkumar4701.dailytool.domain.skills.registry.request.SkillExecutionRequest
 import io.github.premkumar4701.dailytool.engine.image.CanvasTransformTool
 import io.github.premkumar4701.dailytool.engine.image.ImageSegmenterEngine
 import io.github.premkumar4701.dailytool.engine.image.SegmentationModelUnavailableException
+import io.github.premkumar4701.dailytool.engine.image.model.InpaintWarningCode
 import io.github.premkumar4701.dailytool.engine.image.model.PassportPhotoPreset
+import java.util.Locale
 import kotlin.math.min
 import kotlin.math.roundToInt
+
+internal const val IMAGE_BACKGROUND_UNSUPPORTED_WARNING =
+    "image backgrounds are not supported; used solid color"
+
+internal fun kbBudgetMissWarning(
+    sizeKb: Double,
+    quality: Int,
+    maxKb: Int,
+    withinTargetBudget: Boolean
+): String? = if (withinTargetBudget) {
+    null
+} else {
+    "Output is ${String.format(Locale.US, "%.1f", sizeKb)} KB at Q=$quality, exceeding the $maxKb KB budget."
+}
+
+internal fun removeBackgroundWarnings(replacementImageId: String?): List<String> =
+    if (replacementImageId.isNullOrBlank()) emptyList() else listOf(IMAGE_BACKGROUND_UNSUPPORTED_WARNING)
+
+internal fun inpaintNotices(hasLargeArea: Boolean): List<SkillNotice> =
+    if (hasLargeArea) listOf(SkillNotice.LargeArea) else emptyList()
 
 data class ImageSkillOutput(
     val beforePreviewBitmap: Bitmap,
     val afterBitmap: Bitmap,
     val summary: String,
-    val warnings: List<String> = emptyList()
-)
+    override val warnings: List<String> = emptyList(),
+    override val notices: List<SkillNotice> = emptyList()
+) : SkillDispatchMetadata
 
 class PassportPhotoSkillExecutor(
     private val context: Context,
@@ -120,11 +144,18 @@ class ResizeCompressSkillExecutor(
         if (transformed !== source) source.recycle()
 
         val maxKb = request.maxKb
+        val warnings = mutableListOf<String>()
         val summary = if (maxKb != null) {
             val compressed = CanvasTransformTool.compressJpegBinarySearch(transformed, maxKb)
+            kbBudgetMissWarning(
+                sizeKb = compressed.sizeKb,
+                quality = compressed.quality,
+                maxKb = maxKb,
+                withinTargetBudget = compressed.withinTargetBudget
+            )?.let(warnings::add)
             val ms = (System.nanoTime() - startNs) / 1_000_000L
             "Resize/Compress: ${transformed.width}x${transformed.height} | $bgInfo " +
-                "(${String.format("%.1f", compressed.sizeKb)} KB @ Q=${compressed.quality}, ${compressed.iterations} iters, budget<=${maxKb}KB=${compressed.withinTargetBudget}) in ${ms}ms"
+                "(${String.format(Locale.US, "%.1f", compressed.sizeKb)} KB @ Q=${compressed.quality}, ${compressed.iterations} iters, budget<=${maxKb}KB=${compressed.withinTargetBudget}) in ${ms}ms"
         } else {
             val ms = (System.nanoTime() - startNs) / 1_000_000L
             "Resize: ${transformed.width}x${transformed.height} (${request.fitMode.wireName}) | $bgInfo in ${ms}ms"
@@ -134,7 +165,8 @@ class ResizeCompressSkillExecutor(
             data = ImageSkillOutput(
                 beforePreviewBitmap = before,
                 afterBitmap = transformed,
-                summary = summary
+                summary = summary,
+                warnings = warnings
             ),
             summary = summary
         )
@@ -175,12 +207,14 @@ class RemoveBackgroundSkillExecutor(
         maskResult.maskBitmap.recycle()
         replaced.recycle()
         val ms = (System.nanoTime() - startNs) / 1_000_000L
+        val warnings = removeBackgroundWarnings(request.replacementImageId)
         val summary = "Remove BG -> ${request.replacementColorHex} (fg=${(maskResult.foregroundCoverage * 100).toInt()}%) in ${ms}ms"
         SkillExecutionResult.Success(
             data = ImageSkillOutput(
                 beforePreviewBitmap = before,
                 afterBitmap = after,
-                summary = summary
+                summary = summary,
+                warnings = warnings
             ),
             summary = summary
         )
@@ -258,7 +292,10 @@ class InpaintBlemishSkillExecutor(
                         beforePreviewBitmap = data.beforePreviewBitmap,
                         afterBitmap = preview,
                         summary = outcome.summary,
-                        warnings = data.warnings.map { it.message }
+                        warnings = data.warnings.map { it.message },
+                        notices = inpaintNotices(
+                            hasLargeArea = data.warnings.any { it.code == InpaintWarningCode.LARGE_AREA }
+                        )
                     ),
                     summary = outcome.summary
                 )
@@ -268,21 +305,6 @@ class InpaintBlemishSkillExecutor(
         }
     }
 }
-
-fun createImageSkillDispatcher(
-    context: Context,
-    imageUri: Uri,
-    passportSkill: PassportPhotoSkill,
-    segmenterEngine: ImageSegmenterEngine,
-    garmentRecolorSkill: GarmentRecolorSkill = GarmentRecolorSkill(segmenterEngine),
-    inpaintBlemishSkill: InpaintBlemishSkill = InpaintBlemishSkill()
-): SkillDispatcher = SkillDispatcher.Builder()
-    .bindPassportPhoto(PassportPhotoSkillExecutor(context, imageUri, passportSkill))
-    .bindResizeCompress(ResizeCompressSkillExecutor(context, imageUri, segmenterEngine))
-    .bindRemoveBackground(RemoveBackgroundSkillExecutor(context, imageUri, segmenterEngine))
-    .bindRecolorGarment(GarmentRecolorSkillExecutor(context, imageUri, garmentRecolorSkill))
-    .bindInpaintBlemish(InpaintBlemishSkillExecutor(context, imageUri, inpaintBlemishSkill))
-    .build()
 
 private fun padAndScale(source: Bitmap, targetW: Int, targetH: Int, padColor: Int): Bitmap {
     val output = Bitmap.createBitmap(targetW, targetH, Bitmap.Config.ARGB_8888)

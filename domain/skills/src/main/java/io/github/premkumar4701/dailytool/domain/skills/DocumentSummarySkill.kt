@@ -3,6 +3,8 @@ package io.github.premkumar4701.dailytool.domain.skills
 import io.github.premkumar4701.dailytool.core.modeldelivery.model.ModelState
 import io.github.premkumar4701.dailytool.core.storage.search.DocumentPage
 import io.github.premkumar4701.dailytool.core.storage.search.OCR_VERIFICATION_NOTICE
+import io.github.premkumar4701.dailytool.domain.skills.registry.dispatch.SkillDispatchMetadata
+import io.github.premkumar4701.dailytool.domain.skills.registry.dispatch.SkillNotice
 import io.github.premkumar4701.dailytool.domain.skills.registry.model.PageRange
 import io.github.premkumar4701.dailytool.domain.skills.registry.model.SummaryDepth
 import io.github.premkumar4701.dailytool.engine.llm.LlmEngine
@@ -244,9 +246,20 @@ sealed interface SummaryOutcome {
         val aiGenerated: Boolean = true,
         val sourceRangeLabel: String = "",
         val mode: SummaryMode = if (usedMapReduce) SummaryMode.MAP_REDUCE else SummaryMode.DIRECT,
-    ) : SummaryOutcome {
+    ) : SummaryOutcome, SkillDispatchMetadata {
         val disclosureLabel: String
             get() = "AI-generated summary of $sourceRangeLabel, verify important facts"
+
+        override val warnings: List<String>
+            get() = emptyList()
+
+        override val notices: List<SkillNotice>
+            get() = buildList {
+                add(SkillNotice.AiGeneratedSummary(sourceRangeLabel))
+                if (containsOcrText) {
+                    add(SkillNotice.OcrVerify)
+                }
+            }
     }
 
     data class ExceedsCap(

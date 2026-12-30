@@ -10,6 +10,7 @@ import io.github.premkumar4701.dailytool.core.storage.search.PageKind
 import io.github.premkumar4701.dailytool.core.storage.search.TextProvenance
 import io.github.premkumar4701.dailytool.domain.skills.registry.SkillRegistry
 import io.github.premkumar4701.dailytool.domain.skills.registry.dispatch.SkillDispatcher
+import io.github.premkumar4701.dailytool.domain.skills.registry.dispatch.SkillNotice
 import io.github.premkumar4701.dailytool.domain.skills.registry.model.FileKind
 import io.github.premkumar4701.dailytool.domain.skills.registry.model.SearchMode
 import io.github.premkumar4701.dailytool.domain.skills.registry.request.SkillExecutionRequest
@@ -184,6 +185,10 @@ class SkillEndToEndIntegrationTest {
         assertEquals(SummaryMode.DIRECT, sumData.mode)
         assertTrue(sumData.containsOcrText)
         assertEquals(OCR_VERIFICATION_NOTICE, sumData.ocrNotice)
+        assertEquals(
+            listOf(SkillNotice.AiGeneratedSummary("pages 1-2"), SkillNotice.OcrVerify),
+            sumOut.notices
+        )
 
         // 7. Search Document
         val rSearch = SkillPreRouter.route("search for force majeure", FileKind.DOCUMENT) as RoutingResult.Dispatch
@@ -199,6 +204,7 @@ class SkillEndToEndIntegrationTest {
         assertEquals(2, patchData.proposal.paragraphIndex)
         assertEquals(SMART_PATCH_EDITED_COPY_NOTICE, patchData.proposal.copyNotice)
         assertTrue(patchData.proposal.diffText.contains("[+Updated+]"))
+        assertEquals(listOf(SkillNotice.EditedCopy), patchOut.notices)
 
         // 9. Unhandled-slot warning surfaced through SkillDispatcher
         val warnDispatch = dispatcher.dispatch(

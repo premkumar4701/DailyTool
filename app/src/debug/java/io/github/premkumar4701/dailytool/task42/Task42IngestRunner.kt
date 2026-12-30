@@ -8,7 +8,7 @@ import android.util.Log
 import io.github.premkumar4701.dailytool.core.common.SkillExecutionResult
 import io.github.premkumar4701.dailytool.core.storage.search.SessionSearchStore
 import io.github.premkumar4701.dailytool.domain.skills.executors.DocumentSearchSkillOutput
-import io.github.premkumar4701.dailytool.domain.skills.executors.createDocumentSkillDispatcher
+import io.github.premkumar4701.dailytool.domain.skills.executors.createSkillDispatcher
 import io.github.premkumar4701.dailytool.domain.skills.registry.SkillRegistry
 import io.github.premkumar4701.dailytool.domain.skills.registry.router.RoutingResult
 import io.github.premkumar4701.dailytool.engine.document.DocumentMimeTypes
@@ -42,7 +42,7 @@ internal object Task42IngestRunner {
 
         val store = SessionSearchStore(context, dbFile, batchSize = 20)
         val ingestor = DocumentIngestor(ocrCharThreshold = 30)
-        val dispatcher = createDocumentSkillDispatcher(store)
+        val dispatcher = createSkillDispatcher(searchStore = store)
 
         try {
             val targets = listOf(

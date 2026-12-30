@@ -17,7 +17,7 @@ import io.github.premkumar4701.dailytool.core.storage.search.PatchEligibility
 import io.github.premkumar4701.dailytool.core.storage.search.SessionSearchStore
 import io.github.premkumar4701.dailytool.core.storage.search.checkPatchEligibility
 import io.github.premkumar4701.dailytool.domain.skills.executors.DocumentSearchSkillOutput
-import io.github.premkumar4701.dailytool.domain.skills.executors.createDocumentSkillDispatcher
+import io.github.premkumar4701.dailytool.domain.skills.executors.createSkillDispatcher
 import io.github.premkumar4701.dailytool.domain.skills.registry.SkillRegistry
 import io.github.premkumar4701.dailytool.domain.skills.registry.router.RoutingResult
 import io.github.premkumar4701.dailytool.engine.document.DocumentMimeTypes
@@ -166,7 +166,7 @@ internal object Task43OcrRunner {
                         )
 
                         // Verify search over OCR text via SkillDispatcher carries OCR verification notice
-                        val dispatcher = createDocumentSkillDispatcher(store)
+                        val dispatcher = createSkillDispatcher(searchStore = store)
                         runBlocking {
                             val checks = listOf(
                                 Triple("Flame", "exact", "word 'Flame'"),

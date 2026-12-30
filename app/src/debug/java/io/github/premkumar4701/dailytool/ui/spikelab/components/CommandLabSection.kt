@@ -44,9 +44,7 @@ import io.github.premkumar4701.dailytool.domain.skills.SummaryOutcome
 import io.github.premkumar4701.dailytool.domain.skills.SummaryProgress
 import io.github.premkumar4701.dailytool.domain.skills.executors.DocumentSearchSkillOutput
 import io.github.premkumar4701.dailytool.domain.skills.executors.ImageSkillOutput
-import io.github.premkumar4701.dailytool.domain.skills.executors.createDocumentSkillDispatcher
-import io.github.premkumar4701.dailytool.domain.skills.executors.createImageSkillDispatcher
-import io.github.premkumar4701.dailytool.domain.skills.registry.dispatch.SkillDispatcher
+import io.github.premkumar4701.dailytool.domain.skills.executors.createSkillDispatcher
 import io.github.premkumar4701.dailytool.domain.skills.registry.model.FileKind
 import io.github.premkumar4701.dailytool.domain.skills.registry.model.SuggestedAction
 import io.github.premkumar4701.dailytool.domain.skills.registry.router.RoutingResult
@@ -620,9 +618,14 @@ suspend fun executeDispatchedSkill(
 ): CommandDispatchUiResult {
     val dispatcher = when {
         imageUri != null && imageSelected ->
-            createImageSkillDispatcher(context, imageUri, passportSkill, segmenterEngine)
+            createSkillDispatcher(
+                context = context,
+                imageUri = imageUri,
+                passportSkill = passportSkill,
+                segmenterEngine = segmenterEngine,
+            )
         !imageSelected && searchStore != null ->
-            createDocumentSkillDispatcher(
+            createSkillDispatcher(
                 searchStore = searchStore,
                 docId = docId,
                 summarySkill = summarySkill,
@@ -630,7 +633,7 @@ suspend fun executeDispatchedSkill(
                 isCancelled = isSummaryCancelled,
                 onSummaryProgress = onSummaryProgress,
             )
-        else -> SkillDispatcher.Builder().build()
+        else -> createSkillDispatcher()
     }
     val output = dispatcher.dispatch(dispatch)
     return when (val result = output.result) {
@@ -639,7 +642,6 @@ suspend fun executeDispatchedSkill(
             val searchData = result.data as? DocumentSearchSkillOutput
             val summaryData = result.data as? SummaryOutcome.Success
             val patchData = result.data as? SmartPatchOutcome.Proposed
-            val combinedWarnings = output.warnings + (imageData?.warnings ?: emptyList()) + (patchData?.proposal?.warnings ?: emptyList())
             CommandDispatchUiResult(
                 preview = imageData?.let {
                     CommandExecutionPreview(
@@ -651,7 +653,7 @@ suspend fun executeDispatchedSkill(
                 searchOutput = searchData,
                 summaryOutput = summaryData,
                 patchProposal = patchData,
-                warnings = combinedWarnings,
+                warnings = output.warnings,
                 status = result.summary
             )
         }

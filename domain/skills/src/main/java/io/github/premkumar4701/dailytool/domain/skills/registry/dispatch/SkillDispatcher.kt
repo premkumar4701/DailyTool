@@ -49,10 +49,22 @@ class SkillDispatcher private constructor(
                 userMessage = "${displayNameFor(routing.skillId)} failed: ${t.message ?: "unexpected error"}"
             )
         }
+        val payloadMeta = when (executionResult) {
+            is SkillExecutionResult.Success -> executionResult.data as? SkillDispatchMetadata
+            is SkillExecutionResult.PartialFailure -> executionResult.rollbackState as? SkillDispatchMetadata
+            is SkillExecutionResult.Unrecoverable -> null
+        }
+        val combinedWarnings = if (payloadMeta == null || payloadMeta.warnings.isEmpty()) {
+            valid.warnings
+        } else {
+            (valid.warnings + payloadMeta.warnings).distinct()
+        }
+        val liftedNotices = payloadMeta?.notices?.distinct().orEmpty()
         return SkillDispatchOutput(
             skillId = routing.skillId,
             result = executionResult,
-            warnings = valid.warnings
+            warnings = combinedWarnings,
+            notices = liftedNotices
         )
     }
 
