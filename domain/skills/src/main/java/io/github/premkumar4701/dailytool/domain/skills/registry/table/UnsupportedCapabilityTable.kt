@@ -8,7 +8,7 @@ object UnsupportedCapabilityTable {
         UnsupportedCapability(
             id = "translate",
             label = "Document or text translation",
-            triggersEn = listOf("translate", "translation", "convert language", "in tamil", "in hindi", "in japanese"),
+            triggersEn = listOf("translate", "translation", "convert language"),
             triggersHinglish = listOf("anuvad", "bhasha badlo", "hindi mein convert"),
             userMessage = "Offline translation is not supported in DailyTool.",
             supportedAlternatives = listOf(
@@ -118,7 +118,12 @@ object UnsupportedCapabilityTable {
         UnsupportedCapability(
             id = "web_or_live_info",
             label = "Live web lookup, weather, or bookings",
-            triggersEn = listOf("weather", "forecast", "book a flight", "news", "stock price", "google", "browse web", "internet"),
+            triggersEn = listOf(
+                "weather", "forecast", "book a flight", "news", "stock price",
+                "current price", "live price", "today's price",
+                "live score", "match score", "cricket score", "scores",
+                "google", "browse web", "internet"
+            ),
             triggersHinglish = listOf("mausam", "flight book", "online check karo"),
             userMessage = "DailyTool has no internet access and cannot fetch live information or make bookings.",
             supportedAlternatives = listOf(

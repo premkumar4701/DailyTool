@@ -117,8 +117,10 @@ class PlatformPdfExporter(
         outputStream: OutputStream,
         sourceFileName: String? = null,
         appliedPatchCount: Int = 0,
+        onProgress: (label: String, progress: Float?) -> Unit = { _, _ -> },
     ): PdfExportResult {
         val t0 = System.nanoTime()
+        onProgress("Preparing PDF layout…", null)
         val plan = PdfLayoutPlanner(measurer, spec).plan(paragraphs)
         val regularTf = Typeface.SANS_SERIF
         val boldTf = Typeface.create(Typeface.SANS_SERIF, Typeface.BOLD)
@@ -144,6 +146,12 @@ class PlatformPdfExporter(
         try {
             val totalPages = plan.pageCount
             for (planned in plan.pages) {
+                val fraction = if (totalPages > 0) {
+                    (planned.pageNumber - 1).toFloat() / totalPages.toFloat()
+                } else {
+                    null
+                }
+                onProgress("Writing page ${planned.pageNumber} of $totalPages", fraction)
                 val pageInfo = PdfDocument.PageInfo.Builder(
                     spec.pageWidthPt,
                     spec.pageHeightPt,

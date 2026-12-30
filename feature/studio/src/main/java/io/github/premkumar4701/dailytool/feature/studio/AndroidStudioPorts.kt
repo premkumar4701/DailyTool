@@ -138,6 +138,9 @@ class AndroidStudioDocumentIngestPort(
     ): DocumentIngestResult {
         val store = getOrOpenStore(sessionId)
         val file = File(filePath)
+        var latestStatus = "Reading document…"
+        var latestFraction: Float? = null
+        onProgress(StudioProgressUpdate(latestStatus, latestFraction))
         return ParcelFileDescriptor.open(file, ParcelFileDescriptor.MODE_READ_ONLY).use { pfd ->
             ingestor.ingest(
                 docId = sessionId,
@@ -146,17 +149,25 @@ class AndroidStudioDocumentIngestPort(
                 sink = SessionSearchStoreIndexSink(store),
                 openExtractor = { it.open(pfd, password) },
                 isCancelled = isCancelled,
+                onStatusMessage = { status ->
+                    latestStatus = status
+                    onProgress(StudioProgressUpdate(latestStatus, latestFraction))
+                },
                 onProgress = { indexedUnits, totalUnits ->
                     val fraction = if (totalUnits > 0) {
-                        indexedUnits.toFloat() / totalUnits.toFloat()
+                        (indexedUnits.toFloat() / totalUnits.toFloat()).coerceIn(0f, 1f)
                     } else {
                         null
                     }
-                    val label = if (totalUnits > 0) {
-                        "Reading $indexedUnits of $totalUnits…"
+                    latestFraction = fraction
+                    val label = if (latestStatus.startsWith("OCR")) {
+                        latestStatus
+                    } else if (totalUnits > 0) {
+                        "Reading page $indexedUnits of $totalUnits"
                     } else {
                         "Reading document…"
                     }
+                    latestStatus = label
                     onProgress(StudioProgressUpdate(label, fraction))
                 },
             )
@@ -193,6 +204,18 @@ class AndroidStudioSkillDispatchPort(
     ): StudioDispatchOutcome {
         val file = File(filePath)
         val isImage = activeFile.fileKind == SessionFileKind.IMAGE
+        if (isImage) {
+            val bounds = BitmapFactory.Options().apply { inJustDecodeBounds = true }
+            BitmapFactory.decodeFile(filePath, bounds)
+            val pixelCount = if (bounds.outWidth > 0 && bounds.outHeight > 0) {
+                bounds.outWidth.toLong() * bounds.outHeight.toLong()
+            } else {
+                0L
+            }
+            if (pixelCount > 0L) {
+                llmEngine.prepareForHighResImage(pixelCount)
+            }
+        }
         val searchStore = if (!isImage) ingestPort.getOrOpenStore(activeFile.sessionId) else null
         val summarySkill = DocumentSummarySkill(
             llmEngine = llmEngine,
@@ -212,8 +235,10 @@ class AndroidStudioSkillDispatchPort(
             smartPatchSkill = if (!isImage) smartPatchSkill else null,
             isCancelled = isCancelled,
             onSummaryProgress = { p ->
-                val fraction = if (p.totalChunks > 0) p.chunkIndex.toFloat() / p.totalChunks else null
-                onProgress(StudioProgressUpdate(p.label, fraction))
+                onProgress(StudioProgressUpdate(p.label, p.progressFraction))
+            },
+            onImageProgress = { label, fraction ->
+                onProgress(StudioProgressUpdate(label, fraction))
             },
         )
 
@@ -319,9 +344,16 @@ class AndroidStudioExportPort(
         format: StudioExportFormat,
         patchedParagraphs: List<DocumentParagraph>?,
         appliedPatchCount: Int,
+        onProgress: (StudioProgressUpdate) -> Unit,
     ): SaveResult {
+        onProgress(StudioProgressUpdate("Preparing export…", null))
         if (format == StudioExportFormat.IMAGE_ACTIVE) {
-            return cacheManager.saveActiveVersionToUri(sessionId, destinationUri)
+            onProgress(StudioProgressUpdate("Saving image…", 0.5f))
+            val res = cacheManager.saveActiveVersionToUri(sessionId, destinationUri)
+            if (res is SaveResult.Saved) {
+                onProgress(StudioProgressUpdate("Saved", 1f))
+            }
+            return res
         }
         val paragraphs = patchedParagraphs
             ?: return SaveResult.Error(SaveErrorReason.NoActiveVersion("No document content available to export."))
@@ -329,6 +361,7 @@ class AndroidStudioExportPort(
         return try {
             when (format) {
                 StudioExportFormat.DOCUMENT_TXT -> {
+                    onProgress(StudioProgressUpdate("Writing text file…", 0.4f))
                     val result = DocumentExporter.export(
                         paragraphs = paragraphs,
                         format = DocumentExportFormat.TXT,
@@ -338,10 +371,13 @@ class AndroidStudioExportPort(
                     val bytes = result.content.toByteArray(Charsets.UTF_8)
                     val out = context.contentResolver.openOutputStream(uri)
                         ?: return SaveResult.Error(SaveErrorReason.WriteFailed())
+                    onProgress(StudioProgressUpdate("Saving file…", 0.85f))
                     out.use { it.write(bytes) }
+                    onProgress(StudioProgressUpdate("Saved", 1f))
                     SaveResult.Saved(destinationUri, result.suggestedFileName, bytes.size.toLong())
                 }
                 StudioExportFormat.DOCUMENT_MARKDOWN -> {
+                    onProgress(StudioProgressUpdate("Writing Markdown…", 0.4f))
                     val result = DocumentExporter.export(
                         paragraphs = paragraphs,
                         format = DocumentExportFormat.MARKDOWN,
@@ -351,7 +387,9 @@ class AndroidStudioExportPort(
                     val bytes = result.content.toByteArray(Charsets.UTF_8)
                     val out = context.contentResolver.openOutputStream(uri)
                         ?: return SaveResult.Error(SaveErrorReason.WriteFailed())
+                    onProgress(StudioProgressUpdate("Saving file…", 0.85f))
                     out.use { it.write(bytes) }
+                    onProgress(StudioProgressUpdate("Saved", 1f))
                     SaveResult.Saved(destinationUri, result.suggestedFileName, bytes.size.toLong())
                 }
                 StudioExportFormat.DOCUMENT_PDF -> {
@@ -363,8 +401,12 @@ class AndroidStudioExportPort(
                             outputStream = stream,
                             sourceFileName = activeFile.displayName,
                             appliedPatchCount = appliedPatchCount,
+                            onProgress = { label, fraction ->
+                                onProgress(StudioProgressUpdate(label, fraction))
+                            },
                         )
                     }
+                    onProgress(StudioProgressUpdate("Saved", 1f))
                     SaveResult.Saved(destinationUri, pdfResult.suggestedFileName, pdfResult.bytesWritten)
                 }
                 StudioExportFormat.IMAGE_ACTIVE -> error("Handled above")

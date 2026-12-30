@@ -15,9 +15,15 @@ import io.github.premkumar4701.dailytool.domain.skills.registry.router.RoutingRe
 import io.github.premkumar4701.dailytool.engine.document.DocumentType
 import io.github.premkumar4701.dailytool.engine.document.ingest.DocumentInfo
 import io.github.premkumar4701.dailytool.engine.document.ingest.DocumentIngestResult
+import io.github.premkumar4701.dailytool.engine.llm.ChatSession
+import io.github.premkumar4701.dailytool.engine.llm.ChatTurnStats
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.ExperimentalCoroutinesApi
+import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.flow
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.test.StandardTestDispatcher
@@ -220,11 +226,30 @@ class StudioViewModelTest {
             format: StudioExportFormat,
             patchedParagraphs: List<DocumentParagraph>?,
             appliedPatchCount: Int,
+            onProgress: (StudioProgressUpdate) -> Unit,
         ): SaveResult {
             lastFormat = format
             lastDestination = destinationUri
+            onProgress(StudioProgressUpdate("Saving file…", 0.5f))
+            onProgress(StudioProgressUpdate("Saved", 1f))
             return SaveResult.Saved(destinationUri, "photo_edited.${format.extension}", 2048L)
         }
+    }
+
+    private class SimpleFakeChatSession(
+        private val reply: String = "Sure, attach your document and I can help.",
+    ) : ChatSession {
+        private val _stats = MutableStateFlow<ChatTurnStats?>(null)
+        override val lastTurnStats: StateFlow<ChatTurnStats?> = _stats.asStateFlow()
+        private val _loading = MutableStateFlow(false)
+        override val isLoadingModel: StateFlow<Boolean> = _loading.asStateFlow()
+        override val isModelLoaded: Boolean = true
+        override val canContinue: Boolean = false
+        override fun start(systemPrompt: String) = Unit
+        override fun send(userMessage: String): Flow<String> = flow { emit(reply) }
+        override fun continueGeneration(): Flow<String> = flow {}
+        override fun stop() = Unit
+        override suspend fun reset() = Unit
     }
 
     private fun createVm(
@@ -235,6 +260,8 @@ class StudioViewModelTest {
         exportPort: FakeExportPort = FakeExportPort(),
         modelState: MutableStateFlow<ModelState> = MutableStateFlow(ModelState.NotInstalled),
         mutex: Mutex = Mutex(),
+        chatSession: ChatSession? = null,
+        progressClockMs: () -> Long = { System.currentTimeMillis() },
     ): StudioViewModel {
         val dispatcher = StandardTestDispatcher(scope.testScheduler)
         return StudioViewModel(
@@ -246,6 +273,8 @@ class StudioViewModelTest {
             sharedMutex = mutex,
             ioDispatcher = dispatcher,
             externalScope = scope,
+            chatSession = chatSession,
+            progressClockMs = progressClockMs,
         )
     }
 
@@ -641,6 +670,141 @@ class StudioViewModelTest {
         assertEquals("passport_raw.jpg", (phase as StudioPhase.Ready).fileInfo.displayName)
         assertTrue(vm.uiState.value.hasUnsavedEdits)
         assertTrue(vm.uiState.value.canUndo)
+        vm.cancelObservers()
+    }
+
+    @Test
+    fun `conversation continuity keeps prior chat messages when attaching and removing PDF`() = runTest {
+        val vm = createVm(
+            scope = this,
+            modelState = MutableStateFlow(ModelState.Ready("/models/qwen.gguf", "qwen")),
+            chatSession = SimpleFakeChatSession(),
+        )
+
+        vm.onEvent(StudioEvent.SendCommand("Hi can you read my doc"))
+        advanceUntilIdle()
+        assertEquals(2, vm.uiState.value.timeline.size)
+
+        // Attach a PDF: prior messages MUST stay and an attachment UserMessage is appended.
+        vm.onEvent(StudioEvent.FileSelected("content://docs/report.pdf", SessionFileKind.DOCUMENT, "report.pdf", "application/pdf"))
+        advanceUntilIdle()
+        assertTrue(vm.uiState.value.timeline.any { it is TimelineItem.UserMessage && it.text == "Hi can you read my doc" })
+        assertTrue(vm.uiState.value.timeline.any { it is TimelineItem.UserMessage && it.attachmentName == "report.pdf" })
+        assertTrue(vm.uiState.value.hasPendingAttachmentInComposer)
+
+        // Sending a message moves the file from composer chip into the pinned file bar.
+        vm.onEvent(StudioEvent.SendCommand("search for total"))
+        advanceUntilIdle()
+        assertFalse(vm.uiState.value.hasPendingAttachmentInComposer)
+        assertNotNull(vm.uiState.value.activeFile)
+
+        // Removing the active file from the pinned bar clears ONLY the file session, keeping chat & cards.
+        val timelineCountBeforeRemove = vm.uiState.value.timeline.size
+        vm.onEvent(StudioEvent.RemoveAttachment)
+        advanceUntilIdle()
+        assertNull(vm.uiState.value.activeFile)
+        assertFalse(vm.uiState.value.pendingDiscardConfirmation)
+        assertEquals(timelineCountBeforeRemove, vm.uiState.value.timeline.size)
+        vm.cancelObservers()
+    }
+
+    @Test
+    fun `removing pending attachment chip before sending removes chip and keeps chat`() = runTest {
+        val vm = createVm(
+            scope = this,
+            modelState = MutableStateFlow(ModelState.Ready("/models/qwen.gguf", "qwen")),
+            chatSession = SimpleFakeChatSession(),
+        )
+
+        vm.onEvent(StudioEvent.SendCommand("Hello"))
+        advanceUntilIdle()
+        vm.onEvent(StudioEvent.FileSelected("content://media/wrong.jpg", SessionFileKind.IMAGE, "wrong.jpg", "image/jpeg"))
+        advanceUntilIdle()
+        assertTrue(vm.uiState.value.hasPendingAttachmentInComposer)
+
+        vm.onEvent(StudioEvent.RemovePendingAttachment)
+        advanceUntilIdle()
+        assertFalse(vm.uiState.value.hasPendingAttachmentInComposer)
+        assertNull(vm.uiState.value.activeFile)
+        assertTrue(vm.uiState.value.timeline.any { it is TimelineItem.UserMessage && it.text == "Hello" })
+        assertTrue(vm.uiState.value.timeline.none { it is TimelineItem.UserMessage && it.attachmentName == "wrong.jpg" })
+        vm.cancelObservers()
+    }
+
+    @Test
+    fun `clarification card disables chips highlights selection and ignores double taps`() = runTest {
+        val dispatchPort = FakeSkillDispatchPort()
+        val vm = createVm(this, dispatchPort = dispatchPort)
+
+        vm.onEvent(StudioEvent.FileSelected("content://media/photo.jpg", SessionFileKind.IMAGE, "photo.jpg"))
+        advanceUntilIdle()
+        vm.onEvent(StudioEvent.SendCommand("fix the photo"))
+        advanceUntilIdle()
+
+        val card = vm.uiState.value.timeline.filterIsInstance<TimelineItem.ClarificationCard>().single()
+        assertFalse(card.answered)
+        val firstChip = card.chips.first()
+        val timelineBeforeTap = vm.uiState.value.timeline.size
+
+        vm.onEvent(StudioEvent.TapChip(firstChip, cardId = card.id))
+        vm.onEvent(StudioEvent.TapChip(card.chips.last(), cardId = card.id)) // double tap ignored
+        advanceUntilIdle()
+
+        val updatedCard = vm.uiState.value.timeline.filterIsInstance<TimelineItem.ClarificationCard>().single()
+        assertTrue(updatedCard.answered)
+        assertEquals(firstChip.id, updatedCard.selectedChipId)
+        assertEquals(1, vm.uiState.value.timeline.drop(timelineBeforeTap).count { it is TimelineItem.UserMessage })
+        vm.cancelObservers()
+    }
+
+    @Test
+    fun `throttled progress StateFlow forwards stage labels and final update from fake task`() = runTest {
+        var nowMs = 0L
+        val emitted = mutableListOf<StudioProgressUpdate?>()
+        val gate = CompletableDeferred<Unit>()
+        val dispatchPort = FakeSkillDispatchPort { routing, _, onProgress ->
+            onProgress(StudioProgressUpdate("Finding the person", null))
+            // 10 rapid updates inside 90ms on same stage -> only the first should emit.
+            for (step in 1..9) {
+                nowMs = step * 10L
+                onProgress(StudioProgressUpdate("Finding the person", step / 10f))
+            }
+            // Cross 100ms threshold -> emits.
+            nowMs = 120L
+            onProgress(StudioProgressUpdate("Finding the person", 0.5f))
+            // Stage label change -> always emits even if < 100ms.
+            nowMs = 130L
+            onProgress(StudioProgressUpdate("Compressing", 0.9f))
+            gate.await()
+            StudioDispatchOutcome.ImageReady(routing.skillId, "ok", null, null, "/tmp/out.jpg")
+        }
+        val vm = createVm(this, dispatchPort = dispatchPort, progressClockMs = { nowMs })
+        val collectJob = backgroundScope.launch(UnconfinedTestDispatcher(testScheduler)) {
+            vm.progressState.collect { emitted.add(it) }
+        }
+
+        vm.onEvent(StudioEvent.FileSelected("content://media/photo.jpg", SessionFileKind.IMAGE))
+        advanceUntilIdle()
+        vm.onEvent(StudioEvent.SendCommand("US visa photo white background"))
+        testScheduler.runCurrent()
+
+        val nonNull = emitted.filterNotNull()
+        assertEquals(
+            listOf(
+                StudioProgressUpdate("Finding the person", null),
+                StudioProgressUpdate("Finding the person", 0.5f),
+                StudioProgressUpdate("Compressing", 0.9f),
+            ),
+            nonNull,
+        )
+        val phase = vm.uiState.value.phase as StudioPhase.Processing
+        assertEquals("Compressing", phase.statusLabel)
+        assertEquals(0.9f, phase.progress)
+
+        gate.complete(Unit)
+        advanceUntilIdle()
+        assertTrue(vm.uiState.value.phase is StudioPhase.HasResult)
+        collectJob.cancel()
         vm.cancelObservers()
     }
 }

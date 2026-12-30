@@ -50,6 +50,7 @@ data class SkillDefinition(
     val executor: SkillExecutorRef,
     val keywordsEn: List<String>,
     val keywordsHinglish: List<String>,
+    val keywordsTanglish: List<String> = emptyList(),
     val weakKeywords: List<String> = emptyList(),
     val supportedFileKinds: Set<FileKind> = emptySet(),
     val slots: List<SlotDefinition>,
@@ -60,7 +61,7 @@ data class SkillDefinition(
     val promptExample: PromptExample? = null
 ) {
     val allKeywords: List<String>
-        get() = (keywordsEn + keywordsHinglish).distinctBy { it.trim().lowercase() }
+        get() = (keywordsEn + keywordsHinglish + keywordsTanglish).distinctBy { it.trim().lowercase() }
 
     val requiredSlots: List<SlotDefinition>
         get() = slots.filter { it.required }

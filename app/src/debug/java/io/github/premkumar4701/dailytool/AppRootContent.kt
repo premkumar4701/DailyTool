@@ -8,25 +8,19 @@ import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
-import androidx.compose.runtime.remember
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.res.stringResource
 import io.github.premkumar4701.dailytool.core.designsystem.gallery.ComponentGalleryScreen
 import io.github.premkumar4701.dailytool.core.modeldelivery.ModelDeliveryManager
+import io.github.premkumar4701.dailytool.data.preferences.ThemeMode
 import io.github.premkumar4701.dailytool.engine.image.ImageSegmenterEngine
 import io.github.premkumar4701.dailytool.engine.llm.LlmEngine
 import io.github.premkumar4701.dailytool.feature.studio.StudioEvent
 import io.github.premkumar4701.dailytool.feature.studio.StudioUiState
-import io.github.premkumar4701.dailytool.ui.AppShell
-import io.github.premkumar4701.dailytool.ui.ThemeMode
+import io.github.premkumar4701.dailytool.ui.navigation.AppShell
 import io.github.premkumar4701.dailytool.ui.spikelab.SpikeLabScreen
-
-private enum class DebugOverlay {
-    NONE,
-    SPIKE_LAB,
-    GALLERY,
-}
 
 @Composable
 internal fun AppRootContent(
@@ -41,10 +35,11 @@ internal fun AppRootContent(
     onThemeModeChange: (ThemeMode) -> Unit,
     modifier: Modifier = Modifier,
 ) {
-    var debugOverlay by remember { mutableStateOf(DebugOverlay.NONE) }
+    var debugOverlayName by rememberSaveable { mutableStateOf(DebugOverlay.NONE.name) }
+    val debugOverlay = DebugOverlay.entries.firstOrNull { it.name == debugOverlayName } ?: DebugOverlay.NONE
 
     BackHandler(enabled = debugOverlay != DebugOverlay.NONE) {
-        debugOverlay = DebugOverlay.NONE
+        debugOverlayName = DebugOverlay.NONE.name
     }
 
     when (debugOverlay) {
@@ -61,14 +56,14 @@ internal fun AppRootContent(
                     text = { Text(text = stringResource(R.string.debug_menu_spike_lab)) },
                     onClick = {
                         dismiss()
-                        debugOverlay = DebugOverlay.SPIKE_LAB
+                        debugOverlayName = DebugOverlay.SPIKE_LAB.name
                     },
                 )
                 DropdownMenuItem(
                     text = { Text(text = stringResource(R.string.debug_menu_gallery)) },
                     onClick = {
                         dismiss()
-                        debugOverlay = DebugOverlay.GALLERY
+                        debugOverlayName = DebugOverlay.GALLERY.name
                     },
                 )
             },
@@ -82,7 +77,7 @@ internal fun AppRootContent(
                 .systemBarsPadding(),
         )
         DebugOverlay.GALLERY -> ComponentGalleryScreen(
-            onBack = { debugOverlay = DebugOverlay.NONE },
+            onBack = { debugOverlayName = DebugOverlay.NONE.name },
             modifier = modifier.fillMaxSize(),
         )
     }

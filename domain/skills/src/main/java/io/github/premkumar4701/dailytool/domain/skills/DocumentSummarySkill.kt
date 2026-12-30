@@ -189,9 +189,14 @@ data class SummaryProgress(
     val totalChunks: Int,
     val phase: String,
     val estimatedRemainingSeconds: Int,
+    val progressFraction: Float? = null,
 ) {
     val label: String
-        get() = "$phase ($chunkIndex of $totalChunks, ~${estimatedRemainingSeconds}s remaining)"
+        get() = if (totalChunks > 1) {
+            "$phase ($chunkIndex of $totalChunks, ~${estimatedRemainingSeconds}s remaining)"
+        } else {
+            "$phase (~${estimatedRemainingSeconds}s remaining)"
+        }
 }
 
 enum class SummaryMode(val label: String) {
@@ -419,7 +424,15 @@ class DocumentSummarySkill(
             val usedMapReduce: Boolean
             if (chunks.size == 1) {
                 usedMapReduce = false
-                onProgress(SummaryProgress(1, 1, "Summarizing chunk", estimatedSeconds))
+                onProgress(
+                    SummaryProgress(
+                        chunkIndex = 1,
+                        totalChunks = 1,
+                        phase = "Summarizing",
+                        estimatedRemainingSeconds = estimatedSeconds,
+                        progressFraction = null,
+                    )
+                )
                 summaryText = runPrompt(
                     systemPrompt = SummaryConfig.SYSTEM_PROMPT_DIRECT,
                     userPrompt = "$depthHint$focusHint\n\nText:\n${chunks[0].text}",
@@ -443,7 +456,16 @@ class DocumentSummarySkill(
                         val perStep = elapsedSec / idx
                         (perStep * (totalSteps - idx)).roundToInt().coerceAtLeast(1)
                     }
-                    onProgress(SummaryProgress(idx + 1, totalSteps, "Summarizing chunk", remaining))
+                    val fraction = if (idx == 0) null else idx.toFloat() / totalSteps.toFloat()
+                    onProgress(
+                        SummaryProgress(
+                            chunkIndex = idx + 1,
+                            totalChunks = totalSteps,
+                            phase = "Summarizing part ${idx + 1} of ${chunks.size}",
+                            estimatedRemainingSeconds = remaining,
+                            progressFraction = fraction,
+                        )
+                    )
                     val part = runPrompt(
                         systemPrompt = SummaryConfig.SYSTEM_PROMPT_MAP,
                         userPrompt = "Summarize the key points from this excerpt.$focusHint\n\nExcerpt:\n${chunk.text}",
@@ -468,7 +490,15 @@ class DocumentSummarySkill(
                     if (grouped.size == 1) {
                         val elapsedSec = ((clockNanos() - startNs) / 1_000_000_000.0)
                         val remaining = (elapsedSec / chunks.size).roundToInt().coerceAtLeast(1)
-                        onProgress(SummaryProgress(totalSteps, totalSteps, "Combining summaries", remaining))
+                        onProgress(
+                            SummaryProgress(
+                                chunkIndex = totalSteps,
+                                totalChunks = totalSteps,
+                                phase = "Combining summaries",
+                                estimatedRemainingSeconds = remaining,
+                                progressFraction = chunks.size.toFloat() / totalSteps.toFloat(),
+                            )
+                        )
                         currentInputs = listOf(
                             runPrompt(
                                 systemPrompt = SummaryConfig.SYSTEM_PROMPT_REDUCE,

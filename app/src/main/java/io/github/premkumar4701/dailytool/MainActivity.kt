@@ -9,7 +9,10 @@ import android.widget.Toast
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
+import androidx.activity.result.PickVisualMediaRequest
 import androidx.activity.result.contract.ActivityResultContracts
+import androidx.core.content.FileProvider
+import java.io.File
 import androidx.compose.foundation.isSystemInDarkTheme
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.runtime.LaunchedEffect
@@ -19,45 +22,27 @@ import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.ViewModelProvider
 import androidx.lifecycle.lifecycleScope
+import androidx.lifecycle.repeatOnLifecycle
 import io.github.premkumar4701.dailytool.core.designsystem.theme.DailyToolTheme
-import io.github.premkumar4701.dailytool.core.modeldelivery.DefaultModelRepository
-import io.github.premkumar4701.dailytool.core.modeldelivery.ModelDeliveryManager
-import io.github.premkumar4701.dailytool.core.modeldelivery.PadModelDeliveryManager
-import io.github.premkumar4701.dailytool.core.storage.session.SessionCacheManager
-import io.github.premkumar4701.dailytool.engine.image.ImageSegmenterEngine
-import io.github.premkumar4701.dailytool.engine.image.LiteRtImageSegmenter
-import io.github.premkumar4701.dailytool.engine.llm.LlamaCppEngine
-import io.github.premkumar4701.dailytool.engine.llm.LlmEngine
-import io.github.premkumar4701.dailytool.feature.studio.AndroidStudioDocumentIngestPort
-import io.github.premkumar4701.dailytool.feature.studio.AndroidStudioExportPort
-import io.github.premkumar4701.dailytool.feature.studio.AndroidStudioSessionPort
-import io.github.premkumar4701.dailytool.feature.studio.AndroidStudioSkillDispatchPort
+import io.github.premkumar4701.dailytool.core.modeldelivery.model.ModelState
+import io.github.premkumar4701.dailytool.data.preferences.ThemeMode
+import io.github.premkumar4701.dailytool.data.preferences.ThemePreferences
 import io.github.premkumar4701.dailytool.feature.studio.StudioEffect
 import io.github.premkumar4701.dailytool.feature.studio.StudioEvent
 import io.github.premkumar4701.dailytool.feature.studio.StudioExportFormat
-import io.github.premkumar4701.dailytool.feature.studio.StudioViewModel
-import io.github.premkumar4701.dailytool.ui.ThemePreferences
-import kotlinx.coroutines.CoroutineScope
-import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
-import kotlinx.coroutines.sync.Mutex
 
 class MainActivity : ComponentActivity() {
 
-    // Guards low-level native inference (LlamaCppEngine + LiteRtImageSegmenter); never hold this
-    // around StudioViewModel dispatches because those engines acquire it themselves (non-reentrant).
-    private val sharedInferenceMutex = Mutex()
-    private val studioOperationMutex = Mutex()
-    private lateinit var llmEngine: LlmEngine
-    private lateinit var modelDeliveryManager: ModelDeliveryManager
-    private lateinit var modelRepository: DefaultModelRepository
-    private lateinit var imageSegmenterEngine: ImageSegmenterEngine
-    private lateinit var sessionCacheManager: SessionCacheManager
-    private lateinit var studioViewModel: StudioViewModel
+    private lateinit var sessionHolder: DailyToolSessionHolder
     private lateinit var themePreferences: ThemePreferences
 
     private var pendingExportFormat: StudioExportFormat? = null
+    private var pendingCameraFile: File? = null
+    private var pendingCameraUri: Uri? = null
 
     private val openAttachmentLauncher = registerForActivityResult(
         ActivityResultContracts.OpenDocument()
@@ -67,12 +52,34 @@ class MainActivity : ComponentActivity() {
         }
     }
 
+    private val photoPickerLauncher = registerForActivityResult(
+        ActivityResultContracts.PickVisualMedia()
+    ) { uri: Uri? ->
+        if (uri != null && uri.scheme == CONTENT_SCHEME) {
+            dispatchContentUri(uri = uri, fallbackMime = "image/*", fromExternalIntent = false)
+        }
+    }
+
+    private val takePictureLauncher = registerForActivityResult(
+        ActivityResultContracts.TakePicture()
+    ) { success: Boolean ->
+        val uri = pendingCameraUri
+        val file = pendingCameraFile
+        pendingCameraUri = null
+        pendingCameraFile = null
+        if (success && uri != null) {
+            dispatchContentUri(uri = uri, fallbackMime = "image/jpeg", fromExternalIntent = false)
+        } else {
+            file?.delete()
+        }
+    }
+
     private val importModelLauncher = registerForActivityResult(
         ActivityResultContracts.OpenDocument()
     ) { uri: Uri? ->
         if (uri != null && uri.scheme == CONTENT_SCHEME) {
             lifecycleScope.launch {
-                modelRepository.importFromUri(uri)
+                sessionHolder.modelRepository.importFromUri(uri)
             }
         }
     }
@@ -83,7 +90,7 @@ class MainActivity : ComponentActivity() {
         val format = pendingExportFormat
         pendingExportFormat = null
         if (uri != null && format != null) {
-            studioViewModel.onEvent(
+            sessionHolder.studioViewModel.onEvent(
                 StudioEvent.ExportDestinationSelected(
                     destinationUri = uri.toString(),
                     format = format,
@@ -96,36 +103,22 @@ class MainActivity : ComponentActivity() {
         super.onCreate(savedInstanceState)
         enableEdgeToEdge()
 
-        llmEngine = LlamaCppEngine(applicationContext, inferenceMutex = sharedInferenceMutex)
-        modelDeliveryManager = PadModelDeliveryManager(applicationContext)
-        modelRepository = DefaultModelRepository(applicationContext, modelDeliveryManager)
-        modelRepository.start()
-        imageSegmenterEngine = LiteRtImageSegmenter(applicationContext, mutex = sharedInferenceMutex)
-        sessionCacheManager = SessionCacheManager(applicationContext)
+        sessionHolder = ViewModelProvider(
+            this,
+            DailyToolSessionHolder.Factory(application),
+        )[DailyToolSessionHolder::class.java]
         themePreferences = ThemePreferences(applicationContext)
 
-        val sessionPort = AndroidStudioSessionPort(sessionCacheManager)
-        val ingestPort = AndroidStudioDocumentIngestPort(applicationContext, sessionCacheManager)
-        val dispatchPort = AndroidStudioSkillDispatchPort(
-            context = applicationContext,
-            llmEngine = llmEngine,
-            segmenterEngine = imageSegmenterEngine,
-            ingestPort = ingestPort,
-        )
-        val exportPort = AndroidStudioExportPort(applicationContext, sessionCacheManager)
-
-        studioViewModel = StudioViewModel(
-            sessionPort = sessionPort,
-            documentIngestPort = ingestPort,
-            skillDispatchPort = dispatchPort,
-            exportPort = exportPort,
-            modelStateFlow = modelRepository.state,
-            sharedMutex = studioOperationMutex,
-        )
-
-        lifecycleScope.launch(Dispatchers.IO) {
-            sessionCacheManager.cleanupOnStartup()
-            modelRepository.checkStartupState()
+        // Preload the model and warm up the chat session in the background whenever the app
+        // is foregrounded and the model is installed, instead of waiting for the first message.
+        lifecycleScope.launch {
+            repeatOnLifecycle(Lifecycle.State.STARTED) {
+                sessionHolder.modelRepository.state.collect { latest ->
+                    if (latest is ModelState.Ready && !sessionHolder.chatSession.isModelLoaded) {
+                        sessionHolder.triggerBackgroundPreload()
+                    }
+                }
+            }
         }
 
         val handledShare = if (savedInstanceState == null) {
@@ -133,25 +126,36 @@ class MainActivity : ComponentActivity() {
         } else {
             false
         }
-        if (!handledShare && savedInstanceState != null) {
-            studioViewModel.onEvent(StudioEvent.RestoreLastSession)
+        val currentState = sessionHolder.studioViewModel.uiState.value
+        val hasActiveSessionOrChat = currentState.timeline.isNotEmpty() || currentState.activeFile != null
+        // Only restore last file session after true process death, never after rotation.
+        if (!handledShare && savedInstanceState != null && !hasActiveSessionOrChat) {
+            sessionHolder.studioViewModel.onEvent(StudioEvent.RestoreLastSession)
         }
 
         val initialThemeMode = themePreferences.load()
 
         setContent {
-            val uiState by studioViewModel.uiState.collectAsState()
+            val uiState by sessionHolder.studioViewModel.uiState.collectAsState()
             val systemDark = isSystemInDarkTheme()
             var themeMode by remember { mutableStateOf(initialThemeMode) }
             val isDarkTheme = themeMode.resolveDarkTheme(systemDark)
-            val updateThemeMode: (io.github.premkumar4701.dailytool.ui.ThemeMode) -> Unit = { mode ->
+            val updateThemeMode: (ThemeMode) -> Unit = { mode ->
                 themeMode = mode
                 themePreferences.save(mode)
             }
 
             LaunchedEffect(Unit) {
-                studioViewModel.effects.collect { effect ->
+                sessionHolder.studioViewModel.effects.collect { effect ->
                     when (effect) {
+                        StudioEffect.OpenPhotoPicker -> {
+                            photoPickerLauncher.launch(
+                                PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageOnly)
+                            )
+                        }
+                        StudioEffect.OpenCamera -> {
+                            launchSystemCamera()
+                        }
                         is StudioEffect.OpenFilePicker -> {
                             openAttachmentLauncher.launch(effect.mimeTypes.toTypedArray())
                         }
@@ -166,8 +170,9 @@ class MainActivity : ComponentActivity() {
                             importModelLauncher.launch(arrayOf("*/*"))
                         }
                         StudioEffect.TriggerModelDownload -> {
-                            modelRepository.startOrRetryDownload()
+                            sessionHolder.modelRepository.startOrRetryDownload()
                         }
+                        StudioEffect.OpenAttachMenu,
                         is StudioEffect.RequestPassword,
                         is StudioEffect.RequestLargeFillConfirmation,
                         StudioEffect.NavigateToSetup -> Unit
@@ -178,10 +183,10 @@ class MainActivity : ComponentActivity() {
             DailyToolTheme(darkTheme = isDarkTheme) {
                 AppRootContent(
                     uiState = uiState,
-                    onEvent = studioViewModel::onEvent,
-                    llmEngine = llmEngine,
-                    modelDeliveryManager = modelDeliveryManager,
-                    imageSegmenterEngine = imageSegmenterEngine,
+                    onEvent = sessionHolder.studioViewModel::onEvent,
+                    llmEngine = sessionHolder.llmEngine,
+                    modelDeliveryManager = sessionHolder.modelDeliveryManager,
+                    imageSegmenterEngine = sessionHolder.imageSegmenterEngine,
                     isDarkTheme = isDarkTheme,
                     themeMode = themeMode,
                     onToggleTheme = { updateThemeMode(themeMode.toggledFrom(isDarkTheme)) },
@@ -198,12 +203,14 @@ class MainActivity : ComponentActivity() {
         handleIncomingIntent(intent)
     }
 
-    override fun onDestroy() {
-        super.onDestroy()
-        modelRepository.close()
-        val engineToUnload = llmEngine
-        CoroutineScope(Dispatchers.IO).launch { engineToUnload.unload() }
-        imageSegmenterEngine.close()
+    override fun onStart() {
+        super.onStart()
+        sessionHolder.onForegrounded()
+    }
+
+    override fun onStop() {
+        super.onStop()
+        sessionHolder.onBackgrounded()
     }
 
     private fun handleIncomingIntent(intent: Intent?): Boolean {
@@ -239,7 +246,7 @@ class MainActivity : ComponentActivity() {
     ) {
         val mime = runCatching { contentResolver.getType(uri) }.getOrNull() ?: fallbackMime
         val displayName = queryDisplayName(uri)
-        studioViewModel.onEvent(
+        sessionHolder.studioViewModel.onEvent(
             StudioEvent.FileSelected(
                 uriString = uri.toString(),
                 fileKind = null,
@@ -262,7 +269,28 @@ class MainActivity : ComponentActivity() {
             }
     }.getOrNull()
 
+    private fun launchSystemCamera() {
+        val dir = File(cacheDir, CAMERA_CAPTURES_DIR).apply { mkdirs() }
+        val photoFile = File(dir, "capture_${System.currentTimeMillis()}.jpg")
+        val uri = FileProvider.getUriForFile(
+            this,
+            "$packageName.fileprovider",
+            photoFile,
+        )
+        pendingCameraFile = photoFile
+        pendingCameraUri = uri
+        runCatching {
+            takePictureLauncher.launch(uri)
+        }.onFailure {
+            pendingCameraFile = null
+            pendingCameraUri = null
+            photoFile.delete()
+            Toast.makeText(this, R.string.chat_camera_unavailable, Toast.LENGTH_SHORT).show()
+        }
+    }
+
     companion object {
         private const val CONTENT_SCHEME = "content"
+        private const val CAMERA_CAPTURES_DIR = "camera_captures"
     }
 }

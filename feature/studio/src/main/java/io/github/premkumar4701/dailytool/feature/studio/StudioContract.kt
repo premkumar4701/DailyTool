@@ -11,13 +11,14 @@ import io.github.premkumar4701.dailytool.domain.skills.registry.router.RoutingRe
 /**
  * Supported MIME types for the single SAF attachment picker and external share/view intents.
  */
-val STUDIO_SUPPORTED_MIME_TYPES: List<String> = listOf(
-    "image/*",
+val STUDIO_DOCUMENT_MIME_TYPES: List<String> = listOf(
     "application/pdf",
     "application/vnd.openxmlformats-officedocument.wordprocessingml.document",
     "text/plain",
     "text/markdown",
 )
+
+val STUDIO_SUPPORTED_MIME_TYPES: List<String> = listOf("image/*") + STUDIO_DOCUMENT_MIME_TYPES
 
 private val IMAGE_EXTENSIONS = setOf("jpg", "jpeg", "png", "webp", "heic", "heif", "bmp", "gif")
 private val DOCUMENT_EXTENSIONS = setOf("pdf", "docx", "txt", "md", "markdown")
@@ -88,6 +89,7 @@ data class ClarificationChip(
     val id: String,
     val label: String,
     val commandText: String,
+    val forceChat: Boolean = false,
 )
 
 sealed interface PendingResultPreview {
@@ -155,6 +157,11 @@ sealed interface StudioPhase {
         val cancellable: Boolean = true,
     ) : StudioPhase
 
+    data class Chatting(
+        val messageId: String,
+        val loadingModel: Boolean = false,
+    ) : StudioPhase
+
     data class HasResult(
         val fileInfo: ActiveFileInfo,
         val preview: PendingResultPreview,
@@ -183,6 +190,17 @@ sealed interface TimelineItem {
         override val id: String,
         val text: String,
         val notices: List<SkillNotice> = emptyList(),
+        val isChatReply: Boolean = false,
+        val isStreaming: Boolean = false,
+        val isLoadingModel: Boolean = false,
+        val canContinue: Boolean = false,
+        val contextShifted: Boolean = false,
+        val isContextFull: Boolean = false,
+        val prefillMs: Long? = null,
+        val firstTokenMs: Long? = null,
+        val tokensPerSecond: Float? = null,
+        val generatedTokens: Int? = null,
+        val tamilAccuracyNotice: Boolean = false,
     ) : TimelineItem
 
     data class AttachRequiredCard(
@@ -240,6 +258,8 @@ sealed interface TimelineItem {
         override val id: String,
         val question: String,
         val chips: List<ClarificationChip>,
+        val selectedChipId: String? = null,
+        val answered: Boolean = false,
     ) : TimelineItem
 
     data class UnsupportedCard(
@@ -255,6 +275,7 @@ sealed interface TimelineItem {
         val recoveryAction: StudioErrorRecovery,
         val canRetry: Boolean = false,
         val alternativeChips: List<ClarificationChip> = emptyList(),
+        val retryEvent: StudioEvent? = null,
     ) : TimelineItem
 }
 
@@ -262,19 +283,29 @@ data class StudioUiState(
     val phase: StudioPhase = StudioPhase.NoFile,
     val timeline: List<TimelineItem> = emptyList(),
     val activeFile: ActiveFileInfo? = null,
+    val hasPendingAttachmentInComposer: Boolean = false,
     val modelState: ModelState = ModelState.NotInstalled,
     val canUndo: Boolean = false,
     val canRedo: Boolean = false,
     val hasUnsavedEdits: Boolean = false,
     val pendingDiscardConfirmation: Boolean = false,
+    val pendingDiscardMode: DiscardConfirmationMode = DiscardConfirmationMode.NEW_CHAT,
     val pendingNewChatConfirmation: PendingFileReplacement? = null,
     val pendingPasswordPrompt: PasswordPromptState? = null,
     val pendingLargeFillConfirmation: LargeFillConfirmationState? = null,
     val pendingModelSetupPrompt: Boolean = false,
+    val replyLanguage: String? = null,
+    val hasShownTamilNotice: Boolean = false,
 )
 
 sealed interface StudioEvent {
     data object PickAnyFile : StudioEvent
+
+    data object PickPhotos : StudioEvent
+
+    data object PickCamera : StudioEvent
+
+    data object PickDocuments : StudioEvent
 
     data class PickFile(val fileKind: SessionFileKind) : StudioEvent
 
@@ -290,11 +321,22 @@ sealed interface StudioEvent {
 
     data object DismissReplaceFile : StudioEvent
 
+    data object RemovePendingAttachment : StudioEvent
+
     data object RemoveAttachment : StudioEvent
 
     data class SendCommand(val text: String) : StudioEvent
 
-    data class TapChip(val chip: ClarificationChip) : StudioEvent
+    data class AskAiDirect(val text: String) : StudioEvent
+
+    data object StopChat : StudioEvent
+
+    data class ContinueChat(val messageId: String) : StudioEvent
+
+    data class TapChip(
+        val chip: ClarificationChip,
+        val cardId: String? = null,
+    ) : StudioEvent
 
     data object Accept : StudioEvent
 
@@ -337,6 +379,12 @@ sealed interface StudioEvent {
 }
 
 sealed interface StudioEffect {
+    data object OpenAttachMenu : StudioEffect
+
+    data object OpenPhotoPicker : StudioEffect
+
+    data object OpenCamera : StudioEffect
+
     data class OpenFilePicker(
         val fileKind: SessionFileKind? = null,
         val mimeTypes: List<String> = STUDIO_SUPPORTED_MIME_TYPES,

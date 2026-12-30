@@ -1,4 +1,4 @@
-package io.github.premkumar4701.dailytool.ui
+package io.github.premkumar4701.dailytool.data.preferences
 
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse

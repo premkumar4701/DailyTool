@@ -52,10 +52,31 @@ static common_sampler                   * g_sampler;
 static int                                g_n_ctx   = DEFAULT_CONTEXT_SIZE;
 static int                                g_n_batch = BATCH_SIZE;
 static float                              g_temp    = DEFAULT_SAMPLER_TEMP;
+static float                              g_top_p   = 0.95f;
+static int                                g_top_k   = 40;
+static float                              g_repeat_penalty = 1.0f;
 static std::string                        g_grammar_str;
 static std::vector<uint8_t>               g_saved_sys_state;
 static llama_pos                          g_saved_sys_pos = 0;
 static std::vector<common_chat_msg>       g_saved_chat_msgs;
+
+struct ChatTurnSpan {
+    llama_pos start_pos = 0;
+    llama_pos end_pos = 0;
+    size_t msg_start = 0;
+    size_t msg_end = 0;
+};
+
+// Stop reasons reported back to Kotlin after a chat turn:
+// 0 = none/running, 1 = EOG, 2 = MAX_TOKENS, 3 = CONTEXT_FULL, 4 = ERROR
+static std::vector<ChatTurnSpan>          g_chat_turns;
+static llama_pos                          g_active_turn_start_pos = 0;
+static size_t                             g_active_turn_msg_start = 0;
+static bool                               g_active_turn_open = false;
+static bool                               g_last_context_shifted = false;
+static int                                g_last_stop_reason = 0;
+static int64_t                            g_last_prefill_ms = 0;
+static int                                g_last_generated_tokens = 0;
 
 extern "C"
 JNIEXPORT void JNICALL
@@ -149,10 +170,19 @@ static llama_context *init_context(
     return context;
 }
 
-static common_sampler *new_sampler(float temp, const std::string &grammar_str = "") {
+static common_sampler *new_sampler(
+        float temp,
+        const std::string &grammar_str = "",
+        float top_p = 0.95f,
+        int top_k = 40,
+        float repeat_penalty = 1.0f
+) {
     try {
         common_params_sampling sparams;
         sparams.temp = temp;
+        sparams.top_p = top_p;
+        sparams.top_k = top_k;
+        sparams.penalty_repeat = repeat_penalty;
         if (!grammar_str.empty()) {
             sparams.grammar = common_grammar(COMMON_GRAMMAR_TYPE_USER, grammar_str);
         }
@@ -169,24 +199,30 @@ Java_com_arm_aichat_internal_InferenceEngineImpl_prepare(JNIEnv * /*env*/, jobje
     g_n_ctx = DEFAULT_CONTEXT_SIZE;
     g_n_batch = BATCH_SIZE;
     g_temp = DEFAULT_SAMPLER_TEMP;
+    g_top_p = 0.95f;
+    g_top_k = 40;
+    g_repeat_penalty = 1.0f;
     g_grammar_str.clear();
     auto *context = init_context(g_model, g_n_ctx, g_n_batch);
     if (!context) { return 1; }
     g_context = context;
     g_batch = common_batch(context);
     g_chat_templates = common_chat_templates_init(g_model, "");
-    g_sampler = new_sampler(g_temp, g_grammar_str);
+    g_sampler = new_sampler(g_temp, g_grammar_str, g_top_p, g_top_k, g_repeat_penalty);
     return g_sampler ? 0 : 2;
 }
 
 extern "C"
 JNIEXPORT jint JNICALL
-Java_com_arm_aichat_internal_InferenceEngineImpl_prepareWithConfig(
+Java_com_arm_aichat_internal_InferenceEngineImpl_prepareWithSampling(
         JNIEnv *env,
         jobject /*unused*/,
         jint n_ctx,
         jint n_batch,
         jfloat temp,
+        jfloat top_p,
+        jint top_k,
+        jfloat repeat_penalty,
         jstring jgrammar
 ) {
     if (g_model == nullptr) { return 1; }
@@ -203,6 +239,9 @@ Java_com_arm_aichat_internal_InferenceEngineImpl_prepareWithConfig(
     g_n_ctx = n_ctx > 0 ? static_cast<int>(n_ctx) : DEFAULT_CONTEXT_SIZE;
     g_n_batch = n_batch > 0 ? static_cast<int>(n_batch) : BATCH_SIZE;
     g_temp = static_cast<float>(temp);
+    g_top_p = static_cast<float>(top_p);
+    g_top_k = static_cast<int>(top_k);
+    g_repeat_penalty = static_cast<float>(repeat_penalty);
     if (jgrammar != nullptr) {
         const char *gstr = env->GetStringUTFChars(jgrammar, nullptr);
         g_grammar_str = gstr ? std::string(gstr) : "";
@@ -218,7 +257,7 @@ Java_com_arm_aichat_internal_InferenceEngineImpl_prepareWithConfig(
     if (!g_chat_templates) {
         g_chat_templates = common_chat_templates_init(g_model, "");
     }
-    g_sampler = new_sampler(g_temp, g_grammar_str);
+    g_sampler = new_sampler(g_temp, g_grammar_str, g_top_p, g_top_k, g_repeat_penalty);
     if (!g_sampler) {
         g_batch = common_batch();
         llama_free(g_context);
@@ -226,6 +265,20 @@ Java_com_arm_aichat_internal_InferenceEngineImpl_prepareWithConfig(
         return 3;
     }
     return 0;
+}
+
+extern "C"
+JNIEXPORT jint JNICALL
+Java_com_arm_aichat_internal_InferenceEngineImpl_prepareWithConfig(
+        JNIEnv *env,
+        jobject thiz,
+        jint n_ctx,
+        jint n_batch,
+        jfloat temp,
+        jstring jgrammar
+) {
+    return Java_com_arm_aichat_internal_InferenceEngineImpl_prepareWithSampling(
+            env, thiz, n_ctx, n_batch, temp, 0.95f, 40, 1.0f, jgrammar);
 }
 
 static std::string get_backend() {
@@ -362,6 +415,14 @@ static llama_pos current_position;
 
 static void reset_long_term_states(const bool clear_kv_cache = true) {
     chat_msgs.clear();
+    g_chat_turns.clear();
+    g_active_turn_open = false;
+    g_active_turn_start_pos = 0;
+    g_active_turn_msg_start = 0;
+    g_last_context_shifted = false;
+    g_last_stop_reason = 0;
+    g_last_prefill_ms = 0;
+    g_last_generated_tokens = 0;
     system_prompt_position = 0;
     current_position = 0;
 
@@ -369,13 +430,72 @@ static void reset_long_term_states(const bool clear_kv_cache = true) {
         llama_memory_clear(llama_get_memory(g_context), false);
 }
 
-static void shift_context() {
+static bool evict_oldest_turns_for_space(const int needed_tokens) {
+    if (g_context == nullptr) return false;
+    llama_memory_t mem = llama_get_memory(g_context);
+    const int max_pos = g_n_ctx - OVERFLOW_HEADROOM;
+    if (current_position + needed_tokens <= max_pos) {
+        return true;
+    }
+    if (!llama_memory_can_shift(mem)) {
+        LOGw("%s: KV shift not supported by active memory", __func__);
+        return false;
+    }
+    while (current_position + needed_tokens > max_pos && !g_chat_turns.empty()) {
+        const ChatTurnSpan oldest = g_chat_turns.front();
+        const llama_pos n_discard = oldest.end_pos - oldest.start_pos;
+        if (n_discard <= 0 || oldest.start_pos < system_prompt_position) {
+            return false;
+        }
+        if (!llama_memory_seq_rm(mem, 0, oldest.start_pos, oldest.end_pos)) {
+            LOGw("%s: llama_memory_seq_rm failed", __func__);
+            return false;
+        }
+        llama_memory_seq_add(mem, 0, oldest.end_pos, current_position, -n_discard);
+        current_position -= n_discard;
+        g_chat_turns.erase(g_chat_turns.begin());
+        for (auto &turn : g_chat_turns) {
+            turn.start_pos -= n_discard;
+            turn.end_pos -= n_discard;
+        }
+        const size_t remove_count = oldest.msg_end > oldest.msg_start
+                ? oldest.msg_end - oldest.msg_start
+                : 0;
+        if (remove_count > 0 && oldest.msg_end <= chat_msgs.size()) {
+            chat_msgs.erase(
+                    chat_msgs.begin() + static_cast<long>(oldest.msg_start),
+                    chat_msgs.begin() + static_cast<long>(oldest.msg_end));
+            for (auto &turn : g_chat_turns) {
+                turn.msg_start -= remove_count;
+                turn.msg_end -= remove_count;
+            }
+        }
+        g_last_context_shifted = true;
+        LOGi("%s: Evicted oldest turn (%d tokens). New pos=%d", __func__, (int) n_discard, (int) current_position);
+    }
+    return current_position + needed_tokens <= max_pos;
+}
+
+static bool shift_context() {
+    if (!g_chat_turns.empty()) {
+        return evict_oldest_turns_for_space(64);
+    }
+    llama_memory_t mem = llama_get_memory(g_context);
+    if (!llama_memory_can_shift(mem)) {
+        return false;
+    }
     const int n_discard = (current_position - system_prompt_position) / 2;
-    LOGi("%s: Discarding %d tokens", __func__, n_discard);
-    llama_memory_seq_rm(llama_get_memory(g_context), 0, system_prompt_position, system_prompt_position + n_discard);
-    llama_memory_seq_add(llama_get_memory(g_context), 0, system_prompt_position + n_discard, current_position, -n_discard);
+    if (n_discard <= 0) {
+        return false;
+    }
+    if (!llama_memory_seq_rm(mem, 0, system_prompt_position, system_prompt_position + n_discard)) {
+        return false;
+    }
+    llama_memory_seq_add(mem, 0, system_prompt_position + n_discard, current_position, -n_discard);
     current_position -= n_discard;
-    LOGi("%s: Context shifting done! Current position: %d", __func__, current_position);
+    g_last_context_shifted = true;
+    LOGi("%s: Shifted %d tokens. pos=%d", __func__, n_discard, (int) current_position);
+    return true;
 }
 
 static std::string chat_add_and_format(const std::string &role, const std::string &content) {
@@ -385,7 +505,8 @@ static std::string chat_add_and_format(const std::string &role, const std::strin
     auto formatted = common_chat_format_single(
             g_chat_templates.get(), chat_msgs, new_msg, role == ROLE_USER, /* use_jinja */ false);
     chat_msgs.push_back(new_msg);
-    LOGi("%s: Formatted and added %s message: \n%s\n", __func__, role.c_str(), formatted.c_str());
+    // Privacy: never log prompt/reply text content.
+    LOGd("%s: Formatted %s message (chars=%zu)", __func__, role.c_str(), formatted.size());
     return formatted;
 }
 
@@ -403,33 +524,69 @@ static int decode_tokens_in_batches(
         llama_context *context,
         common_batch &batch,
         const llama_tokens &tokens,
-        const llama_pos start_pos,
+        llama_pos &pos_cursor,
         const bool compute_last_logit = false) {
-    LOGd("%s: Decode %d tokens starting at position %d", __func__, (int) tokens.size(), start_pos);
+    LOGd("%s: Decode %d tokens starting at pos=%d", __func__, (int) tokens.size(), (int) pos_cursor);
     for (int i = 0; i < (int) tokens.size(); i += g_n_batch) {
         const int cur_batch_size = std::min((int) tokens.size() - i, g_n_batch);
-        batch.clear();
-        LOGv("%s: Preparing a batch size of %d starting at: %d", __func__, cur_batch_size, i);
-
-        if (start_pos + i + cur_batch_size >= g_n_ctx - OVERFLOW_HEADROOM) {
-            LOGw("%s: Current batch won't fit into context! Shifting...", __func__);
-            shift_context();
+        if (pos_cursor + cur_batch_size >= g_n_ctx - OVERFLOW_HEADROOM) {
+            if (!evict_oldest_turns_for_space(cur_batch_size)) {
+                LOGw("%s: Context full during prefill (pos=%d, batch=%d, n_ctx=%d)",
+                     __func__, (int) pos_cursor, cur_batch_size, g_n_ctx);
+                g_last_stop_reason = 3;
+                return -10;
+            }
         }
 
+        batch.clear();
         for (int j = 0; j < cur_batch_size; j++) {
             const llama_token token_id = tokens[i + j];
-            const llama_pos position = start_pos + i + j;
-            const bool want_logit = compute_last_logit && (i + j == tokens.size() - 1);
+            const llama_pos position = pos_cursor + j;
+            const bool want_logit = compute_last_logit && (i + j == (int) tokens.size() - 1);
             batch.add(token_id, position, 0, want_logit);
         }
 
         const int decode_result = llama_process(context, LLAMA_PROCESS_TYPE_DECODE, batch.get());
         if (decode_result) {
             LOGe("%s: llama_decode failed w/ %d", __func__, decode_result);
+            g_last_stop_reason = 4;
             return 1;
         }
+        pos_cursor += cur_batch_size;
     }
     return 0;
+}
+
+static void finalize_open_turn_if_needed() {
+    if (!g_active_turn_open) return;
+    const std::string partial = assistant_ss.str();
+    if (!partial.empty() && common_chat_templates_was_explicit(g_chat_templates.get())) {
+        common_chat_msg asst_msg;
+        asst_msg.role = ROLE_ASSISTANT;
+        asst_msg.content = partial;
+        chat_msgs.push_back(asst_msg);
+        // Append an EOS/EOG marker token into the KV cache so the next turn starts cleanly.
+        const llama_vocab *vocab = llama_model_get_vocab(g_model);
+        const llama_token eot = llama_vocab_eot(vocab) != LLAMA_TOKEN_NULL
+                ? llama_vocab_eot(vocab)
+                : llama_vocab_eos(vocab);
+        if (eot != LLAMA_TOKEN_NULL && current_position < g_n_ctx - OVERFLOW_HEADROOM) {
+            g_batch.clear();
+            g_batch.add(eot, current_position, 0, false);
+            if (llama_process(g_context, LLAMA_PROCESS_TYPE_DECODE, g_batch.get()) == 0) {
+                current_position++;
+            }
+        }
+    }
+    if (current_position > g_active_turn_start_pos) {
+        g_chat_turns.push_back(ChatTurnSpan{
+            g_active_turn_start_pos,
+            current_position,
+            g_active_turn_msg_start,
+            chat_msgs.size()
+        });
+    }
+    g_active_turn_open = false;
 }
 
 extern "C"
@@ -443,21 +600,17 @@ Java_com_arm_aichat_internal_InferenceEngineImpl_processSystemPrompt(
     reset_short_term_states();
 
     const auto *system_prompt = env->GetStringUTFChars(jsystem_prompt, nullptr);
-    LOGd("%s: System prompt received: \n%s", __func__, system_prompt);
-    std::string formatted_system_prompt(system_prompt);
+    std::string formatted_system_prompt(system_prompt ? system_prompt : "");
+    if (system_prompt) env->ReleaseStringUTFChars(jsystem_prompt, system_prompt);
+    LOGd("%s: System prompt received (chars=%zu)", __func__, formatted_system_prompt.size());
 
     const bool has_chat_template = common_chat_templates_was_explicit(g_chat_templates.get());
     if (has_chat_template) {
-        formatted_system_prompt = chat_add_and_format(ROLE_SYSTEM, system_prompt);
+        formatted_system_prompt = chat_add_and_format(ROLE_SYSTEM, formatted_system_prompt);
     }
-    env->ReleaseStringUTFChars(jsystem_prompt, system_prompt);
 
     const auto system_tokens = common_tokenize(g_context, formatted_system_prompt,
                                                has_chat_template, has_chat_template);
-    for (auto id: system_tokens) {
-        LOGv("token: `%s`\t -> `%d`", common_token_to_piece(g_context, id).c_str(), id);
-    }
-
     const int max_batch_size = g_n_ctx - OVERFLOW_HEADROOM;
     if ((int) system_tokens.size() > max_batch_size) {
         LOGe("%s: System prompt too long for context! %d tokens, max: %d",
@@ -465,12 +618,17 @@ Java_com_arm_aichat_internal_InferenceEngineImpl_processSystemPrompt(
         return 1;
     }
 
+    const auto t0 = std::chrono::steady_clock::now();
     if (decode_tokens_in_batches(g_context, g_batch, system_tokens, current_position)) {
         LOGe("%s: llama_decode() failed!", __func__);
         return 2;
     }
+    g_last_prefill_ms = std::chrono::duration_cast<std::chrono::milliseconds>(
+            std::chrono::steady_clock::now() - t0).count();
 
-    system_prompt_position = current_position = (int) system_tokens.size();
+    system_prompt_position = current_position;
+    LOGi("%s: System prompt prefilled (tokens=%d, prefill_ms=%lld)",
+         __func__, (int) system_prompt_position, (long long) g_last_prefill_ms);
     return 0;
 }
 
@@ -482,38 +640,61 @@ Java_com_arm_aichat_internal_InferenceEngineImpl_processUserPrompt(
         jstring juser_prompt,
         jint n_predict
 ) {
+    finalize_open_turn_if_needed();
     reset_short_term_states();
+    g_last_context_shifted = false;
+    g_last_stop_reason = 0;
+    g_last_generated_tokens = 0;
 
     const auto *const user_prompt = env->GetStringUTFChars(juser_prompt, nullptr);
-    LOGd("%s: User prompt received: \n%s", __func__, user_prompt);
-    std::string formatted_user_prompt(user_prompt);
+    std::string formatted_user_prompt(user_prompt ? user_prompt : "");
+    if (user_prompt) env->ReleaseStringUTFChars(juser_prompt, user_prompt);
+    // Privacy: never log prompt content.
+    LOGd("%s: User prompt received (chars=%zu)", __func__, formatted_user_prompt.size());
 
+    const size_t msg_start = chat_msgs.size();
     const bool has_chat_template = common_chat_templates_was_explicit(g_chat_templates.get());
     if (has_chat_template) {
-        formatted_user_prompt = chat_add_and_format(ROLE_USER, user_prompt);
+        formatted_user_prompt = chat_add_and_format(ROLE_USER, formatted_user_prompt);
     }
-    env->ReleaseStringUTFChars(juser_prompt, user_prompt);
 
     auto user_tokens = common_tokenize(g_context, formatted_user_prompt, has_chat_template, has_chat_template);
-    for (auto id: user_tokens) {
-        LOGv("token: `%s`\t -> `%d`", common_token_to_piece(g_context, id).c_str(), id);
+    const int max_available = g_n_ctx - system_prompt_position - OVERFLOW_HEADROOM - 16;
+    if (max_available <= 0 || (int) user_tokens.size() > max_available) {
+        // Drop the user message we just pushed so state stays clean.
+        if (chat_msgs.size() > msg_start) chat_msgs.resize(msg_start);
+        g_last_stop_reason = 3;
+        LOGw("%s: User prompt exceeds available context (%d > %d)",
+             __func__, (int) user_tokens.size(), max_available);
+        return -10;
     }
 
-    const int user_prompt_size = (int) user_tokens.size();
-    const int max_batch_size = g_n_ctx - OVERFLOW_HEADROOM;
-    if (user_prompt_size > max_batch_size) {
-        const int skipped_tokens = user_prompt_size - max_batch_size;
-        user_tokens.resize(max_batch_size);
-        LOGw("%s: User prompt too long! Skipped %d tokens!", __func__, skipped_tokens);
+    const int needed_for_turn = (int) user_tokens.size() + 32;
+    if (!evict_oldest_turns_for_space(needed_for_turn)) {
+        if (chat_msgs.size() > msg_start) chat_msgs.resize(msg_start);
+        g_last_stop_reason = 3;
+        LOGw("%s: Context full and cannot shift for user turn (tokens=%d, pos=%d, n_ctx=%d)",
+             __func__, (int) user_tokens.size(), (int) current_position, g_n_ctx);
+        return -10;
     }
 
-    if (decode_tokens_in_batches(g_context, g_batch, user_tokens, current_position, true)) {
-        LOGe("%s: llama_decode() failed!", __func__);
-        return 2;
+    const llama_pos turn_start = current_position;
+    const auto t0 = std::chrono::steady_clock::now();
+    const int dec_rc = decode_tokens_in_batches(g_context, g_batch, user_tokens, current_position, true);
+    if (dec_rc != 0) {
+        if (chat_msgs.size() > msg_start) chat_msgs.resize(msg_start);
+        return dec_rc;
     }
+    g_last_prefill_ms = std::chrono::duration_cast<std::chrono::milliseconds>(
+            std::chrono::steady_clock::now() - t0).count();
 
-    current_position += user_prompt_size;
+    g_active_turn_start_pos = turn_start;
+    g_active_turn_msg_start = msg_start;
+    g_active_turn_open = true;
     stop_generation_position = current_position + n_predict;
+    LOGi("%s: User turn prefilled (tokens=%d, pos=%d, prefill_ms=%lld, shifted=%d)",
+         __func__, (int) user_tokens.size(), (int) current_position,
+         (long long) g_last_prefill_ms, (int) g_last_context_shifted);
     return 0;
 }
 
@@ -554,12 +735,17 @@ Java_com_arm_aichat_internal_InferenceEngineImpl_generateNextToken(
         jobject /*unused*/
 ) {
     if (current_position >= g_n_ctx - OVERFLOW_HEADROOM) {
-        LOGw("%s: Context full! Shifting...", __func__);
-        shift_context();
+        if (!shift_context()) {
+            LOGw("%s: Context full and shift unavailable (pos=%d, n_ctx=%d)",
+                 __func__, (int) current_position, g_n_ctx);
+            g_last_stop_reason = 3;
+            return nullptr;
+        }
     }
 
     if (current_position >= stop_generation_position) {
-        LOGw("%s: STOP: hitting stop position: %d", __func__, stop_generation_position);
+        g_last_stop_reason = 2; // MAX_TOKENS (can continue)
+        LOGi("%s: Reached token cap at pos=%d", __func__, (int) stop_generation_position);
         return nullptr;
     }
 
@@ -570,14 +756,32 @@ Java_com_arm_aichat_internal_InferenceEngineImpl_generateNextToken(
     g_batch.add(new_token_id, current_position, 0, true);
     if (llama_process(g_context, LLAMA_PROCESS_TYPE_DECODE, g_batch.get()) != 0) {
         LOGe("%s: llama_decode() failed for generated token", __func__);
+        g_last_stop_reason = 4;
         return nullptr;
     }
 
     current_position++;
+    g_last_generated_tokens++;
 
     if (llama_vocab_is_eog(llama_model_get_vocab(g_model), new_token_id)) {
-        LOGd("id: %d,\tIS EOG!\nSTOP.", new_token_id);
-        chat_add_and_format(ROLE_ASSISTANT, assistant_ss.str());
+        g_last_stop_reason = 1; // EOG
+        if (common_chat_templates_was_explicit(g_chat_templates.get())) {
+            common_chat_msg asst_msg;
+            asst_msg.role = ROLE_ASSISTANT;
+            asst_msg.content = assistant_ss.str();
+            chat_msgs.push_back(asst_msg);
+        }
+        if (g_active_turn_open) {
+            g_chat_turns.push_back(ChatTurnSpan{
+                g_active_turn_start_pos,
+                current_position,
+                g_active_turn_msg_start,
+                chat_msgs.size()
+            });
+            g_active_turn_open = false;
+        }
+        LOGi("%s: Turn finished EOG (gen_tokens=%d, pos=%d)",
+             __func__, g_last_generated_tokens, (int) current_position);
         return nullptr;
     }
 
@@ -587,12 +791,10 @@ Java_com_arm_aichat_internal_InferenceEngineImpl_generateNextToken(
     jstring result = nullptr;
     if (is_valid_utf8(cached_token_chars.c_str())) {
         result = env->NewStringUTF(cached_token_chars.c_str());
-        LOGv("id: %d,\tcached: `%s`,\tnew: `%s`", new_token_id, cached_token_chars.c_str(), new_token_chars.c_str());
-
+        // Privacy: never log generated text content.
         assistant_ss << cached_token_chars;
         cached_token_chars.clear();
     } else {
-        LOGv("id: %d,\tappend to cache", new_token_id);
         result = env->NewStringUTF("");
     }
     return result;
@@ -600,9 +802,45 @@ Java_com_arm_aichat_internal_InferenceEngineImpl_generateNextToken(
 
 extern "C"
 JNIEXPORT jint JNICALL
+Java_com_arm_aichat_internal_InferenceEngineImpl_extendGenerationNative(
+        JNIEnv * /*env*/,
+        jobject /*unused*/,
+        jint extra_tokens
+) {
+    if (g_context == nullptr || g_model == nullptr || extra_tokens <= 0) { return 1; }
+    if (current_position >= g_n_ctx - OVERFLOW_HEADROOM && !shift_context()) {
+        g_last_stop_reason = 3;
+        return -10;
+    }
+    g_last_stop_reason = 0;
+    g_last_generated_tokens = 0;
+    stop_generation_position = current_position + extra_tokens;
+    return 0;
+}
+
+extern "C"
+JNIEXPORT jstring JNICALL
+Java_com_arm_aichat_internal_InferenceEngineImpl_getLastChatMetaNative(
+        JNIEnv *env,
+        jobject /*unused*/
+) {
+    std::ostringstream oss;
+    oss << g_last_prefill_ms << "|"
+        << g_last_stop_reason << "|"
+        << (g_last_context_shifted ? 1 : 0) << "|"
+        << g_last_generated_tokens << "|"
+        << current_position << "|"
+        << g_n_ctx;
+    return env->NewStringUTF(oss.str().c_str());
+}
+
+extern "C"
+JNIEXPORT jint JNICALL
 Java_com_arm_aichat_internal_InferenceEngineImpl_resetToSystemPromptNative(JNIEnv * /*env*/, jobject /*unused*/) {
     if (g_context == nullptr || g_model == nullptr) { return 1; }
     reset_short_term_states();
+    g_chat_turns.clear();
+    g_active_turn_open = false;
     if (chat_msgs.size() > 1) {
         chat_msgs.resize(1);
     }
@@ -613,7 +851,7 @@ Java_com_arm_aichat_internal_InferenceEngineImpl_resetToSystemPromptNative(JNIEn
         common_sampler_free(g_sampler);
         g_sampler = nullptr;
     }
-    g_sampler = new_sampler(g_temp, g_grammar_str);
+    g_sampler = new_sampler(g_temp, g_grammar_str, g_top_p, g_top_k, g_repeat_penalty);
     return g_sampler ? 0 : 2;
 }
 
@@ -683,7 +921,7 @@ Java_com_arm_aichat_internal_InferenceEngineImpl_restoreSystemPromptStateNative(
         common_sampler_free(g_sampler);
         g_sampler = nullptr;
     }
-    g_sampler = new_sampler(g_temp, g_grammar_str);
+    g_sampler = new_sampler(g_temp, g_grammar_str, g_top_p, g_top_k, g_repeat_penalty);
     return g_sampler ? 0 : 3;
 }
 
@@ -868,7 +1106,6 @@ Java_com_arm_aichat_internal_InferenceEngineImpl_classifyWithGrammarNative(
     if (decode_tokens_in_batches(g_context, g_batch, user_tokens, current_position, true)) {
         return env->NewStringUTF("ERR|prompt_decode_failed");
     }
-    current_position += (int) user_tokens.size();
     const double prompt_ms = std::chrono::duration<double, std::milli>(
             std::chrono::steady_clock::now() - t_prompt_0
     ).count();

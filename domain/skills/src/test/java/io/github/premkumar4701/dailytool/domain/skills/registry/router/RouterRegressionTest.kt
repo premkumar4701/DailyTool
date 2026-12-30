@@ -1,6 +1,7 @@
 package io.github.premkumar4701.dailytool.domain.skills.registry.router
 
 import io.github.premkumar4701.dailytool.domain.skills.registry.SkillRegistry
+import io.github.premkumar4701.dailytool.domain.skills.registry.model.FileKind
 import org.junit.Assert.assertTrue
 import org.junit.Test
 
@@ -15,6 +16,7 @@ class RouterRegressionTest {
         val category: Category,
         val prompt: String,
         val expectedSkillId: String?,
+        val fileKind: FileKind = FileKind.UNKNOWN,
         val slotCheck: (Map<String, Any?>) -> Pair<Boolean, String?> = { true to null }
     )
 
@@ -23,7 +25,7 @@ class RouterRegressionTest {
             val ok = s["preset_id"] == "us" && s["background_color"] == "#FFFFFF" && s["max_kb"] == 240
             ok to if (ok) null else "expected preset=us bg=#FFFFFF max_kb=240, got $s"
         },
-        RegressionCase("5c", 2, Category.OUT_OF_SCOPE, "translate this pdf into tamil", SkillRegistry.ID_UNSUPPORTED),
+        RegressionCase("5c", 2, Category.OUT_OF_SCOPE, "translate this pdf into tamil", SkillRegistry.ID_UNSUPPORTED, fileKind = FileKind.DOCUMENT),
         RegressionCase("5c", 3, Category.AMBIGUOUS, "fix the photo", null),
         RegressionCase("5c", 4, Category.SKILL, "change his shirt colour to navy blue only, keep face same", SkillRegistry.ID_RECOLOR_GARMENT) { s ->
             val ok = s["target_color"] == "#000080"
@@ -172,7 +174,7 @@ class RouterRegressionTest {
 
         println("=== 54-Prompt Regression Report (NOT SEALED) ===")
         for (case in all) {
-            val result = SkillPreRouter.route(case.prompt)
+            val result = SkillPreRouter.route(case.prompt, case.fileKind)
             val (passed, detail) = evaluate(case, result)
 
             categoryTotals[case.category] = (categoryTotals[case.category] ?: 0) + 1

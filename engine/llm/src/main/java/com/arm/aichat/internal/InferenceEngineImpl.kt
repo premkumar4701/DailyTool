@@ -2,6 +2,7 @@ package com.arm.aichat.internal
 
 import android.content.Context
 import android.util.Log
+import com.arm.aichat.ContextFullException
 import com.arm.aichat.InferenceEngine
 import com.arm.aichat.UnsupportedArchitectureException
 import com.arm.aichat.internal.InferenceEngineImpl.Companion.getInstance
@@ -118,6 +119,23 @@ internal class InferenceEngineImpl private constructor(
         temp: Float,
         grammar: String?
     ): Int
+
+    @FastNative
+    private external fun prepareWithSampling(
+        nCtx: Int,
+        nBatch: Int,
+        temp: Float,
+        topP: Float,
+        topK: Int,
+        repeatPenalty: Float,
+        grammar: String?
+    ): Int
+
+    @FastNative
+    private external fun extendGenerationNative(extraTokens: Int): Int
+
+    @FastNative
+    private external fun getLastChatMetaNative(): String
 
     @FastNative
     private external fun resetToSystemPromptNative(): Int
@@ -336,6 +354,30 @@ internal class InferenceEngineImpl private constructor(
             _readyForSystemPrompt = true
         }
 
+    override suspend fun recreateContextWithSampling(
+        nCtx: Int,
+        nBatch: Int,
+        temp: Float,
+        topP: Float,
+        topK: Int,
+        repeatPenalty: Float,
+        grammar: String?
+    ) = withContext(llamaDispatcher) {
+        check(_state.value is InferenceEngine.State.ModelReady) {
+            "Cannot recreate context in ${stateLabel(_state.value)}"
+        }
+        val prepCode = prepareWithSampling(nCtx, nBatch, temp, topP, topK, repeatPenalty, grammar)
+        if (prepCode != 0) throw IOException("Failed to recreate context (code=$prepCode)")
+        _readyForSystemPrompt = true
+    }
+
+    override fun requestCancelGeneration() {
+        _cancelGeneration = true
+    }
+
+    override fun getLastChatTurnMeta(): String =
+        if (_nativeLibLoaded) getLastChatMetaNative() else "0|0|0|0|0|0"
+
     override suspend fun freeContextOnly() = withContext(llamaDispatcher) {
         if (_nativeLibLoaded) {
             freeContextOnlyNative()
@@ -430,10 +472,15 @@ internal class InferenceEngineImpl private constructor(
 
         try {
             Log.i(TAG, "Sending user prompt...")
+            _cancelGeneration = false
             _readyForSystemPrompt = false
             _state.value = InferenceEngine.State.ProcessingUserPrompt
 
             processUserPrompt(message, predictLength).let { result ->
+                if (result == -10) {
+                    _state.value = InferenceEngine.State.ModelReady
+                    throw ContextFullException()
+                }
                 if (result != 0) {
                     val err = IOException("Failed to process user prompt (code=$result)")
                     _state.value = InferenceEngine.State.Error(err)
@@ -454,12 +501,49 @@ internal class InferenceEngineImpl private constructor(
                 Log.i(TAG, "Assistant generation complete. Awaiting user prompt...")
             }
             _state.value = InferenceEngine.State.ModelReady
+        } catch (e: ContextFullException) {
+            Log.w(TAG, "Context full during prompt prefill.")
+            _state.value = InferenceEngine.State.ModelReady
+            throw e
         } catch (e: CancellationException) {
             Log.i(TAG, "Assistant generation's flow collection cancelled.")
             _state.value = InferenceEngine.State.ModelReady
             throw e
         } catch (e: Exception) {
             Log.e(TAG, "Error during generation!", e)
+            _state.value = InferenceEngine.State.Error(e)
+            throw e
+        }
+    }.flowOn(llamaDispatcher)
+
+    override fun continueGeneration(predictLength: Int): Flow<String> = flow {
+        check(_state.value is InferenceEngine.State.ModelReady) {
+            "Cannot continue generation in ${stateLabel(_state.value)}"
+        }
+        try {
+            _cancelGeneration = false
+            val rc = extendGenerationNative(predictLength)
+            if (rc == -10) {
+                throw ContextFullException()
+            }
+            if (rc != 0) {
+                throw IOException("Failed to continue generation (code=$rc)")
+            }
+            _state.value = InferenceEngine.State.Generating
+            while (!_cancelGeneration) {
+                generateNextToken()?.let { utf8token ->
+                    if (utf8token.isNotEmpty()) emit(utf8token)
+                } ?: break
+            }
+            _state.value = InferenceEngine.State.ModelReady
+        } catch (e: ContextFullException) {
+            _state.value = InferenceEngine.State.ModelReady
+            throw e
+        } catch (e: CancellationException) {
+            _state.value = InferenceEngine.State.ModelReady
+            throw e
+        } catch (e: Exception) {
+            Log.e(TAG, "Error during continuation!", e)
             _state.value = InferenceEngine.State.Error(e)
             throw e
         }

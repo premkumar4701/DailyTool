@@ -57,6 +57,25 @@ interface InferenceEngine {
      */
     suspend fun recreateContext(nCtx: Int, nBatch: Int, temp: Float, grammar: String?)
 
+    suspend fun recreateContextWithSampling(
+        nCtx: Int,
+        nBatch: Int,
+        temp: Float,
+        topP: Float,
+        topK: Int,
+        repeatPenalty: Float,
+        grammar: String? = null
+    ) {
+        recreateContext(nCtx, nBatch, temp, grammar)
+    }
+
+    fun requestCancelGeneration() {}
+
+    fun continueGeneration(predictLength: Int = DEFAULT_PREDICT_LENGTH): Flow<String> =
+        throw UnsupportedOperationException("Continue generation not supported")
+
+    fun getLastChatTurnMeta(): String = "0|0|0|0|0|0"
+
     /**
      * Frees llama_context and sampler while keeping GGUF weights loaded (Spike 5).
      */
@@ -150,4 +169,8 @@ val State.isModelLoaded: Boolean
 
 class UnsupportedArchitectureException(
     message: String = "Failed to load model: unsupported architecture or missing compute backend"
+) : Exception(message)
+
+class ContextFullException(
+    message: String = "This chat is getting long - start a new one"
 ) : Exception(message)

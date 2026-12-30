@@ -17,7 +17,8 @@ sealed interface RoutingResult {
         val skillId: String? = null,
         val missingSlots: List<String> = emptyList(),
         val partialSlots: Map<String, Any?> = emptyMap(),
-        val suggestedActions: List<SuggestedAction> = emptyList()
+        val suggestedActions: List<SuggestedAction> = emptyList(),
+        val isNoMatchFallback: Boolean = false
     ) : RoutingResult
 
     data class Unsupported(

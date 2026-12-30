@@ -32,10 +32,12 @@ class PassportPhotoSkill(
         context: Context,
         imageUri: Uri,
         preset: PassportPhotoPreset = PassportPhotoPreset.US_PASSPORT,
-        requirePersonDetected: Boolean = true
+        requirePersonDetected: Boolean = true,
+        onProgress: (label: String, progress: Float?) -> Unit = { _, _ -> },
     ): SkillExecutionResult<PassportPhotoResult> = executeInternal(
         preset = preset,
-        requirePersonDetected = requirePersonDetected
+        requirePersonDetected = requirePersonDetected,
+        onProgress = onProgress,
     ) {
         CanvasTransformTool.decodeBitmapWithExif(context, imageUri)
     }
@@ -43,10 +45,12 @@ class PassportPhotoSkill(
     suspend fun executeFile(
         imageFile: File,
         preset: PassportPhotoPreset = PassportPhotoPreset.US_PASSPORT,
-        requirePersonDetected: Boolean = true
+        requirePersonDetected: Boolean = true,
+        onProgress: (label: String, progress: Float?) -> Unit = { _, _ -> },
     ): SkillExecutionResult<PassportPhotoResult> = executeInternal(
         preset = preset,
-        requirePersonDetected = requirePersonDetected
+        requirePersonDetected = requirePersonDetected,
+        onProgress = onProgress,
     ) {
         val options = BitmapFactory.Options().apply {
             inPreferredConfig = Bitmap.Config.ARGB_8888
@@ -59,6 +63,7 @@ class PassportPhotoSkill(
     private suspend fun executeInternal(
         preset: PassportPhotoPreset,
         requirePersonDetected: Boolean,
+        onProgress: (label: String, progress: Float?) -> Unit,
         decodeSource: () -> Bitmap
     ): SkillExecutionResult<PassportPhotoResult> {
         var sourceBitmap: Bitmap? = null
@@ -71,6 +76,7 @@ class PassportPhotoSkill(
         return try {
             val totalStartNs = System.nanoTime()
 
+            onProgress("Reading photo…", null)
             val decodeStartNs = System.nanoTime()
             sourceBitmap = decodeSource()
             val decodeMs = elapsedMs(decodeStartNs)
@@ -79,6 +85,7 @@ class PassportPhotoSkill(
 
             beforePreview = CanvasTransformTool.createPreviewThumbnail(sourceBitmap)
 
+            onProgress("Finding the person", 0.2f)
             val segmentStartNs = System.nanoTime()
             val maskResult = segmenter.segmentForegroundMask(sourceBitmap)
             val segmentMs = elapsedMs(segmentStartNs)
@@ -144,6 +151,7 @@ class PassportPhotoSkill(
                 activeMask = maskBitmap
             }
 
+            onProgress("Replacing background", 0.55f)
             val bgReplaceStartNs = System.nanoTime()
             bgReplacedBitmap = CanvasTransformTool.replaceBackground(
                 source = sourceBitmap,
@@ -162,6 +170,7 @@ class PassportPhotoSkill(
             maskBitmap.recycle()
             maskBitmap = null
 
+            onProgress("Cropping", 0.75f)
             val cropStartNs = System.nanoTime()
             val cropPlan = HeadAwareCropper.computeCropPlan(
                 sourceWidth = inputWidth,
@@ -196,6 +205,7 @@ class PassportPhotoSkill(
             bgReplacedBitmap.recycle()
             bgReplacedBitmap = null
 
+            onProgress("Compressing", 0.9f)
             val compressStartNs = System.nanoTime()
             val compression = CanvasTransformTool.compressJpegBinarySearch(
                 bitmap = croppedBitmap,

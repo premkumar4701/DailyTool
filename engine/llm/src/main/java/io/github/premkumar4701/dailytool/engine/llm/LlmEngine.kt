@@ -1,5 +1,6 @@
 package io.github.premkumar4701.dailytool.engine.llm
 
+import io.github.premkumar4701.dailytool.engine.llm.model.LlmChatTurnMeta
 import io.github.premkumar4701.dailytool.engine.llm.model.LlmGenerateParams
 import io.github.premkumar4701.dailytool.engine.llm.model.LlmLoadConfig
 import io.github.premkumar4701.dailytool.engine.llm.model.LlmState
@@ -25,4 +26,28 @@ interface LlmEngine {
             unload()
         }
     }
+
+    suspend fun prepareChatSession(systemPrompt: String, params: LlmGenerateParams) {
+        // Default no-op for simple fake engines.
+    }
+
+    fun sendChatTurn(userMessage: String, params: LlmGenerateParams): Flow<String> =
+        generate(userMessage, params)
+
+    fun continueChatTurn(maxTokens: Int): Flow<String> =
+        throw UnsupportedOperationException("continueChatTurn not supported")
+
+    suspend fun resetChatSession() {
+        freeContext()
+    }
+
+    fun cancelActiveGeneration() {}
+
+    fun getLastChatTurnMeta(): LlmChatTurnMeta = LlmChatTurnMeta()
+
+    fun onAppBackgrounded() {}
+
+    fun onAppForegrounded() {}
+
+    fun close() {}
 }
