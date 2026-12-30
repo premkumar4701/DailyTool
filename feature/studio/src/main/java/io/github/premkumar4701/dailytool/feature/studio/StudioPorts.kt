@@ -35,6 +35,12 @@ sealed interface StudioDispatchOutcome {
         val outputMimeType: String = "image/jpeg",
         val warnings: List<String> = emptyList(),
         val notices: List<SkillNotice> = emptyList(),
+        val outputWidthPx: Int? = null,
+        val outputHeightPx: Int? = null,
+        val outputSizeKb: Double? = null,
+        val targetMaxKb: Int? = null,
+        val withinTargetBudget: Boolean? = null,
+        val passportInfo: String? = null,
     ) : StudioDispatchOutcome
 
     data class SearchReady(
@@ -64,6 +70,7 @@ sealed interface StudioDispatchOutcome {
     data class RefusedOcrOnly(
         val reason: String,
         val suggestedText: String,
+        val locationLabel: String = "",
         val notices: List<SkillNotice> = listOf(SkillNotice.OcrCopyOnly),
     ) : StudioDispatchOutcome
 

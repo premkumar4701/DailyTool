@@ -83,6 +83,13 @@ fun ChatScreen(
     showAttachMenu: Boolean = false,
     onOpenAttachMenu: () -> Unit = { onEvent(StudioEvent.PickAnyFile) },
     onDismissAttachMenu: () -> Unit = {},
+    imagePreviews: Map<String, Pair<Bitmap?, Bitmap?>> = emptyMap(),
+    imageSliderFractions: Map<String, Float> = emptyMap(),
+    onImageSliderChange: (cardId: String, fraction: Float) -> Unit = { _, _ -> },
+    searchVisibleCounts: Map<String, Int> = emptyMap(),
+    onSearchShowMore: (cardId: String) -> Unit = {},
+    expandedExportMenuCardId: String? = null,
+    onExportMenuExpandedChange: (cardId: String, expanded: Boolean) -> Unit = { _, _ -> },
     modifier: Modifier = Modifier,
     listState: LazyListState = rememberLazyListState(),
     debugOverflowItems: @Composable ((dismissMenu: () -> Unit) -> Unit)? = null,
@@ -161,11 +168,25 @@ fun ChatScreen(
                             items = uiState.timeline,
                             key = { it.id },
                         ) { item ->
+                            val previewPair = imagePreviews[item.id]
                             TimelineItemRow(
                                 item = item,
                                 onEvent = onEvent,
                                 onCopyText = onCopyReply,
                                 onReportReply = onOpenReportDialog,
+                                canUndo = uiState.canUndo,
+                                canRedo = uiState.canRedo,
+                                activeFileName = uiState.activeFile?.displayName,
+                                imageBeforeBitmap = previewPair?.first,
+                                imageAfterBitmap = previewPair?.second,
+                                imageSliderFraction = imageSliderFractions[item.id] ?: 0.5f,
+                                onImageSliderChange = { frac -> onImageSliderChange(item.id, frac) },
+                                searchVisibleHits = searchVisibleCounts[item.id] ?: DEFAULT_SEARCH_VISIBLE_HITS,
+                                onSearchShowMore = { onSearchShowMore(item.id) },
+                                patchExportMenuExpanded = expandedExportMenuCardId == item.id,
+                                onPatchExportMenuExpandedChange = { exp ->
+                                    onExportMenuExpandedChange(item.id, exp)
+                                },
                             )
                         }
                         if (processing != null) {
@@ -281,6 +302,8 @@ fun ChatScreen(
         )
     }
 }
+
+private const val DEFAULT_SEARCH_VISIBLE_HITS = 3
 
 @Preview(name = "ChatScreen Empty - Light", showBackground = true)
 @Preview(name = "ChatScreen Empty - Dark", uiMode = Configuration.UI_MODE_NIGHT_YES, showBackground = true)

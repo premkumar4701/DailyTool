@@ -322,13 +322,13 @@ class StudioChatRoutingTest {
     }
 
     @Test
-    fun `answer in Tamil sets reply language, routes to chat, and shows one-time note`() = runTest(testDispatcher) {
+    fun `answer in Tamil falls back to simple English, routes to chat, and shows one-time note`() = runTest(testDispatcher) {
         val (vm, chat, _) = makeVm()
         vm.onEvent(StudioEvent.SendCommand("answer in Tamil"))
         advanceUntilIdle()
 
-        assertEquals("Tamil", chat.lastReplyLanguage)
-        assertEquals("Tamil", vm.uiState.value.replyLanguage)
+        assertEquals(StudioViewModel.SIMPLE_ENGLISH_LANGUAGE, chat.lastReplyLanguage)
+        assertEquals(StudioViewModel.SIMPLE_ENGLISH_LANGUAGE, vm.uiState.value.replyLanguage)
         assertEquals(listOf("answer in Tamil"), chat.sentMessages)
         assertTrue(vm.uiState.value.timeline.none { it is TimelineItem.UnsupportedCard })
         val firstReply = vm.uiState.value.timeline.filterIsInstance<TimelineItem.AssistantMessage>().single()
@@ -342,7 +342,7 @@ class StudioChatRoutingTest {
     }
 
     @Test
-    fun `reply in Hindi and explain in Tanglish route to chat and update system prompt language`() = runTest(testDispatcher) {
+    fun `reply in Hindi stays Hindi while explain in Tanglish falls back to simple English`() = runTest(testDispatcher) {
         val (vm, chat, _) = makeVm()
         vm.onEvent(StudioEvent.SendCommand("reply in Hindi"))
         advanceUntilIdle()
@@ -351,7 +351,7 @@ class StudioChatRoutingTest {
 
         vm.onEvent(StudioEvent.SendCommand("explain in Tanglish"))
         advanceUntilIdle()
-        assertTrue(chat.lastReplyLanguage?.contains("Tanglish", ignoreCase = true) == true)
+        assertEquals(StudioViewModel.SIMPLE_ENGLISH_LANGUAGE, chat.lastReplyLanguage)
         assertTrue(vm.uiState.value.timeline.none { it is TimelineItem.UnsupportedCard })
     }
 

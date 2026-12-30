@@ -203,6 +203,42 @@ class StudioViewModel(
             is StudioEvent.ContinueChat -> handleContinueChat(event.messageId)
             is StudioEvent.TapChip -> handleTapChip(event)
             StudioEvent.Accept -> handleAccept()
+            is StudioEvent.RejectPatch -> handleRejectPatch(event.cardId)
+            is StudioEvent.SaveImageCopy -> {
+                _effects.tryEmit(
+                    StudioEffect.OpenSaveFile(
+                        sourcePath = event.stagedOutputPath,
+                        suggestedFileName = event.suggestedName,
+                        mimeType = event.mimeType,
+                    )
+                )
+            }
+            is StudioEvent.ShareImage -> {
+                _effects.tryEmit(
+                    StudioEffect.ShareFile(
+                        filePath = event.stagedOutputPath,
+                        mimeType = event.mimeType,
+                        displayName = event.displayName,
+                    )
+                )
+            }
+            is StudioEvent.ShareText -> {
+                _effects.tryEmit(
+                    StudioEffect.ShareText(
+                        text = event.text,
+                        subject = event.subject,
+                    )
+                )
+            }
+            is StudioEvent.ExportSummary -> {
+                _effects.tryEmit(
+                    StudioEffect.OpenSaveSummary(
+                        text = event.text,
+                        suggestedFileName = event.suggestedName,
+                        mimeType = event.format.mimeType,
+                    )
+                )
+            }
             StudioEvent.Undo -> handleUndo()
             StudioEvent.Redo -> handleRedo()
             is StudioEvent.Export -> handleExportRequest(event.format)
@@ -648,13 +684,16 @@ class StudioViewModel(
         }
 
         // Explicit reply-language directive ("answer in Tamil", "reply in Hindi", "explain in Tanglish")
-        // routes to chat and sets the reply language in the system prompt for the rest of the conversation.
+        // travels inside the user turn (no KV reset). Tamil/Tanglish honestly falls back to simple English
+        // with a fixed one-time notice; Hinglish stays untouched.
         if (!ReplyLanguageDetector.hasExplicitTranslateIntent(text)) {
             val requestedLang = ReplyLanguageDetector.detectRequestedLanguage(text)
             if (requestedLang != null) {
-                chatSession?.setReplyLanguage(requestedLang)
-                _uiState.update { it.copy(replyLanguage = requestedLang) }
-                launchGeneralChat(text)
+                val isTamil = ReplyLanguageDetector.isTamilOrTanglish(requestedLang)
+                val effectiveLang = if (isTamil) SIMPLE_ENGLISH_LANGUAGE else requestedLang
+                chatSession?.setReplyLanguage(effectiveLang)
+                _uiState.update { it.copy(replyLanguage = effectiveLang) }
+                launchGeneralChat(text, forceTamilNotice = isTamil)
                 return
             }
         }
@@ -813,7 +852,10 @@ class StudioViewModel(
         _uiState.update { it.copy(phase = StudioPhase.Ready(info)) }
     }
 
-    private fun launchGeneralChat(userText: String) {
+    private fun launchGeneralChat(
+        userText: String,
+        forceTamilNotice: Boolean = false,
+    ) {
         val session = chatSession
         val info = _uiState.value.activeFile
         if (session == null) {
@@ -850,10 +892,11 @@ class StudioViewModel(
         activeChatJob?.cancel()
         val messageId = newId("chat")
         val needsModelLoad = !session.isModelLoaded
-        val shouldShowTamilNotice = !_uiState.value.hasShownTamilNotice && (
-            ReplyLanguageDetector.isTamilOrTanglish(_uiState.value.replyLanguage) ||
-                ReplyLanguageDetector.containsTamilScript(userText)
-            )
+        val isTamilPrompt = forceTamilNotice || ReplyLanguageDetector.containsTamilScript(userText)
+        if (isTamilPrompt) {
+            session.setReplyLanguage(SIMPLE_ENGLISH_LANGUAGE)
+        }
+        val shouldShowTamilNotice = !_uiState.value.hasShownTamilNotice && isTamilPrompt
         appendTimeline(
             TimelineItem.AssistantMessage(
                 id = messageId,
@@ -867,6 +910,7 @@ class StudioViewModel(
         _uiState.update {
             it.copy(
                 phase = StudioPhase.Chatting(messageId = messageId, loadingModel = needsModelLoad),
+                replyLanguage = if (isTamilPrompt) SIMPLE_ENGLISH_LANGUAGE else it.replyLanguage,
                 hasShownTamilNotice = it.hasShownTamilNotice || shouldShowTamilNotice,
             )
         }
@@ -1158,6 +1202,16 @@ class StudioViewModel(
                             summary = outcome.summary,
                             beforePreviewPath = outcome.beforePreviewPath,
                             afterPreviewPath = outcome.afterPreviewPath,
+                            stagedOutputPath = outcome.stagedOutputPath,
+                            outputExtension = outcome.outputExtension,
+                            outputMimeType = outcome.outputMimeType,
+                            outputWidthPx = outcome.outputWidthPx,
+                            outputHeightPx = outcome.outputHeightPx,
+                            outputSizeKb = outcome.outputSizeKb,
+                            targetMaxKb = outcome.targetMaxKb,
+                            withinTargetBudget = outcome.withinTargetBudget,
+                            passportInfo = outcome.passportInfo,
+                            refinementChips = imageRefinementChipsFor(outcome.skillId),
                             warnings = outcome.warnings,
                             notices = outcome.notices,
                             accepted = false,
@@ -1188,6 +1242,7 @@ class StudioViewModel(
                             summaryText = outcome.summaryText,
                             sourceRangeLabel = outcome.sourceRangeLabel,
                             usedMapReduce = outcome.usedMapReduce,
+                            refinementChips = summaryRefinementChips(),
                             warnings = outcome.warnings,
                             notices = outcome.notices,
                         )
@@ -1207,6 +1262,7 @@ class StudioViewModel(
                             warnings = outcome.warnings,
                             notices = outcome.notices,
                             accepted = false,
+                            rejected = false,
                         )
                     )
                     _uiState.update {
@@ -1215,9 +1271,11 @@ class StudioViewModel(
                 }
                 is StudioDispatchOutcome.RefusedOcrOnly -> {
                     appendTimeline(
-                        TimelineItem.AssistantMessage(
-                            id = newId("msg"),
-                            text = outcome.reason,
+                        TimelineItem.OcrCopyOnlyCard(
+                            id = newId("ocr_copy"),
+                            locationLabel = outcome.locationLabel,
+                            reason = outcome.reason,
+                            suggestedText = outcome.suggestedText,
                             notices = outcome.notices,
                         )
                     )
@@ -1316,6 +1374,57 @@ class StudioViewModel(
             }
         }
     }
+
+    private fun handleRejectPatch(cardId: String) {
+        val info = _uiState.value.activeFile
+        _uiState.update { state ->
+            val updatedTimeline = state.timeline.map { item ->
+                if (item is TimelineItem.PatchProposalCard && item.id == cardId && !item.accepted) {
+                    item.copy(rejected = true)
+                } else {
+                    item
+                }
+            }
+            val nextPhase = if (state.phase is StudioPhase.HasResult && info != null) {
+                StudioPhase.Ready(info)
+            } else {
+                state.phase
+            }
+            state.copy(
+                phase = nextPhase,
+                timeline = updatedTimeline,
+            )
+        }
+        _effects.tryEmit(StudioEffect.ShowMessage("Proposal discarded."))
+    }
+
+    private fun imageRefinementChipsFor(skillId: String): List<ClarificationChip> = when (skillId) {
+        SkillRegistry.ID_PASSPORT_PHOTO -> listOf(
+            ClarificationChip("ref_blue_bg", "Light blue bg", "passport photo light blue background"),
+            ClarificationChip("ref_smaller", "Smaller size", "compress photo under 50kb"),
+        )
+        SkillRegistry.ID_RECOLOR_GARMENT -> listOf(
+            ClarificationChip("ref_diff_color", "Different colour", "change shirt color to maroon"),
+            ClarificationChip("ref_navy", "Navy blue", "change shirt color to navy blue"),
+        )
+        SkillRegistry.ID_RESIZE_COMPRESS_PHOTO -> listOf(
+            ClarificationChip("ref_smaller_50", "Under 50 KB", "compress photo under 50kb"),
+            ClarificationChip("ref_passport", "Passport photo", "US visa photo white background"),
+        )
+        SkillRegistry.ID_REMOVE_BACKGROUND -> listOf(
+            ClarificationChip("ref_white_bg", "White bg", "replace background with white"),
+            ClarificationChip("ref_grey_bg", "Light grey bg", "replace background with light grey"),
+        )
+        else -> listOf(
+            ClarificationChip("ref_diff_color", "Different colour", "change shirt color to navy blue"),
+            ClarificationChip("ref_smaller", "Smaller size", "compress photo under 50kb"),
+        )
+    }
+
+    private fun summaryRefinementChips(): List<ClarificationChip> = listOf(
+        ClarificationChip("sum_detailed", "Detailed summary", "detailed summary"),
+        ClarificationChip("sum_range", "Summarize another range", "summarize pages 1-2"),
+    )
 
     private fun handleUndo() {
         val snapshot = currentSnapshot ?: return
@@ -1754,6 +1863,7 @@ class StudioViewModel(
         const val INTERNAL_EXPORT_ID = "internal_export"
         const val PROGRESS_THROTTLE_MS = 100L
         const val LARGE_AREA_SIDE_FRACTION = 0.15f
+        const val SIMPLE_ENGLISH_LANGUAGE = "simple English"
         const val UNSUPPORTED_WEB_OR_LIVE_ID = "web_or_live_info"
         const val ASK_AI_CHIP_LABEL = "Ask AI"
         const val ATTACH_REQUIRED_MESSAGE = "Attach a photo or document first, and I'll run this right away."

@@ -3,6 +3,9 @@ package io.github.premkumar4701.dailytool.feature.studio
 import io.github.premkumar4701.dailytool.core.modeldelivery.model.ModelState
 import io.github.premkumar4701.dailytool.core.storage.search.DocumentParagraph
 import io.github.premkumar4701.dailytool.core.storage.search.PageKind
+import io.github.premkumar4701.dailytool.domain.skills.DiffOp
+import io.github.premkumar4701.dailytool.domain.skills.DiffToken
+import io.github.premkumar4701.dailytool.domain.skills.PatchProposal
 import io.github.premkumar4701.dailytool.core.storage.session.SaveResult
 import io.github.premkumar4701.dailytool.core.storage.session.SessionFileKind
 import io.github.premkumar4701.dailytool.core.storage.session.SessionSnapshot
@@ -804,6 +807,117 @@ class StudioViewModelTest {
         gate.complete(Unit)
         advanceUntilIdle()
         assertTrue(vm.uiState.value.phase is StudioPhase.HasResult)
+        collectJob.cancel()
+        vm.cancelObservers()
+    }
+
+    @Test
+    fun `maps domain outputs to rich result cards and handles save share reject and OCR copy-only`() = runTest {
+        val mode = MutableStateFlow("image")
+        val dispatchPort = FakeSkillDispatchPort { routing, _, _ ->
+            when (mode.value) {
+                "image" -> StudioDispatchOutcome.ImageReady(
+                    skillId = routing.skillId,
+                    summary = "US Passport",
+                    beforePreviewPath = "/tmp/before.jpg",
+                    afterPreviewPath = "/tmp/after.jpg",
+                    stagedOutputPath = "/tmp/out.jpg",
+                    outputWidthPx = 600,
+                    outputHeightPx = 600,
+                    outputSizeKb = 42.5,
+                    targetMaxKb = 50,
+                    withinTargetBudget = true,
+                    passportInfo = "Head is 60% of the photo",
+                )
+                "summary" -> StudioDispatchOutcome.SummaryReady(
+                    summaryText = "- Key bullet",
+                    sourceRangeLabel = "pages 2-9",
+                    usedMapReduce = true,
+                )
+                "patch" -> StudioDispatchOutcome.PatchProposed(
+                    proposal = PatchProposal(
+                        paragraphIndex = 2,
+                        requestedParagraph = 2,
+                        requestedPage = 1,
+                        resolvedFromPageLocal = false,
+                        pageNum = 1,
+                        pageKind = PageKind.PAGE,
+                        beforeText = "Old text",
+                        afterText = "New text",
+                        diffTokens = listOf(DiffToken(DiffOp.DELETE, "Old"), DiffToken(DiffOp.INSERT, "New"), DiffToken(DiffOp.EQUAL, "text")),
+                        diffText = "",
+                        warnings = emptyList(),
+                        locationLabel = "Page 1, paragraph 2",
+                    ),
+                )
+                else -> StudioDispatchOutcome.RefusedOcrOnly(
+                    reason = "OCR text is copy-only.",
+                    suggestedText = "Verified text",
+                    locationLabel = "Page 1, paragraph 1",
+                )
+            }
+        }
+        val vm = createVm(
+            this,
+            dispatchPort = dispatchPort,
+            modelState = MutableStateFlow(ModelState.Ready("/models/qwen.gguf", "qwen")),
+        )
+        val effects = mutableListOf<StudioEffect>()
+        val collectJob = backgroundScope.launch(UnconfinedTestDispatcher(testScheduler)) {
+            vm.effects.collect { effects.add(it) }
+        }
+
+        // Image result card mapping + Save/Share effects
+        vm.onEvent(StudioEvent.FileSelected("content://media/face.jpg", SessionFileKind.IMAGE, "face.jpg"))
+        advanceUntilIdle()
+        vm.onEvent(StudioEvent.SendCommand("make a US visa photo"))
+        advanceUntilIdle()
+        val imgCard = vm.uiState.value.timeline.filterIsInstance<TimelineItem.ImageResultCard>().single()
+        assertEquals(600, imgCard.outputWidthPx)
+        assertEquals(42.5, imgCard.outputSizeKb!!, 0.01)
+        assertEquals(true, imgCard.withinTargetBudget)
+        assertEquals("Head is 60% of the photo", imgCard.passportInfo)
+        assertTrue(imgCard.refinementChips.isNotEmpty())
+
+        vm.onEvent(StudioEvent.SaveImageCopy("/tmp/out.jpg", "face_edited.jpg", "image/jpeg"))
+        vm.onEvent(StudioEvent.ShareImage("/tmp/out.jpg", "image/jpeg", "face_edited.jpg"))
+        advanceUntilIdle()
+        assertTrue(effects.any { it is StudioEffect.OpenSaveFile })
+        assertTrue(effects.any { it is StudioEffect.ShareFile })
+
+        // Document cards: Summary, Patch Reject, OCR copy-only
+        vm.onEvent(StudioEvent.FileSelected("content://docs/report.pdf", SessionFileKind.DOCUMENT, "report.pdf"))
+        advanceUntilIdle()
+
+        mode.value = "summary"
+        vm.onEvent(StudioEvent.SendCommand("summarize pages 2-9"))
+        advanceUntilIdle()
+        val sumCard = vm.uiState.value.timeline.filterIsInstance<TimelineItem.SummaryResultCard>().single()
+        assertEquals("pages 2-9", sumCard.sourceRangeLabel)
+        assertTrue(sumCard.refinementChips.isNotEmpty())
+        vm.onEvent(StudioEvent.ShareText(sumCard.summaryText, "Summary"))
+        vm.onEvent(StudioEvent.ExportSummary(sumCard.summaryText, "report_summary.md", StudioExportFormat.DOCUMENT_MARKDOWN))
+        advanceUntilIdle()
+        assertTrue(effects.any { it is StudioEffect.ShareText })
+        assertTrue(effects.any { it is StudioEffect.OpenSaveSummary })
+
+        mode.value = "patch"
+        vm.onEvent(StudioEvent.SendCommand("""replace para 2 with: "New text""""))
+        advanceUntilIdle()
+        val patchCards = vm.uiState.value.timeline.filterIsInstance<TimelineItem.PatchProposalCard>()
+        assertTrue("Expected PatchProposalCard, timeline=${vm.uiState.value.timeline}", patchCards.size == 1)
+        val patchCard = patchCards.single()
+        vm.onEvent(StudioEvent.RejectPatch(patchCard.id))
+        advanceUntilIdle()
+        assertTrue(vm.uiState.value.timeline.filterIsInstance<TimelineItem.PatchProposalCard>().single().rejected)
+
+        mode.value = "ocr_refused"
+        vm.onEvent(StudioEvent.SendCommand("""replace para 1 with: "Verified text""""))
+        advanceUntilIdle()
+        val ocrCard = vm.uiState.value.timeline.filterIsInstance<TimelineItem.OcrCopyOnlyCard>().single()
+        assertEquals("Verified text", ocrCard.suggestedText)
+        assertEquals("Page 1, paragraph 1", ocrCard.locationLabel)
+
         collectJob.cancel()
         vm.cancelObservers()
     }

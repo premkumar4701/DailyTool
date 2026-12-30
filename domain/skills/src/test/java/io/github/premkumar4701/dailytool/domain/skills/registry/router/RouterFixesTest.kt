@@ -76,6 +76,8 @@ class RouterFixesTest {
 
         assertEquals("1-3", SlotExtractor.extractPageRange("tldr of page 1 to 3"))
         assertEquals("2-4", SlotExtractor.extractPageRange("summarize pages 2-4"))
+        assertEquals("1-1", SlotExtractor.extractPageRange("summarize page 1"))
+        assertEquals("5-5", SlotExtractor.extractPageRange("tldr of pg #5"))
 
         assertEquals("indemnity", SlotExtractor.extractFocusSection("recap of the indemnity part"))
         assertEquals("liability", SlotExtractor.extractFocusSection("summary of the liability clause"))

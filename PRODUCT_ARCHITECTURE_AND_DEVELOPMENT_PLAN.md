@@ -117,7 +117,7 @@ The application uses a single unified MVI screen with **no mode picking** — th
 1. **Top Bar:** App title, compact `"Offline"` privacy badge, light/dark sun/moon toggle (persisted in private preferences), and overflow menu (`New chat`, `Settings` in release).
 2. **Chat-Timeline Stream (Center):** Streaming general chat bubbles (`Stop`, `Copy`, `Continue`, `Report this reply`, *"AI can make mistakes"* note), user prompts, clarification chips (including `"Ask AI"` when a file is attached), and interactive **Result Cards**.
 3. **Composer Bar (Bottom):** Single `+` file attachment picker (photos, PDF, DOCX, TXT, MD), optional compact attachment preview chip (with remove button), text input, and Send/Stop control.
-4. **Studio Inspection Sheet (Expandable, Phase 3C):** Tapping any result card slides up an expanded full-screen viewer featuring:
+4. **Studio Inspection Sheet (Expandable, Phase 3D):** Tapping any result card slides up an expanded full-screen viewer featuring:
    * **Image Studio:** Interactive Before/After split slider, zoom/pan canvas, and parameter refinement chips.
    * **Document Studio:** Side-by-side diff viewer with one-tap "Copy Patch" and "Export Clean Document" actions.
 
@@ -981,12 +981,41 @@ flowchart TD
         10. `"phone battery save panna tips sollu"` → understood topic and rendered a clean **Markdown numbered list (1–6)** in English (note: tip #6 repeated the lithium-ion full-discharge myth).
       * **Privacy & stability:** `0` prompt/reply content lines in app PID logs; `0` crashes (`mobile_list_crashes` = `[]`).
 * **Recommended Execution Order ("When to do what"):**
-  1. **3B merge** (after chat UX fix pass, Redmi verification, R8 staging run, and user confirmation).
-  2. **3C — Result cards** (rich photo, search, summary, and patch proposal result cards with actions & notices).
+  1. ~~**3B merge**~~ — merged into `master` (`4fc4baa`, tagged `phase3b-done`).
+  2. **3C — Result cards** (implemented on `feat/phase3c-result-cards`; pending user confirmation before merge): rich photo, search, summary, patch proposal, and OCR copy-only cards + chat fixes (Tamil honesty note, reply language in user turn, over-refusal prompt).
   3. **3D — Inspection sheet and dialogs** (expandable Before/After slider, tap/drag blemish box, document diff view, password PDF prompt, oversized summary cap prompt, error recovery sheets).
   4. **3E — Settings, onboarding, and accessibility** (full Model Setup / `ModelPendingScreen`, Settings polish, TalkBack / 48dp / font-scale a11y audit).
   5. **Phase 4 — Hardening, benchmarking, and launch** (16 KB runtime check, peak RAM profiler <= `1.7 GB`, privacy socket audit, Play release checklist).
-* [ ] **Phase 3C+ — Workspace, Setup, Settings & Inspection Screens (not started):**
+* [x] **Phase 3C — Result Cards & Chat Fixes (`feat/phase3c-result-cards`, pending merge confirmation):**
+  * **Small chat fixes:**
+    * Tamil/Tanglish honesty: Tamil/Tanglish/Tamil-script requests keep replies in simple English and show a one-time notice (`"Tamil replies aren't reliable on this offline model yet, so I'll answer in English."`); Hinglish unchanged.
+    * Reply language now travels inside each user turn (`[Please reply in <lang>.]\n<text>`) instead of rewriting the system prompt — zero KV reset / zero loss of chat memory mid-conversation.
+    * System prompt updated with `"Never refuse harmless requests; if you do not understand, ask the user to rephrase."` Confirmed `"quote"` is not in router live-info keywords.
+    * Fixed `TextNormalizer.stem("news") == "new"` bug (`SINGULAR_PRESERVE_WORDS = setOf("news", "lens")`) that caused prompts containing `"new"` (e.g. `replace para 2 with: "New text"`) to match `web_or_live_info`.
+    * Fixed `SlotExtractor.extractPageRange` to handle single-page requests (`"summarize page 1"` → `"1-1"`, `"pg #5"` → `"5-5"`), preventing unintended whole-document summaries.
+  * **Result cards (stateless composables, light/dark `@Preview`s, one public type per file, state hoisted, strings in resources, 48 dp targets, content descriptions, non-colour-only cues):**
+    * `ImageResultCard` + `BeforeAfterImageSlider` (drag handle + tap-to-toggle, dimensions/KB/budget banner, warnings, passport head %, Apply/Save SAF/Share `FileProvider`/Undo, refinement chips, downsampled `Dispatchers.IO` bounded `16 MiB` `LruCache`).
+    * `SearchResultCard` + `SearchSnippetHighlighter` (query, hit count, bold+underline matches, page/section label, `"Show more"`, OCR notice, tap-to-copy).
+    * `SummaryResultCard` (AI disclosure, Markdown body, Copy, Share, Export, chips).
+    * `PatchProposalCard` + `PatchDiffFormatter` (strike-through + underline word diff, Accept/Reject, Undo/Redo, Export menu TXT/MD/PDF, edited-copy notice) and `OcrCopyOnlyCard`.
+  * **Redmi Note 10 Lite (`cb4380a0`, R8 staging, PID `32046`) verification:**
+    * **Manifest permissions (staging):** `FOREGROUND_SERVICE`, `FOREGROUND_SERVICE_DATA_SYNC`, `DYNAMIC_RECEIVER_NOT_EXPORTED_PERMISSION` — no `CAMERA`, no `INTERNET`, no `ACCESS_NETWORK_STATE`.
+    * **Memory:** `VmHWM` = **`1,429,084 kB` (~1.40 GiB / 1.43 GB)**, `VmRSS` = **`845,348 kB` (~825.5 MiB)** after chat + language switch + 3 image edits + search + 1-page summary + patch + export.
+    * **Timings (logcat):**
+      * Cold-start background preload: `9.83 s` (system prompt prefill `135` tok in `6,533 ms`). Post-image-skill reload: `7.98 s` (`6,209 ms` prefill).
+      * 1-page summary (`summarize pages 1 to 1`, 2 map chunks + 1 reduce): **`109.9 s`** total (chunk 1: `56.5 s` / `850` prompt + `79` gen tok; chunk 2: `29.0 s` / `340` prompt + `89` gen tok; reduce: `24.3 s` / `197` prompt + `115` gen tok).
+      * Image skills (passport, recolor, inpaint) and search/patch completed near-instantly (~`<1–2 s` interactive).
+    * **Functional checks passed:** Chat memory across language switch (`"mango"` recalled after `"answer in Tamil"`, zero KV reset); passport (`600×600 px • 61.9 KB`, `Within 240 KB limit`, `Head is 60% of the photo`), tap-to-toggle, Apply (`61 KB`), Undo (`1.4 MB`), Save to Downloads (`1000000863_edited.jpg`, `63.40 kB`), Share (`ACTION_SEND` chooser via `FileProvider`); recolor (`3149×4724 px • 83.1 KB`, clothing warning); inpaint (`480×720 px • 83.5 KB`); search (`"lorem"` → 7 hits, `"Show more"`, clipboard copy verified); 1-page summary (AI disclosure, progress bar `33%` + Cancel, Share chooser); patch (`"New updated text"` strike-through/underline diff, Accept/Undo/Redo, Export dropdown TXT/MD/PDF, SAF save to Downloads); `0` crashes (`[]`); `0` prompt/reply content lines in logcat.
+    * **Honest issues observed (for 3D / polish backlog):**
+      * On the exact trigger turn `"answer in Tamil"`, Qwen 1.5B still replied in garbled Tamil despite the prepended `[Please reply in simple English.]` hint (subsequent turns answer in English with memory intact).
+      * `"summarize page 1"` initially expanded to all 7 pages (13 parts, ~835 s estimate) — **fixed** in `SlotExtractor.extractPageRange` on this branch; needs post-fix device spot-check if desired.
+      * Cancelling summarization emitted two messages (`"Cancelled."` and `"Summarization cancelled."`).
+      * `BeforeAfterImageSlider` handle is half-clipped at the right edge when toggled fully to `Before` (`1.0f`); passport `Before`/`After` crops differ in framing/scale so split comparison is slightly offset.
+      * `ImageResultCard` wraps `Undo` onto a second row when `Apply` is visible; `"• Applied"` / `"• Accepted"` stay in card headers after Undo; recolor chip suggested `"Navy blue"` right after recoloring to navy blue.
+      * `SearchResultCard` shows `"7 match(es)"` and preserves literal `[` `]` brackets around the highlighted match.
+      * `SummaryResultCard` FAB overlaps `"Summarize another range"` when not scrolled to bottom; Qwen 1.5B mislabeled chunk 2 as `"page 2"` inside a 1-page summary.
+      * `PatchProposalCard` default export filename stays `sample-long_edited.pdf` when input is already `*_edited.pdf` (SAF appends `(1)` instead of overwriting).
+* [ ] **Phase 3D+ — Inspection Sheet, Modals, Setup & Settings (not started):**
   * [ ] **Screen 1 — `ModelPendingScreen`:** Download progress (`PadModelDeliveryManager`), sample capability cards, SAF `.gguf` import button (`SafModelImporter`); image tools stay usable while `:ai_model_pack` is downloading/missing.
   * [ ] **Screen 2 — Main Studio Workspace:** `PinnedFileHeader` (thumbnail, file kind/stats, action menu, non-destructive save/export), `ChatTimeline` (user prompts, assistant rationale, action chips, `ResultCard`s with 48dp a11y targets & TalkBack labels), progress/cancel bar for `> ~5 s` tasks (summary, OCR, large ingest), and `CommandComposer` (text input + Attach Photo/Document/Camera-OCR).
   * [ ] **Screen 3 — Expandable `StudioInspectionSheet`:** Before/After split comparison slider for images (plus tap/drag blemish box selection and `LARGE_AREA` confirmation prompt), side-by-side/word-diff view for documents (`Accept`, `Copy`, `Undo`, `Redo`, `Export .md / .txt / .pdf` via SAF), and explicit labels (`OCR text, verify important numbers`, `AI-generated summary of <range>, verify important facts`, edited-copy notice).
@@ -1119,5 +1148,5 @@ Items intentionally deferred out of the Task 8 routing gate so they do not block
 * **PDF export: font fallback warnings are device-dependent:** Verify Tamil/Devanagari rendering and `Paint.hasGlyph` missing-glyph warnings on a second Android device with a different system font set.
 * **Real image-background replacement:** Currently `RemoveBackgroundSkillExecutor` falls back to solid color and emits the warning `"image backgrounds are not supported; used solid color"` when `replacementImageId` is requested. Add real user-selected image compositing (fit/crop scaling, lighting/edge blend, and EXIF handling) in a future release.
 * **Calculator tool for arithmetic:** Small offline models miscalculate multi-digit arithmetic (e.g., `"What is 17 * 24?"` answered `384` instead of `408`). Add a deterministic local calculator/expression evaluator tool invoked before chat for pure math expressions.
-* **Better Indic-language model evaluation:** Benchmark newer small offline models (quantized 1.5B–3B class within the `1.7 GB` RAM budget) for Tamil, Tanglish, Hindi, and Hinglish quality compared to `Qwen 2.5 1.5B Q4_K_M`.
+* **Evaluate a better multilingual model for Tamil and other Indian languages:** Benchmark candidate small offline models (check Tamil/Indic script support, model size, licence, peak RAM within the `1.7 GB` budget, and token speed on Redmi Note 10 Lite) compared to `Qwen 2.5 1.5B Q4_K_M` (which produced garbled Tamil script and mixed-script output during 3B verification).
 * **In-place editing (future evaluation):** Re-evaluate safe in-place editing of original PDF/DOCX files vs. edited-copy export (`name_edited.txt`, `.md`, `.pdf`) after v1.0 feedback.

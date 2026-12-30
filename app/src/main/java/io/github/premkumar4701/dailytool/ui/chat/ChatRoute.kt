@@ -8,6 +8,7 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.derivedStateOf
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateMapOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.produceState
 import androidx.compose.runtime.remember
@@ -24,6 +25,7 @@ import io.github.premkumar4701.dailytool.feature.studio.StudioPhase
 import io.github.premkumar4701.dailytool.feature.studio.StudioUiState
 import io.github.premkumar4701.dailytool.feature.studio.TimelineItem
 import io.github.premkumar4701.dailytool.ui.chat.model.ReportReason
+import io.github.premkumar4701.dailytool.ui.util.BoundedBitmapCache
 import io.github.premkumar4701.dailytool.ui.util.buildReportText
 import io.github.premkumar4701.dailytool.ui.util.copyTextToClipboard
 import io.github.premkumar4701.dailytool.ui.util.launchReportEmail
@@ -97,9 +99,30 @@ fun ChatRoute(
         key2 = activeFile?.fileKind,
     ) {
         value = if (activeFile?.fileKind == SessionFileKind.IMAGE) {
-            decodeThumbnailDownsampled(activeFile.thumbnailPath, targetPx = 144)
+            BoundedBitmapCache.loadDownsampled(activeFile.thumbnailPath, targetMaxPx = 144)
         } else {
             null
+        }
+    }
+
+    // Hoisted per-card ephemeral state for result cards (decoded off main thread via LRU cache).
+    val imagePreviews = remember { mutableStateMapOf<String, Pair<Bitmap?, Bitmap?>>() }
+    val imageSliderFractions = remember { mutableStateMapOf<String, Float>() }
+    val searchVisibleCounts = remember { mutableStateMapOf<String, Int>() }
+    var expandedExportMenuCardId by remember { mutableStateOf<String?>(null) }
+
+    val imageCards = remember(uiState.timeline) {
+        uiState.timeline.filterIsInstance<TimelineItem.ImageResultCard>()
+    }
+    LaunchedEffect(imageCards) {
+        val activeIds = imageCards.map { it.id }.toSet()
+        imagePreviews.keys.toList().filterNot { it in activeIds }.forEach { imagePreviews.remove(it) }
+        for (card in imageCards) {
+            if (!imagePreviews.containsKey(card.id)) {
+                val before = BoundedBitmapCache.loadDownsampled(card.beforePreviewPath, targetMaxPx = 1080)
+                val after = BoundedBitmapCache.loadDownsampled(card.afterPreviewPath, targetMaxPx = 1080)
+                imagePreviews[card.id] = before to after
+            }
         }
     }
 
@@ -176,25 +199,19 @@ fun ChatRoute(
         showAttachMenu = showAttachMenu,
         onOpenAttachMenu = { showAttachMenu = true },
         onDismissAttachMenu = { showAttachMenu = false },
+        imagePreviews = imagePreviews,
+        imageSliderFractions = imageSliderFractions,
+        onImageSliderChange = { cardId, fraction -> imageSliderFractions[cardId] = fraction },
+        searchVisibleCounts = searchVisibleCounts,
+        onSearchShowMore = { cardId ->
+            searchVisibleCounts[cardId] = (searchVisibleCounts[cardId] ?: 3) + 5
+        },
+        expandedExportMenuCardId = expandedExportMenuCardId,
+        onExportMenuExpandedChange = { cardId, expanded ->
+            expandedExportMenuCardId = if (expanded) cardId else null
+        },
         modifier = modifier,
         listState = listState,
         debugOverflowItems = debugOverflowItems,
     )
 }
-
-private suspend fun decodeThumbnailDownsampled(path: String?, targetPx: Int): Bitmap? =
-    withContext(Dispatchers.IO) {
-        if (path.isNullOrBlank()) return@withContext null
-        runCatching {
-            val bounds = BitmapFactory.Options().apply { inJustDecodeBounds = true }
-            BitmapFactory.decodeFile(path, bounds)
-            var sampleSize = 1
-            while (bounds.outWidth / (sampleSize * 2) >= targetPx &&
-                bounds.outHeight / (sampleSize * 2) >= targetPx
-            ) {
-                sampleSize *= 2
-            }
-            val decodeOpts = BitmapFactory.Options().apply { inSampleSize = sampleSize }
-            BitmapFactory.decodeFile(path, decodeOpts)
-        }.getOrNull()
-    }
