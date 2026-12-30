@@ -1,5 +1,4 @@
 <resources>
     <string name="debug_menu_spike_lab">Spike Lab</string>
     <string name="debug_menu_gallery">Component gallery</string>
-    <string name="debug_menu_toggle_theme">Switch light / dark theme</string>
 </resources>

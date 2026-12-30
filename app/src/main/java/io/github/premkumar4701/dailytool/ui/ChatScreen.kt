@@ -96,6 +96,8 @@ fun ChatScreen(
     uiState: StudioUiState,
     onEvent: (StudioEvent) -> Unit,
     onOpenSettings: () -> Unit,
+    isDarkTheme: Boolean = false,
+    onToggleTheme: () -> Unit = {},
     modifier: Modifier = Modifier,
     debugOverflowItems: @Composable ((dismissMenu: () -> Unit) -> Unit)? = null,
 ) {
@@ -131,6 +133,23 @@ fun ChatScreen(
                     }
                 },
                 actions = {
+                    IconButton(
+                        onClick = onToggleTheme,
+                        modifier = Modifier.size(spacing.minTouchTarget),
+                    ) {
+                        Icon(
+                            painter = painterResource(
+                                if (isDarkTheme) R.drawable.ic_theme_light else R.drawable.ic_theme_dark
+                            ),
+                            contentDescription = stringResource(
+                                if (isDarkTheme) {
+                                    R.string.theme_switch_to_light_cd
+                                } else {
+                                    R.string.theme_switch_to_dark_cd
+                                }
+                            ),
+                        )
+                    }
                     Box {
                         IconButton(
                             onClick = { menuExpanded = true },

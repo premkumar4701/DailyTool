@@ -8,15 +8,25 @@ import androidx.compose.animation.slideInHorizontally
 import androidx.compose.animation.slideOutHorizontally
 import androidx.compose.animation.togetherWith
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.filled.ArrowBack
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.HorizontalDivider
+import androidx.compose.material3.Icon
+import androidx.compose.material3.IconButton
 import androidx.compose.material3.ListItem
+import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Scaffold
+import androidx.compose.material3.SegmentedButton
+import androidx.compose.material3.SegmentedButtonDefaults
+import androidx.compose.material3.SingleChoiceSegmentedButtonRow
 import androidx.compose.material3.Text
-import androidx.compose.material3.TextButton
 import androidx.compose.material3.TopAppBar
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.mutableStateListOf
@@ -25,6 +35,7 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.res.stringResource
 import io.github.premkumar4701.dailytool.R
 import io.github.premkumar4701.dailytool.core.designsystem.component.EmptyState
+import io.github.premkumar4701.dailytool.core.designsystem.theme.DailyToolTheme
 import io.github.premkumar4701.dailytool.feature.studio.StudioEvent
 import io.github.premkumar4701.dailytool.feature.studio.StudioUiState
 
@@ -42,6 +53,10 @@ sealed interface AppRoute {
 fun AppShell(
     uiState: StudioUiState,
     onEvent: (StudioEvent) -> Unit,
+    isDarkTheme: Boolean = false,
+    themeMode: ThemeMode = ThemeMode.SYSTEM,
+    onToggleTheme: () -> Unit = {},
+    onThemeModeChange: (ThemeMode) -> Unit = {},
     modifier: Modifier = Modifier,
     debugOverflowItems: @Composable ((dismissMenu: () -> Unit) -> Unit)? = null,
 ) {
@@ -84,9 +99,13 @@ fun AppShell(
                 uiState = uiState,
                 onEvent = onEvent,
                 onOpenSettings = { navigateTo(AppRoute.Settings) },
+                isDarkTheme = isDarkTheme,
+                onToggleTheme = onToggleTheme,
                 debugOverflowItems = debugOverflowItems,
             )
             AppRoute.Settings -> SettingsPlaceholderScreen(
+                themeMode = themeMode,
+                onThemeModeChange = onThemeModeChange,
                 onBack = ::navigateBack,
                 onOpenModelSetup = { navigateTo(AppRoute.Setup) },
             )
@@ -100,17 +119,31 @@ fun AppShell(
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
 private fun SettingsPlaceholderScreen(
+    themeMode: ThemeMode,
+    onThemeModeChange: (ThemeMode) -> Unit,
     onBack: () -> Unit,
     onOpenModelSetup: () -> Unit,
 ) {
+    val spacing = DailyToolTheme.spacing
+    val themeOptions = listOf(
+        ThemeMode.SYSTEM to R.string.settings_theme_system,
+        ThemeMode.LIGHT to R.string.settings_theme_light,
+        ThemeMode.DARK to R.string.settings_theme_dark,
+    )
     Scaffold(
         modifier = Modifier.fillMaxSize(),
         topBar = {
             TopAppBar(
                 title = { Text(text = stringResource(R.string.route_settings_title)) },
                 navigationIcon = {
-                    TextButton(onClick = onBack) {
-                        Text(text = stringResource(R.string.nav_back))
+                    IconButton(
+                        onClick = onBack,
+                        modifier = Modifier.size(spacing.minTouchTarget),
+                    ) {
+                        Icon(
+                            imageVector = Icons.AutoMirrored.Filled.ArrowBack,
+                            contentDescription = stringResource(R.string.nav_back),
+                        )
                     }
                 },
             )
@@ -121,6 +154,31 @@ private fun SettingsPlaceholderScreen(
                 .fillMaxSize()
                 .padding(innerPadding),
         ) {
+            Column(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(horizontal = spacing.lg, vertical = spacing.md),
+                verticalArrangement = Arrangement.spacedBy(spacing.sm),
+            ) {
+                Text(
+                    text = stringResource(R.string.settings_theme_title),
+                    style = MaterialTheme.typography.titleMedium,
+                )
+                SingleChoiceSegmentedButtonRow(modifier = Modifier.fillMaxWidth()) {
+                    themeOptions.forEachIndexed { index, (mode, labelRes) ->
+                        SegmentedButton(
+                            shape = SegmentedButtonDefaults.itemShape(
+                                index = index,
+                                count = themeOptions.size,
+                            ),
+                            onClick = { onThemeModeChange(mode) },
+                            selected = themeMode == mode,
+                            label = { Text(text = stringResource(labelRes)) },
+                        )
+                    }
+                }
+            }
+            HorizontalDivider()
             ListItem(
                 headlineContent = { Text(text = stringResource(R.string.settings_model_title)) },
                 supportingContent = { Text(text = stringResource(R.string.settings_model_subtitle)) },
@@ -145,14 +203,21 @@ private fun SettingsPlaceholderScreen(
 private fun SetupPlaceholderScreen(
     onBack: () -> Unit,
 ) {
+    val spacing = DailyToolTheme.spacing
     Scaffold(
         modifier = Modifier.fillMaxSize(),
         topBar = {
             TopAppBar(
                 title = { Text(text = stringResource(R.string.route_setup_title)) },
                 navigationIcon = {
-                    TextButton(onClick = onBack) {
-                        Text(text = stringResource(R.string.nav_back))
+                    IconButton(
+                        onClick = onBack,
+                        modifier = Modifier.size(spacing.minTouchTarget),
+                    ) {
+                        Icon(
+                            imageVector = Icons.AutoMirrored.Filled.ArrowBack,
+                            contentDescription = stringResource(R.string.nav_back),
+                        )
                     }
                 },
             )

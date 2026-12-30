@@ -10,10 +10,14 @@ import androidx.activity.ComponentActivity
 import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
 import androidx.activity.result.contract.ActivityResultContracts
+import androidx.compose.foundation.isSystemInDarkTheme
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
 import androidx.lifecycle.lifecycleScope
 import io.github.premkumar4701.dailytool.core.designsystem.theme.DailyToolTheme
@@ -33,6 +37,7 @@ import io.github.premkumar4701.dailytool.feature.studio.StudioEffect
 import io.github.premkumar4701.dailytool.feature.studio.StudioEvent
 import io.github.premkumar4701.dailytool.feature.studio.StudioExportFormat
 import io.github.premkumar4701.dailytool.feature.studio.StudioViewModel
+import io.github.premkumar4701.dailytool.ui.ThemePreferences
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
@@ -50,6 +55,7 @@ class MainActivity : ComponentActivity() {
     private lateinit var imageSegmenterEngine: ImageSegmenterEngine
     private lateinit var sessionCacheManager: SessionCacheManager
     private lateinit var studioViewModel: StudioViewModel
+    private lateinit var themePreferences: ThemePreferences
 
     private var pendingExportFormat: StudioExportFormat? = null
 
@@ -96,6 +102,7 @@ class MainActivity : ComponentActivity() {
         modelRepository.start()
         imageSegmenterEngine = LiteRtImageSegmenter(applicationContext, mutex = sharedInferenceMutex)
         sessionCacheManager = SessionCacheManager(applicationContext)
+        themePreferences = ThemePreferences(applicationContext)
 
         val sessionPort = AndroidStudioSessionPort(sessionCacheManager)
         val ingestPort = AndroidStudioDocumentIngestPort(applicationContext, sessionCacheManager)
@@ -130,8 +137,17 @@ class MainActivity : ComponentActivity() {
             studioViewModel.onEvent(StudioEvent.RestoreLastSession)
         }
 
+        val initialThemeMode = themePreferences.load()
+
         setContent {
             val uiState by studioViewModel.uiState.collectAsState()
+            val systemDark = isSystemInDarkTheme()
+            var themeMode by remember { mutableStateOf(initialThemeMode) }
+            val isDarkTheme = themeMode.resolveDarkTheme(systemDark)
+            val updateThemeMode: (io.github.premkumar4701.dailytool.ui.ThemeMode) -> Unit = { mode ->
+                themeMode = mode
+                themePreferences.save(mode)
+            }
 
             LaunchedEffect(Unit) {
                 studioViewModel.effects.collect { effect ->
@@ -159,13 +175,17 @@ class MainActivity : ComponentActivity() {
                 }
             }
 
-            DailyToolTheme {
+            DailyToolTheme(darkTheme = isDarkTheme) {
                 AppRootContent(
                     uiState = uiState,
                     onEvent = studioViewModel::onEvent,
                     llmEngine = llmEngine,
                     modelDeliveryManager = modelDeliveryManager,
                     imageSegmenterEngine = imageSegmenterEngine,
+                    isDarkTheme = isDarkTheme,
+                    themeMode = themeMode,
+                    onToggleTheme = { updateThemeMode(themeMode.toggledFrom(isDarkTheme)) },
+                    onThemeModeChange = updateThemeMode,
                     modifier = Modifier.fillMaxSize(),
                 )
             }

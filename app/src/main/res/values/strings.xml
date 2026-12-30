@@ -4,6 +4,8 @@
     <string name="menu_more_cd">More options</string>
     <string name="menu_new_chat">New chat</string>
     <string name="menu_settings">Settings</string>
+    <string name="theme_switch_to_light_cd">Switch to light theme</string>
+    <string name="theme_switch_to_dark_cd">Switch to dark theme</string>
 
     <string name="chat_empty_greeting">What would you like to do?</string>
     <string name="chat_empty_subtitle">Everything stays on your phone</string>
@@ -56,6 +58,10 @@
     <string name="dialog_large_fill_confirm">Continue</string>
 
     <string name="route_settings_title">Settings</string>
+    <string name="settings_theme_title">Theme</string>
+    <string name="settings_theme_system">System</string>
+    <string name="settings_theme_light">Light</string>
+    <string name="settings_theme_dark">Dark</string>
     <string name="settings_model_title">AI model</string>
     <string name="settings_model_subtitle">Manage or import the offline summarization model</string>
     <string name="settings_privacy_title">Privacy</string>

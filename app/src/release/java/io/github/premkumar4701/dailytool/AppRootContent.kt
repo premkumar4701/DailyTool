@@ -8,6 +8,7 @@ import io.github.premkumar4701.dailytool.engine.llm.LlmEngine
 import io.github.premkumar4701.dailytool.feature.studio.StudioEvent
 import io.github.premkumar4701.dailytool.feature.studio.StudioUiState
 import io.github.premkumar4701.dailytool.ui.AppShell
+import io.github.premkumar4701.dailytool.ui.ThemeMode
 
 @Suppress("UNUSED_PARAMETER")
 @Composable
@@ -17,11 +18,19 @@ internal fun AppRootContent(
     llmEngine: LlmEngine,
     modelDeliveryManager: ModelDeliveryManager,
     imageSegmenterEngine: ImageSegmenterEngine,
+    isDarkTheme: Boolean,
+    themeMode: ThemeMode,
+    onToggleTheme: () -> Unit,
+    onThemeModeChange: (ThemeMode) -> Unit,
     modifier: Modifier = Modifier,
 ) {
     AppShell(
         uiState = uiState,
         onEvent = onEvent,
+        isDarkTheme = isDarkTheme,
+        themeMode = themeMode,
+        onToggleTheme = onToggleTheme,
+        onThemeModeChange = onThemeModeChange,
         modifier = modifier,
     )
 }
