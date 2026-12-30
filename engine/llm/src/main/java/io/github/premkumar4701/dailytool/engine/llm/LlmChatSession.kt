@@ -26,12 +26,15 @@ class LlmChatSession(
     private val engine: LlmEngine,
     private val modelPathProvider: () -> String?,
     private val config: LlmChatConfig = LlmChatConfig(),
-    private val systemPromptProvider: () -> String = { ChatSystemPromptBuilder.build() },
+    private val systemPromptProvider: (replyLanguage: String?) -> String = { lang ->
+        ChatSystemPromptBuilder.build(replyLanguage = lang)
+    },
     private val clockMs: () -> Long = { System.currentTimeMillis() },
 ) : ChatSession {
 
     private val prepareMutex = Mutex()
     private var activeSystemPrompt: String? = null
+    private var activeReplyLanguage: String? = null
     private var turnCount: Int = 0
     private var lastWasTruncated: Boolean = false
     private val stopRequested = AtomicBoolean(false)
@@ -50,9 +53,17 @@ class LlmChatSession(
 
     override fun start(systemPrompt: String) {
         activeSystemPrompt = systemPrompt
+        activeReplyLanguage = null
         turnCount = 0
         lastWasTruncated = false
         _lastTurnStats.value = null
+    }
+
+    override fun setReplyLanguage(language: String?) {
+        val normalized = language?.trim()?.takeIf { it.isNotEmpty() }
+        if (normalized == activeReplyLanguage && activeSystemPrompt != null) return
+        activeReplyLanguage = normalized
+        activeSystemPrompt = systemPromptProvider(normalized)
     }
 
     override suspend fun preload(): Result<Unit> = runCatching {
@@ -222,6 +233,7 @@ class LlmChatSession(
         prepareMutex.withLock {
             engine.resetChatSession()
             activeSystemPrompt = null
+            activeReplyLanguage = null
             turnCount = 0
             lastWasTruncated = false
             _lastTurnStats.value = null
@@ -240,7 +252,7 @@ class LlmChatSession(
                 _isLoadingModel.value = false
             }
         }
-        val sysPrompt = activeSystemPrompt ?: systemPromptProvider().also {
+        val sysPrompt = activeSystemPrompt ?: systemPromptProvider(activeReplyLanguage).also {
             activeSystemPrompt = it
         }
         // prepareChatSession is idempotent when the chat KV cache is already active;

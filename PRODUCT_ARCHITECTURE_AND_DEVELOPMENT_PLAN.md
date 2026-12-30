@@ -17,7 +17,15 @@ The **Offline AI Productivity Toolkit (DailyTool)** is a privacy-first, 100% on-
 * **Small, cheap changes that are hard to change later are done now;** open-ended tuning (accuracy, vocabulary, polish) goes to the backlog.
 * **The production UI is built once, in Phase 3, with no throwaway screens;** the debug Command tab is the test harness until then.
 
-### 1.3 Core Objectives
+### 1.3 Engineering Standards
+* **Style:** Follow official Google / Kotlin coding conventions across all modules.
+* **One public type per file:** Keep each public class, object, enum, model, sealed class/interface, or contract interface in its own dedicated file.
+* **Models & contracts separated:** Place data models, sealed classes, and interfaces in dedicated model files (`model/` or module contract files) rather than co-locating them inside ViewModels, screens, or adapters.
+* **Stateless Composables:** Keep screen and component composables stateless with state hoisting (route wrappers own ephemeral UI state, `rememberSaveable`, and Android side effects). Provide light/dark `@Preview`s for components and screens.
+* **No leaks:** Cancel coroutine scopes and background jobs cleanly in `onCleared()` / `release()`; never hold `Activity` references in ViewModels, repositories, or long-lived singletons (use `Application` context only when required).
+* **Feature folders:** Organize UI code by feature folders (e.g., `ui/chat/`, `ui/chat/components/`, `ui/chat/model/`, `ui/chat/markdown/`, `ui/settings/`, `ui/setup/`, `ui/navigation/`).
+
+### 1.4 Core Objectives
 * **Zero-Knowledge Privacy:** Zero data leaves the device. The app operates with **no `android.permission.INTERNET` declared in the manifest**, creating a mathematically verifiable, OS-enforced air gap.
 * **Conversational Simplicity:** Users describe desired outcomes (e.g., *"Make this photo passport-ready for a US visa"*, *"Extract all dollar amounts in Section 3"*). The app infers, orchestrates, and executes the necessary processing steps.
 * **Deterministic Reliability:** Command routing and file mutations run deterministically in hardened Kotlin, OpenCV, and native Android APIs (`SkillRegistry` router + slot gate + chips). The local SLM never modifies raw binary files directly and is lazy-loaded only for content tasks (summaries, document Q&A, patch text).
@@ -947,6 +955,37 @@ flowchart TD
     * Privacy log check: **0** prompt/reply content lines in app PID logs.
     * Image/doc regression: `"make a US visa photo"` (no file) -> `AttachRequiredCard`; attaching 12 MP `output_edited.jpg` unloaded LLM (`VmRSS` `1,200 → 285 MiB`) and auto-ran US visa photo in `942 ms`; `sample-simple.docx` vague `"hmm hello"` showed chips + `Ask AI`; `"search for test"` returned `Search results`. Zero crashes.
     * Honest quality/backlog observations (no tuning in 3B): `"What is 17 * 24?"` answered `384` (wrong; expected `408`); `"namaste, chai kaise banate hain?"` answered `"Namaste! The tea is served. How are you today?"` (wrong language & ignored question); `"printing press"` matched `"dress"` (`skill_recolor_garment`) via `TextNormalizer` edit-distance-1 typo tolerance; 20-country list claimed Tokyo is the #2 financial center; Markdown `**` renders literally; minor auto-scroll lag on rapid multi-turn growth.
+  * **Chat UX Fix Pass Spec (`feat/phase3b-chat`, in progress):**
+    * **Conversation continuity:** The file session is strictly separate from the chat timeline. Attaching a file appends a user message with the attachment and **never** clears the timeline; only *New chat* clears the chat and resets the LLM KV cache. Removing the composer attachment chip before sending simply removes the chip (and unstages the unsent file). After sending, a pinned file bar below the top bar shows the active file with an `×`: removing it clears only the file session (chat and result cards stay; confirm only if there are unsaved edits). Replacing a file asks for confirmation only if there are unsaved edits.
+    * **Live progress:** All long tasks (ingestion, OCR, summaries, image skills from stage timings, export) emit real stage labels (e.g. `"Reading page 3 of 12"`, `"Finding the person"`, `"Compressing"`, `"Summarizing part 2 of 3"`) through a throttled `StateFlow` (~10 updates/s, `100 ms` min interval), staying indeterminate (`progress = null`) until a real fraction exists. Fixes the `SessionSearchStore` batch-20 bug that only emitted `100%` for documents with `<= 20` pages.
+    * **Attach menu (ChatGPT/Gemini style):** `+` opens a `ModalBottomSheet` with **Photos** (system Photo Picker, images only), **Camera** (system camera intent via `FileProvider`, **zero `CAMERA` permission**; verified in merged manifest), and **Files** (PDF, DOCX, TXT, MD only). External share-to (`ACTION_SEND` / `ACTION_VIEW`) remains intact.
+    * **Clarification card:** After tapping a chip, all chips are disabled, the chosen chip is highlighted (`"Answered"`), and double taps are ignored.
+    * **Language routing & Tanglish:** Requests like `"answer in Tamil"`, `"reply in Hindi"`, `"explain in Tamil"`, or `"in Tanglish"` route to chat with the reply language set in the system prompt for the rest of the conversation (`"Tanglish"` = Tamil written in English letters). The `translate` unsupported rule applies **only** when a file is attached and the user asks to translate it. Tanglish question/command words (`enna`, `eppadi`, `sollu`, `theriyuma`, `panna`, `vendum`, `irukku`, `seri`, `kudu`, `maathu`, `kammi`) are added to `ChatQuestionDetector` and `SkillRegistry`, and Tamil-script questions route to chat. A one-time note (*"Replies in Tamil from this small offline model may be inaccurate"*) is shown for Tamil/Tanglish turns.
+    * **Basic Markdown:** Lightweight custom parser converting assistant reply Markdown (**bold**, *italic*, bullets, numbered lists, `inline code`, fenced code blocks) to Compose `AnnotatedString` / block rendering with zero new libraries and JVM unit tests.
+    * **Redmi Note 10 Lite (`cb4380a0`) R8 staging verification (2026-12-30):**
+      * **Cold-start background preload:** native lib `10 ms`, model load `3,803 ms`, system prompt prefill (`123` tokens) `7,558 ms`, **total `11,376 ms` (~11.4 s)** (`ok=true`).
+      * **Mid-chat rotation:** portrait → landscape (`2400×1080`) → portrait kept the full timeline with no stale screen and **zero model reload**.
+      * **Attach menu & merged manifest:** bottom sheet showed **Photos / Camera / Files**; `Files` filtered to PDF/DOCX/TXT/MD only; merged staging manifest gained **zero new permissions** (`CAMERA` and `INTERNET` absent; `FileProvider` registered with `exported=false`, `grantUriPermissions=true`).
+      * **Conversation continuity:** `"Hi can you read my doc"` + reply → attached `pdf_test.pdf` (`1.3 MB`, `100` pages) → earlier messages stayed, attachment bubble appended, composer chip shown → sending `"hmm"` moved file to **PinnedFileBar** (`1.3 MB • 100 pages`, `×`) → tapping `×` removed only the file bar while keeping chat and `Search results` card.
+      * **Clarification card & scroll-to-bottom:** tapping `"Search text"` showed **`Quick clarification • Answered`**, disabled all chips, highlighted `"Search text"` in teal, and ignored double taps. Scroll-to-bottom FAB appeared when scrolled up and jumped cleanly to the latest message.
+      * **10 Tamil/Tanglish prompts (honest quality report):**
+        1. `"answer in Tamil"` → triggered one-time accuracy note + switched system prompt; **garbled Tamil + leaked Arabic/English** (`"வணக்கம், பிரதம்... சமثلமிடு... தொழில்நுwares்கள்"`, stopped at `219` tokens).
+        2. `"vanakkam, eppadi irukkeenga?"` → note did NOT repeat; **garbled Tamil** (`"வணக்கம்! இதற்கு வழியை அறியுள்ளது... சமثلமிடு..."`).
+        3. `"Chennai enna state la irukku?"` → **wrong/garbled Tamil** (`"நான் முழுவது இடாய்ச்சி செலவியப் போனான்கள்..."`).
+        4. `"India capital enna?"` → **wrong/garbled Tamil** (`"இந்தியகள் சுலப் போனான்கள்..."`).
+        5. `"answer in Tanglish"` → mid-session system prompt switch succeeded (no crash, KV reset to `ctx=160/2048`); replied in English (`"Sure, what would you like me to answer?..."`).
+        6. `"tea eppadi poduvathu sollu"` → refused in English (`"I'm sorry, but I am unable to assist with that request."`).
+        7. `"explain in Tanglish: what is RAM?"` → **accurate answer**, but in **English** instead of Tanglish.
+        8. `"oru nalla quote kudu"` → misread `"quote"` as live price quote and declined.
+        9. `"unga per enna?"` → bogus refusal (`"I'm not able to continue the conversation anymore due to technical limitations."`).
+        10. `"phone battery save panna tips sollu"` → understood topic and rendered a clean **Markdown numbered list (1–6)** in English (note: tip #6 repeated the lithium-ion full-discharge myth).
+      * **Privacy & stability:** `0` prompt/reply content lines in app PID logs; `0` crashes (`mobile_list_crashes` = `[]`).
+* **Recommended Execution Order ("When to do what"):**
+  1. **3B merge** (after chat UX fix pass, Redmi verification, R8 staging run, and user confirmation).
+  2. **3C — Result cards** (rich photo, search, summary, and patch proposal result cards with actions & notices).
+  3. **3D — Inspection sheet and dialogs** (expandable Before/After slider, tap/drag blemish box, document diff view, password PDF prompt, oversized summary cap prompt, error recovery sheets).
+  4. **3E — Settings, onboarding, and accessibility** (full Model Setup / `ModelPendingScreen`, Settings polish, TalkBack / 48dp / font-scale a11y audit).
+  5. **Phase 4 — Hardening, benchmarking, and launch** (16 KB runtime check, peak RAM profiler <= `1.7 GB`, privacy socket audit, Play release checklist).
 * [ ] **Phase 3C+ — Workspace, Setup, Settings & Inspection Screens (not started):**
   * [ ] **Screen 1 — `ModelPendingScreen`:** Download progress (`PadModelDeliveryManager`), sample capability cards, SAF `.gguf` import button (`SafModelImporter`); image tools stay usable while `:ai_model_pack` is downloading/missing.
   * [ ] **Screen 2 — Main Studio Workspace:** `PinnedFileHeader` (thumbnail, file kind/stats, action menu, non-destructive save/export), `ChatTimeline` (user prompts, assistant rationale, action chips, `ResultCard`s with 48dp a11y targets & TalkBack labels), progress/cancel bar for `> ~5 s` tasks (summary, OCR, large ingest), and `CommandComposer` (text input + Attach Photo/Document/Camera-OCR).
@@ -1079,3 +1118,6 @@ Items intentionally deferred out of the Task 8 routing gate so they do not block
 * **DOCX export (v1.1 candidate):** Exporter-only addition reusing `DocumentParagraph` / `PatchSession` output (no extractor or model changes).
 * **PDF export: font fallback warnings are device-dependent:** Verify Tamil/Devanagari rendering and `Paint.hasGlyph` missing-glyph warnings on a second Android device with a different system font set.
 * **Real image-background replacement:** Currently `RemoveBackgroundSkillExecutor` falls back to solid color and emits the warning `"image backgrounds are not supported; used solid color"` when `replacementImageId` is requested. Add real user-selected image compositing (fit/crop scaling, lighting/edge blend, and EXIF handling) in a future release.
+* **Calculator tool for arithmetic:** Small offline models miscalculate multi-digit arithmetic (e.g., `"What is 17 * 24?"` answered `384` instead of `408`). Add a deterministic local calculator/expression evaluator tool invoked before chat for pure math expressions.
+* **Better Indic-language model evaluation:** Benchmark newer small offline models (quantized 1.5B–3B class within the `1.7 GB` RAM budget) for Tamil, Tanglish, Hindi, and Hinglish quality compared to `Qwen 2.5 1.5B Q4_K_M`.
+* **In-place editing (future evaluation):** Re-evaluate safe in-place editing of original PDF/DOCX files vs. edited-copy export (`name_edited.txt`, `.md`, `.pdf`) after v1.0 feedback.

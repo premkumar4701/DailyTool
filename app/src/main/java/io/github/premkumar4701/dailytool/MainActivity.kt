@@ -9,7 +9,10 @@ import android.widget.Toast
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
+import androidx.activity.result.PickVisualMediaRequest
 import androidx.activity.result.contract.ActivityResultContracts
+import androidx.core.content.FileProvider
+import java.io.File
 import androidx.compose.foundation.isSystemInDarkTheme
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.runtime.LaunchedEffect
@@ -38,12 +41,36 @@ class MainActivity : ComponentActivity() {
     private lateinit var themePreferences: ThemePreferences
 
     private var pendingExportFormat: StudioExportFormat? = null
+    private var pendingCameraFile: File? = null
+    private var pendingCameraUri: Uri? = null
 
     private val openAttachmentLauncher = registerForActivityResult(
         ActivityResultContracts.OpenDocument()
     ) { uri: Uri? ->
         if (uri != null && uri.scheme == CONTENT_SCHEME) {
             dispatchContentUri(uri = uri, fallbackMime = null, fromExternalIntent = false)
+        }
+    }
+
+    private val photoPickerLauncher = registerForActivityResult(
+        ActivityResultContracts.PickVisualMedia()
+    ) { uri: Uri? ->
+        if (uri != null && uri.scheme == CONTENT_SCHEME) {
+            dispatchContentUri(uri = uri, fallbackMime = "image/*", fromExternalIntent = false)
+        }
+    }
+
+    private val takePictureLauncher = registerForActivityResult(
+        ActivityResultContracts.TakePicture()
+    ) { success: Boolean ->
+        val uri = pendingCameraUri
+        val file = pendingCameraFile
+        pendingCameraUri = null
+        pendingCameraFile = null
+        if (success && uri != null) {
+            dispatchContentUri(uri = uri, fallbackMime = "image/jpeg", fromExternalIntent = false)
+        } else {
+            file?.delete()
         }
     }
 
@@ -121,6 +148,14 @@ class MainActivity : ComponentActivity() {
             LaunchedEffect(Unit) {
                 sessionHolder.studioViewModel.effects.collect { effect ->
                     when (effect) {
+                        StudioEffect.OpenPhotoPicker -> {
+                            photoPickerLauncher.launch(
+                                PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageOnly)
+                            )
+                        }
+                        StudioEffect.OpenCamera -> {
+                            launchSystemCamera()
+                        }
                         is StudioEffect.OpenFilePicker -> {
                             openAttachmentLauncher.launch(effect.mimeTypes.toTypedArray())
                         }
@@ -137,6 +172,7 @@ class MainActivity : ComponentActivity() {
                         StudioEffect.TriggerModelDownload -> {
                             sessionHolder.modelRepository.startOrRetryDownload()
                         }
+                        StudioEffect.OpenAttachMenu,
                         is StudioEffect.RequestPassword,
                         is StudioEffect.RequestLargeFillConfirmation,
                         StudioEffect.NavigateToSetup -> Unit
@@ -233,7 +269,28 @@ class MainActivity : ComponentActivity() {
             }
     }.getOrNull()
 
+    private fun launchSystemCamera() {
+        val dir = File(cacheDir, CAMERA_CAPTURES_DIR).apply { mkdirs() }
+        val photoFile = File(dir, "capture_${System.currentTimeMillis()}.jpg")
+        val uri = FileProvider.getUriForFile(
+            this,
+            "$packageName.fileprovider",
+            photoFile,
+        )
+        pendingCameraFile = photoFile
+        pendingCameraUri = uri
+        runCatching {
+            takePictureLauncher.launch(uri)
+        }.onFailure {
+            pendingCameraFile = null
+            pendingCameraUri = null
+            photoFile.delete()
+            Toast.makeText(this, R.string.chat_camera_unavailable, Toast.LENGTH_SHORT).show()
+        }
+    }
+
     companion object {
         private const val CONTENT_SCHEME = "content"
+        private const val CAMERA_CAPTURES_DIR = "camera_captures"
     }
 }

@@ -54,10 +54,15 @@ private class FakeChatSession(
 
     override var canContinue: Boolean = false
     val sentMessages = mutableListOf<String>()
+    var lastReplyLanguage: String? = null
     var stopCalls = 0
     var resetCalls = 0
 
     override fun start(systemPrompt: String) = Unit
+
+    override fun setReplyLanguage(language: String?) {
+        lastReplyLanguage = language
+    }
 
     override fun send(userMessage: String): Flow<String> = flow {
         sentMessages += userMessage
@@ -182,6 +187,7 @@ private class StubExportPort : StudioExportPort {
         format: StudioExportFormat,
         patchedParagraphs: List<DocumentParagraph>?,
         appliedPatchCount: Int,
+        onProgress: (StudioProgressUpdate) -> Unit,
     ): SaveResult = error("unused")
 }
 
@@ -313,5 +319,68 @@ class StudioChatRoutingTest {
         advanceUntilIdle()
         assertEquals(1, chat.resetCalls)
         assertTrue(vm.uiState.value.timeline.isEmpty())
+    }
+
+    @Test
+    fun `answer in Tamil sets reply language, routes to chat, and shows one-time note`() = runTest(testDispatcher) {
+        val (vm, chat, _) = makeVm()
+        vm.onEvent(StudioEvent.SendCommand("answer in Tamil"))
+        advanceUntilIdle()
+
+        assertEquals("Tamil", chat.lastReplyLanguage)
+        assertEquals("Tamil", vm.uiState.value.replyLanguage)
+        assertEquals(listOf("answer in Tamil"), chat.sentMessages)
+        assertTrue(vm.uiState.value.timeline.none { it is TimelineItem.UnsupportedCard })
+        val firstReply = vm.uiState.value.timeline.filterIsInstance<TimelineItem.AssistantMessage>().single()
+        assertTrue(firstReply.tamilAccuracyNotice)
+
+        vm.onEvent(StudioEvent.SendCommand("Tell me about Chennai"))
+        advanceUntilIdle()
+        val replies = vm.uiState.value.timeline.filterIsInstance<TimelineItem.AssistantMessage>()
+        assertEquals(2, replies.size)
+        assertFalse(replies.last().tamilAccuracyNotice)
+    }
+
+    @Test
+    fun `reply in Hindi and explain in Tanglish route to chat and update system prompt language`() = runTest(testDispatcher) {
+        val (vm, chat, _) = makeVm()
+        vm.onEvent(StudioEvent.SendCommand("reply in Hindi"))
+        advanceUntilIdle()
+        assertEquals("Hindi", chat.lastReplyLanguage)
+        assertTrue(vm.uiState.value.timeline.none { it is TimelineItem.UnsupportedCard })
+
+        vm.onEvent(StudioEvent.SendCommand("explain in Tanglish"))
+        advanceUntilIdle()
+        assertTrue(chat.lastReplyLanguage?.contains("Tanglish", ignoreCase = true) == true)
+        assertTrue(vm.uiState.value.timeline.none { it is TimelineItem.UnsupportedCard })
+    }
+
+    @Test
+    fun `Tamil script question with file attached routes directly to chat`() = runTest(testDispatcher) {
+        val (vm, chat, dispatch) = makeVm()
+        vm.onEvent(StudioEvent.FileSelected("content://doc/photo.jpg", SessionFileKind.IMAGE, "photo.jpg", "image/jpeg"))
+        advanceUntilIdle()
+
+        vm.onEvent(StudioEvent.SendCommand("தமிழ்நாடு தலைநகரம் என்ன"))
+        advanceUntilIdle()
+
+        assertEquals(1, chat.sentMessages.size)
+        assertEquals(0, dispatch.dispatchCount)
+        assertTrue(vm.uiState.value.timeline.filterIsInstance<TimelineItem.AssistantMessage>().last().tamilAccuracyNotice)
+    }
+
+    @Test
+    fun `translate without file routes to chat while translate with file shows unsupported card`() = runTest(testDispatcher) {
+        val (vm, chat, _) = makeVm()
+        vm.onEvent(StudioEvent.SendCommand("translate hello to tamil"))
+        advanceUntilIdle()
+        assertTrue(vm.uiState.value.timeline.none { it is TimelineItem.UnsupportedCard })
+        assertEquals(1, chat.sentMessages.size)
+
+        vm.onEvent(StudioEvent.FileSelected("content://doc/photo.jpg", SessionFileKind.IMAGE, "photo.jpg", "image/jpeg"))
+        advanceUntilIdle()
+        vm.onEvent(StudioEvent.SendCommand("translate this pdf into tamil"))
+        advanceUntilIdle()
+        assertTrue(vm.uiState.value.timeline.any { it is TimelineItem.UnsupportedCard })
     }
 }

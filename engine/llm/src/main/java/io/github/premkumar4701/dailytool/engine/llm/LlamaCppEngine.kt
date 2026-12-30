@@ -197,6 +197,9 @@ class LlamaCppEngine internal constructor(
             _state.value = LlmState.Ready(readyPath, contextActive = true)
         }
         if (!chatModeActive || activeSystemPrompt != systemPrompt) {
+            if (activeSystemPrompt != null && activeSystemPrompt != systemPrompt) {
+                engine.clearKvCache(clearData = true)
+            }
             engine.setSystemPrompt(systemPrompt)
             activeSystemPrompt = systemPrompt
             chatModeActive = true

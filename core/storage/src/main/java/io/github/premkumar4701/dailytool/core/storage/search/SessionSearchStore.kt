@@ -169,7 +169,6 @@ class SessionSearchStore(
                 database.setTransactionSuccessful()
                 indexedCount += batchBuffer.size
                 batchBuffer.clear()
-                onProgress(indexedCount, totalPagesHint)
             } finally {
                 if (inTx) {
                     database.endTransaction()
@@ -185,6 +184,7 @@ class SessionSearchStore(
                     return IndexResult.Cancelled
                 }
                 batchBuffer.add(page)
+                onProgress(indexedCount + batchBuffer.size, totalPagesHint)
                 if (batchBuffer.size >= batchSize) {
                     flushBatch()
                 }

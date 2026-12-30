@@ -332,9 +332,11 @@ class DocumentIngestor(
                         if (isCancelled()) {
                             return@sequence
                         }
+                        val unitWord = if (rawPage.kind == PageKind.SECTION) "section" else "page"
+                        val totalLabel = if (totalHint > 0) " of $totalHint" else ""
+                        onStatusMessage("Reading $unitWord ${rawPage.pageNum}$totalLabel")
                         val needsOcr = rawPage.kind == PageKind.PAGE && rawPage.text.trim().length < ocrCharThreshold
                         val finalPage = if (needsOcr && ocrBridge != null) {
-                            val totalLabel = if (totalHint > 0) " of $totalHint" else ""
                             onStatusMessage("OCR page ${rawPage.pageNum}$totalLabel")
                             val ocr = ocrBridge.ocrPdfPage(
                                 pageIndex = rawPage.pageNum - 1,

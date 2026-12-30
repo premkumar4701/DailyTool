@@ -35,10 +35,12 @@ class GarmentRecolorSkill(
         context: Context,
         imageUri: Uri,
         targetColorHex: String,
-        stripHeightPx: Int = GarmentRecolorEngine.DEFAULT_STRIP_HEIGHT
+        stripHeightPx: Int = GarmentRecolorEngine.DEFAULT_STRIP_HEIGHT,
+        onProgress: (label: String, progress: Float?) -> Unit = { _, _ -> },
     ): SkillExecutionResult<GarmentRecolorResult> = executeInternal(
         targetColorHex = targetColorHex,
-        stripHeightPx = stripHeightPx
+        stripHeightPx = stripHeightPx,
+        onProgress = onProgress,
     ) {
         CanvasTransformTool.decodeBitmapWithExif(context, imageUri)
     }
@@ -46,10 +48,12 @@ class GarmentRecolorSkill(
     suspend fun executeFile(
         imageFile: File,
         targetColorHex: String,
-        stripHeightPx: Int = GarmentRecolorEngine.DEFAULT_STRIP_HEIGHT
+        stripHeightPx: Int = GarmentRecolorEngine.DEFAULT_STRIP_HEIGHT,
+        onProgress: (label: String, progress: Float?) -> Unit = { _, _ -> },
     ): SkillExecutionResult<GarmentRecolorResult> = executeInternal(
         targetColorHex = targetColorHex,
-        stripHeightPx = stripHeightPx
+        stripHeightPx = stripHeightPx,
+        onProgress = onProgress,
     ) {
         val options = BitmapFactory.Options().apply {
             inPreferredConfig = Bitmap.Config.ARGB_8888
@@ -70,7 +74,8 @@ class GarmentRecolorSkill(
         stripHeightPx: Int = GarmentRecolorEngine.DEFAULT_STRIP_HEIGHT,
         cachedMask: CachedClothesMask? = null,
         decodeMs: Long = 0L,
-        segmentMs: Long = 0L
+        segmentMs: Long = 0L,
+        onProgress: (label: String, progress: Float?) -> Unit = { _, _ -> },
     ): SkillExecutionResult<GarmentRecolorResult> = try {
         val totalStartNs = System.nanoTime()
         val targetArgb = GarmentRecolorEngine.parseHexColor(targetColorHex)
@@ -86,6 +91,7 @@ class GarmentRecolorSkill(
             actualSegmentMs = segmentMs
             maskMs = 0L
         } else {
+            onProgress("Finding clothes", 0.2f)
             val segStartNs = System.nanoTime()
             val segResult = segmenter.segmentForegroundMask(source)
             actualSegmentMs = elapsedMs(segStartNs)
@@ -114,13 +120,15 @@ class GarmentRecolorSkill(
         }
 
         val warnings = GarmentRecolorEngine.buildWarnings(effectiveMask.mask)
+        onProgress("Recoloring garment", 0.55f)
         val recolorStartNs = System.nanoTime()
         val output = if (effectiveMask.mask.hasClothes) {
             renderRecoloredBitmapInStrips(
                 source = source,
                 mask = effectiveMask.mask,
                 targetArgb = targetArgb,
-                stripHeightPx = stripHeightPx
+                stripHeightPx = stripHeightPx,
+                onProgress = onProgress,
             )
         } else {
             // FR-06: always return a preview-able copy, never overwrite original.
@@ -180,10 +188,12 @@ class GarmentRecolorSkill(
     private suspend fun executeInternal(
         targetColorHex: String,
         stripHeightPx: Int,
+        onProgress: (label: String, progress: Float?) -> Unit,
         decodeSource: () -> Bitmap
     ): SkillExecutionResult<GarmentRecolorResult> {
         var source: Bitmap? = null
         return try {
+            onProgress("Reading photo…", null)
             val decodeStartNs = System.nanoTime()
             source = decodeSource()
             val decodeMs = elapsedMs(decodeStartNs)
@@ -191,7 +201,8 @@ class GarmentRecolorSkill(
                 source = source,
                 targetColorHex = targetColorHex,
                 stripHeightPx = stripHeightPx,
-                decodeMs = decodeMs
+                decodeMs = decodeMs,
+                onProgress = onProgress,
             )
         } catch (t: Throwable) {
             SkillExecutionResult.Unrecoverable(
@@ -207,7 +218,8 @@ class GarmentRecolorSkill(
         source: Bitmap,
         mask: ClothesMaskResult,
         targetArgb: Int,
-        stripHeightPx: Int
+        stripHeightPx: Int,
+        onProgress: (label: String, progress: Float?) -> Unit,
     ): Bitmap {
         val w = source.width
         val h = source.height
@@ -259,6 +271,8 @@ class GarmentRecolorSkill(
             )
             output.setPixels(stripBuffer, 0, w, 0, y, w, rows)
             y += rows
+            val frac = 0.55f + 0.4f * (y.toFloat() / h.toFloat()).coerceIn(0f, 1f)
+            onProgress("Recoloring garment", frac)
         }
         return output
     }

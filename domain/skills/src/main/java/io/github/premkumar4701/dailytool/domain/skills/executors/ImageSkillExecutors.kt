@@ -59,7 +59,8 @@ class PassportPhotoSkillExecutor(
     private val context: Context,
     private val imageUri: Uri,
     private val passportSkill: PassportPhotoSkill,
-    private val requirePersonDetected: Boolean = false
+    private val requirePersonDetected: Boolean = false,
+    private val onProgress: (label: String, progress: Float?) -> Unit = { _, _ -> },
 ) : SkillExecutor<SkillExecutionRequest.PassportPhoto, ImageSkillOutput> {
 
     override suspend fun execute(
@@ -75,7 +76,7 @@ class PassportPhotoSkillExecutor(
             maxFileSizeKb = request.maxKb ?: request.preset.maxFileSizeKb ?: 240,
             headHeightRange = request.preset.headHeightRange
         )
-        return when (val outcome = passportSkill.execute(context, imageUri, preset, requirePersonDetected)) {
+        return when (val outcome = passportSkill.execute(context, imageUri, preset, requirePersonDetected, onProgress)) {
             is SkillExecutionResult.Success -> SkillExecutionResult.Success(
                 data = ImageSkillOutput(
                     beforePreviewBitmap = outcome.data.beforePreviewBitmap,
@@ -94,19 +95,23 @@ class PassportPhotoSkillExecutor(
 class ResizeCompressSkillExecutor(
     private val context: Context,
     private val imageUri: Uri,
-    private val segmenterEngine: ImageSegmenterEngine
+    private val segmenterEngine: ImageSegmenterEngine,
+    private val onProgress: (label: String, progress: Float?) -> Unit = { _, _ -> },
 ) : SkillExecutor<SkillExecutionRequest.ResizeCompressPhoto, ImageSkillOutput> {
 
     override suspend fun execute(
         request: SkillExecutionRequest.ResizeCompressPhoto
     ): SkillExecutionResult<ImageSkillOutput> = try {
         val startNs = System.nanoTime()
+        onProgress("Reading photo…", null)
         val decoded = CanvasTransformTool.decodeBitmapWithExif(context, imageUri)
         val before = CanvasTransformTool.createPreviewThumbnail(decoded)
 
         var bgInfo = "seg=no"
         val source = if (request.backgroundColorHex != null) {
+            onProgress("Finding the person", 0.25f)
             val maskResult = segmenterEngine.segmentForegroundMask(decoded)
+            onProgress("Replacing background", 0.5f)
             val replaced = CanvasTransformTool.replaceBackground(
                 source = decoded,
                 alphaMask = maskResult.maskBitmap,
@@ -120,6 +125,7 @@ class ResizeCompressSkillExecutor(
             decoded
         }
 
+        onProgress("Resizing", 0.7f)
         val outW = request.widthPx ?: source.width
         val outH = request.heightPx ?: source.height
         val ratio = request.aspectRatio
@@ -146,6 +152,7 @@ class ResizeCompressSkillExecutor(
         val maxKb = request.maxKb
         val warnings = mutableListOf<String>()
         val summary = if (maxKb != null) {
+            onProgress("Compressing", 0.85f)
             val compressed = CanvasTransformTool.compressJpegBinarySearch(transformed, maxKb)
             kbBudgetMissWarning(
                 sizeKb = compressed.sizeKb,
@@ -187,21 +194,26 @@ class ResizeCompressSkillExecutor(
 class RemoveBackgroundSkillExecutor(
     private val context: Context,
     private val imageUri: Uri,
-    private val segmenterEngine: ImageSegmenterEngine
+    private val segmenterEngine: ImageSegmenterEngine,
+    private val onProgress: (label: String, progress: Float?) -> Unit = { _, _ -> },
 ) : SkillExecutor<SkillExecutionRequest.RemoveBackground, ImageSkillOutput> {
 
     override suspend fun execute(
         request: SkillExecutionRequest.RemoveBackground
     ): SkillExecutionResult<ImageSkillOutput> = try {
         val startNs = System.nanoTime()
+        onProgress("Reading photo…", null)
         val source = CanvasTransformTool.decodeBitmapWithExif(context, imageUri)
         val before = CanvasTransformTool.createPreviewThumbnail(source)
+        onProgress("Finding the person", 0.25f)
         val maskResult = segmenterEngine.segmentForegroundMask(source)
+        onProgress("Replacing background", 0.65f)
         val replaced = CanvasTransformTool.replaceBackground(
             source = source,
             alphaMask = maskResult.maskBitmap,
             backgroundColor = Color.parseColor(request.replacementColorHex)
         )
+        onProgress("Finishing", 0.9f)
         val after = CanvasTransformTool.createPreviewThumbnail(replaced)
         source.recycle()
         maskResult.maskBitmap.recycle()
@@ -235,13 +247,14 @@ class RemoveBackgroundSkillExecutor(
 class GarmentRecolorSkillExecutor(
     private val context: Context,
     private val imageUri: Uri,
-    private val recolorSkill: GarmentRecolorSkill
+    private val recolorSkill: GarmentRecolorSkill,
+    private val onProgress: (label: String, progress: Float?) -> Unit = { _, _ -> },
 ) : SkillExecutor<SkillExecutionRequest.RecolorGarment, ImageSkillOutput> {
 
     override suspend fun execute(
         request: SkillExecutionRequest.RecolorGarment
     ): SkillExecutionResult<ImageSkillOutput> {
-        return when (val outcome = recolorSkill.execute(context, imageUri, request.targetColorHex)) {
+        return when (val outcome = recolorSkill.execute(context, imageUri, request.targetColorHex, onProgress = onProgress)) {
             is SkillExecutionResult.Success -> {
                 val data = outcome.data
                 // Recycle full-res bitmap after creating preview copy for Command Lab UI to save RAM.
@@ -268,7 +281,8 @@ class GarmentRecolorSkillExecutor(
 class InpaintBlemishSkillExecutor(
     private val context: Context,
     private val imageUri: Uri,
-    private val inpaintSkill: InpaintBlemishSkill
+    private val inpaintSkill: InpaintBlemishSkill,
+    private val onProgress: (label: String, progress: Float?) -> Unit = { _, _ -> },
 ) : SkillExecutor<SkillExecutionRequest.InpaintBlemish, ImageSkillOutput> {
 
     override suspend fun execute(
@@ -280,7 +294,7 @@ class InpaintBlemishSkillExecutor(
             x2 = request.boundingBox.x2,
             y2 = request.boundingBox.y2
         )
-        return when (val outcome = inpaintSkill.execute(context, imageUri, box)) {
+        return when (val outcome = inpaintSkill.execute(context, imageUri, box, onProgress = onProgress)) {
             is SkillExecutionResult.Success -> {
                 val data = outcome.data
                 val preview = data.afterPreviewBitmap

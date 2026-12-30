@@ -115,7 +115,10 @@ class LlmChatSessionTest {
         assertTrue(prompt.contains("no internet"))
         assertTrue(prompt.contains("weather"))
         assertTrue(prompt.contains("outdated or wrong"))
-        assertTrue(prompt.contains("Hindi or Hinglish"))
+        assertTrue(prompt.contains("Hindi"))
+        assertTrue(prompt.contains("Hinglish"))
+        assertTrue(prompt.contains("Tamil"))
+        assertTrue(prompt.contains("Tanglish"))
         assertTrue(prompt.contains("never edit files"))
     }
 
@@ -389,5 +392,27 @@ class LlmChatSessionTest {
         } finally {
             scope.cancel()
         }
+    }
+
+    @Test
+    fun `setReplyLanguage updates system prompt and resets on reset()`() = runBlocking {
+        val engine = FakeChatLlmEngine()
+        val session = LlmChatSession(
+            engine = engine,
+            modelPathProvider = { "/models/qwen.gguf" },
+            clockMs = { 1000L },
+        )
+        session.setReplyLanguage("Tamil")
+        session.send("vanakkam").toList()
+        assertTrue(engine.lastSystemPrompt!!.contains("Tamil"))
+
+        session.setReplyLanguage("Tanglish (Tamil written in English letters)")
+        session.send("eppadi irukku").toList()
+        assertTrue(engine.lastSystemPrompt!!.contains("Tanglish"))
+
+        session.reset()
+        session.send("hello").toList()
+        assertFalse(engine.lastSystemPrompt!!.contains("Always reply concisely in Tamil"))
+        assertFalse(engine.lastSystemPrompt!!.contains("Always reply concisely in Tanglish"))
     }
 }

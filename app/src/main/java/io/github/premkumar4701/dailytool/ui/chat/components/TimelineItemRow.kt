@@ -40,6 +40,7 @@ import io.github.premkumar4701.dailytool.feature.studio.ClarificationChip
 import io.github.premkumar4701.dailytool.feature.studio.StudioErrorRecovery
 import io.github.premkumar4701.dailytool.feature.studio.StudioEvent
 import io.github.premkumar4701.dailytool.feature.studio.TimelineItem
+import io.github.premkumar4701.dailytool.ui.chat.markdown.MarkdownText
 
 @Composable
 fun TimelineItemRow(
@@ -81,16 +82,18 @@ fun TimelineItemRow(
                         val sizePart = item.attachmentSizeBytes?.let { " • ${formatFileSize(it)}" }.orEmpty()
                         Text(
                             text = "$kindLabel: ${item.attachmentName}$sizePart",
-                            style = MaterialTheme.typography.labelSmall,
-                            color = MaterialTheme.colorScheme.onPrimaryContainer.copy(alpha = 0.8f),
+                            style = MaterialTheme.typography.labelMedium,
+                            color = MaterialTheme.colorScheme.onPrimaryContainer,
                             maxLines = 1,
                             overflow = TextOverflow.Ellipsis,
                         )
                     }
-                    Text(
-                        text = item.text,
-                        style = MaterialTheme.typography.bodyLarge,
-                    )
+                    if (item.text.isNotEmpty()) {
+                        Text(
+                            text = item.text,
+                            style = MaterialTheme.typography.bodyLarge,
+                        )
+                    }
                 }
             }
         }
@@ -110,11 +113,14 @@ fun TimelineItemRow(
                 }
             }
             if (item.text.isNotEmpty() || !item.isLoadingModel) {
-                Text(
-                    text = item.text,
+                MarkdownText(
+                    markdown = item.text,
                     style = MaterialTheme.typography.bodyLarge,
                     color = MaterialTheme.colorScheme.onBackground,
                 )
+            }
+            if (item.tamilAccuracyNotice) {
+                NoticeBanner(message = stringResource(R.string.chat_tamil_accuracy_note))
             }
             if (item.contextShifted) {
                 NoticeBanner(message = stringResource(R.string.chat_context_shifted))
@@ -289,14 +295,23 @@ fun TimelineItemRow(
 
         is TimelineItem.ClarificationCard -> ResultCardShell(
             modifier = modifier,
-            title = stringResource(R.string.chat_card_clarification_title),
+            title = if (item.answered) {
+                "${stringResource(R.string.chat_card_clarification_title)} • ${stringResource(R.string.chat_clarification_answered)}"
+            } else {
+                stringResource(R.string.chat_card_clarification_title)
+            },
         ) {
             Text(text = item.question, style = MaterialTheme.typography.bodyMedium)
             ActionChipRow(
-                chips = item.chips.toActionChipItems(),
+                chips = item.chips.toActionChipItems(
+                    enabled = !item.answered,
+                    selectedChipId = item.selectedChipId,
+                ),
                 onChipClick = { chip ->
-                    item.chips.firstOrNull { it.id == chip.id }?.let {
-                        onEvent(StudioEvent.TapChip(it))
+                    if (!item.answered) {
+                        item.chips.firstOrNull { it.id == chip.id }?.let {
+                            onEvent(StudioEvent.TapChip(it, cardId = item.id))
+                        }
                     }
                 },
             )
@@ -366,8 +381,17 @@ private fun SkillNoticeBanners(notices: List<SkillNotice>) {
     }
 }
 
-private fun List<ClarificationChip>.toActionChipItems(): List<ActionChipItem> =
-    map { ActionChipItem(id = it.id, label = it.label) }
+private fun List<ClarificationChip>.toActionChipItems(
+    enabled: Boolean = true,
+    selectedChipId: String? = null,
+): List<ActionChipItem> = map {
+    ActionChipItem(
+        id = it.id,
+        label = it.label,
+        enabled = enabled,
+        selected = selectedChipId == it.id,
+    )
+}
 
 @Preview(name = "Timeline - Chat Reply (Light)", showBackground = true)
 @Preview(name = "Timeline - Chat Reply (Dark)", uiMode = Configuration.UI_MODE_NIGHT_YES, showBackground = true)

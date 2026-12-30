@@ -9,6 +9,7 @@ import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.material3.AssistChip
+import androidx.compose.material3.AssistChipDefaults
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
@@ -26,11 +27,13 @@ data class ActionChipItem(
     val id: String,
     val label: String,
     val enabled: Boolean = true,
+    val selected: Boolean = false,
 )
 
 /**
  * Horizontally scrollable row of suggested actions or clarification options
- * with 48dp minimum touch targets.
+ * with 48dp minimum touch targets. When a chip is [ActionChipItem.selected] and disabled,
+ * it remains visually highlighted to reflect the answered state.
  */
 @Composable
 fun ActionChipRow(
@@ -47,9 +50,20 @@ fun ActionChipRow(
         horizontalArrangement = Arrangement.spacedBy(spacing.sm),
     ) {
         for (chip in chips) {
+            val colors = if (chip.selected) {
+                AssistChipDefaults.assistChipColors(
+                    containerColor = MaterialTheme.colorScheme.primaryContainer,
+                    labelColor = MaterialTheme.colorScheme.onPrimaryContainer,
+                    disabledContainerColor = MaterialTheme.colorScheme.primaryContainer,
+                    disabledLabelColor = MaterialTheme.colorScheme.onPrimaryContainer,
+                )
+            } else {
+                AssistChipDefaults.assistChipColors()
+            }
             AssistChip(
                 onClick = { onChipClick(chip) },
                 enabled = chip.enabled,
+                colors = colors,
                 modifier = Modifier.heightIn(min = spacing.minTouchTarget),
                 shape = MaterialTheme.shapes.small,
                 label = {

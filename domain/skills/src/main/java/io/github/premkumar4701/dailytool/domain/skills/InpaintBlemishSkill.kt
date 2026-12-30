@@ -22,15 +22,17 @@ class InpaintBlemishSkill {
     fun execute(
         context: Context,
         imageUri: Uri,
-        box: InpaintBox
-    ): SkillExecutionResult<InpaintResult> = executeInternal(box) {
+        box: InpaintBox,
+        onProgress: (label: String, progress: Float?) -> Unit = { _, _ -> },
+    ): SkillExecutionResult<InpaintResult> = executeInternal(box, onProgress) {
         CanvasTransformTool.decodeBitmapWithExif(context, imageUri)
     }
 
     fun executeFile(
         imageFile: File,
-        box: InpaintBox
-    ): SkillExecutionResult<InpaintResult> = executeInternal(box) {
+        box: InpaintBox,
+        onProgress: (label: String, progress: Float?) -> Unit = { _, _ -> },
+    ): SkillExecutionResult<InpaintResult> = executeInternal(box, onProgress) {
         val options = BitmapFactory.Options().apply {
             inPreferredConfig = Bitmap.Config.ARGB_8888
             inMutable = false
@@ -42,13 +44,16 @@ class InpaintBlemishSkill {
     fun executeBitmap(
         source: Bitmap,
         box: InpaintBox,
-        decodeMs: Long = 0L
+        decodeMs: Long = 0L,
+        onProgress: (label: String, progress: Float?) -> Unit = { _, _ -> },
     ): SkillExecutionResult<InpaintResult> = try {
+        onProgress("Removing blemish", 0.4f)
         val result = OpenCvInpaintingTool.inpaintBitmap(
             source = source,
             boxInDisplayedSpace = box,
             decodeMs = decodeMs
         )
+        onProgress("Finishing", 0.9f)
         val warnSuffix = if (result.warnings.isEmpty()) "" else " | warnings=${result.warnings.size}"
         val summary = if (result.maskedPixelCount > 0) {
             "Inpaint TELEA: box=${result.clampedBox.width}x${result.clampedBox.height} " +
@@ -68,14 +73,16 @@ class InpaintBlemishSkill {
 
     private fun executeInternal(
         box: InpaintBox,
+        onProgress: (label: String, progress: Float?) -> Unit,
         decodeSource: () -> Bitmap
     ): SkillExecutionResult<InpaintResult> {
         var source: Bitmap? = null
         return try {
+            onProgress("Reading photo…", null)
             val decodeStartNs = System.nanoTime()
             source = decodeSource()
             val decodeMs = (System.nanoTime() - decodeStartNs) / 1_000_000L
-            executeBitmap(source = source, box = box, decodeMs = decodeMs)
+            executeBitmap(source = source, box = box, decodeMs = decodeMs, onProgress = onProgress)
         } catch (t: Throwable) {
             SkillExecutionResult.Unrecoverable(
                 cause = t,

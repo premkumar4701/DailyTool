@@ -144,5 +144,6 @@ interface StudioExportPort {
         format: StudioExportFormat,
         patchedParagraphs: List<DocumentParagraph>?,
         appliedPatchCount: Int,
+        onProgress: (StudioProgressUpdate) -> Unit = {},
     ): SaveResult
 }

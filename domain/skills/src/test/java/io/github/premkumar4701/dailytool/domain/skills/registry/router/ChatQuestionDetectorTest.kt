@@ -23,6 +23,42 @@ class ChatQuestionDetectorTest {
         assertTrue(ChatQuestionDetector.looksLikeQuestion("mujhe batao"))
         assertTrue(ChatQuestionDetector.looksLikeQuestion("चाय कैसे बनाते हैं"))
         assertTrue(ChatQuestionDetector.looksLikeQuestion("hello?"))
+        // Tanglish & Tamil script questions
+        assertTrue(ChatQuestionDetector.looksLikeQuestion("idhu enna"))
+        assertTrue(ChatQuestionDetector.looksLikeQuestion("eppadi pannuvanga"))
+        assertTrue(ChatQuestionDetector.looksLikeQuestion("konjam sollu"))
+        assertTrue(ChatQuestionDetector.looksLikeQuestion("unakku theriyuma"))
+        assertTrue(ChatQuestionDetector.looksLikeQuestion("enna panna vendum"))
+        assertTrue(ChatQuestionDetector.looksLikeQuestion("evlo neram irukku"))
+        assertTrue(ChatQuestionDetector.looksLikeQuestion("seri po"))
+        assertTrue(ChatQuestionDetector.looksLikeQuestion("oru idea kudu"))
+        assertTrue(ChatQuestionDetector.looksLikeQuestion("maathu"))
+        assertTrue(ChatQuestionDetector.looksLikeQuestion("kammi"))
+        assertTrue(ChatQuestionDetector.looksLikeQuestion("தமிழில் பதில் சொல்லு"))
+    }
+
+    @Test
+    fun `reply language detector handles explicit language requests and ignores translate`() {
+        assertEquals("Tamil", ReplyLanguageDetector.detectRequestedLanguage("answer in Tamil"))
+        assertEquals("Hindi", ReplyLanguageDetector.detectRequestedLanguage("reply in Hindi"))
+        assertEquals("Tamil", ReplyLanguageDetector.detectRequestedLanguage("explain in Tamil please"))
+        assertTrue(ReplyLanguageDetector.detectRequestedLanguage("answer in Tanglish")?.contains("Tanglish") == true)
+        assertTrue(ReplyLanguageDetector.detectRequestedLanguage("tamil la sollu") == "Tamil")
+        assertEquals(null, ReplyLanguageDetector.detectRequestedLanguage("translate this pdf into tamil"))
+        assertTrue(ReplyLanguageDetector.containsTamilScript("வணக்கம்"))
+        assertFalse(ReplyLanguageDetector.containsTamilScript("vanakkam"))
+    }
+
+    @Test
+    fun `Tanglish skill keywords route cleanly without collisions`() {
+        assertTrue(SkillRegistry.findKeywordCollisions().isEmpty())
+        val compress = SkillPreRouter.route("size kammi pannu 50kb", FileKind.IMAGE)
+        assertTrue(compress is RoutingResult.Dispatch)
+        assertEquals(SkillRegistry.ID_RESIZE_COMPRESS_PHOTO, (compress as RoutingResult.Dispatch).skillId)
+
+        val summary = SkillPreRouter.route("summary kudu", FileKind.DOCUMENT)
+        assertTrue(summary is RoutingResult.Dispatch)
+        assertEquals(SkillRegistry.ID_SUMMARIZE_DOCUMENT, (summary as RoutingResult.Dispatch).skillId)
     }
 
     @Test

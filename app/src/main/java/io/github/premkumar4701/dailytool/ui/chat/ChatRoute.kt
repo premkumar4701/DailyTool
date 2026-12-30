@@ -48,6 +48,7 @@ fun ChatRoute(
     val context = LocalContext.current
     var composerText by rememberSaveable { mutableStateOf("") }
     var menuExpanded by remember { mutableStateOf(false) }
+    var showAttachMenu by remember { mutableStateOf(false) }
     var reportingReplyText by remember { mutableStateOf<String?>(null) }
     var selectedReportReason by remember { mutableStateOf(ReportReason.INACCURATE) }
     var reportNote by remember { mutableStateOf("") }
@@ -157,7 +158,13 @@ fun ChatRoute(
             reportingReplyText = null
         },
         onPasswordInputChange = { passwordInput = it },
-        onEvent = onEvent,
+        onEvent = { event ->
+            if (event == StudioEvent.PickAnyFile) {
+                showAttachMenu = true
+            } else {
+                onEvent(event)
+            }
+        },
         showScrollToBottom = showScrollToBottom,
         onScrollToBottomClick = {
             if (totalItemCount > 0) {
@@ -166,6 +173,9 @@ fun ChatRoute(
                 }
             }
         },
+        showAttachMenu = showAttachMenu,
+        onOpenAttachMenu = { showAttachMenu = true },
+        onDismissAttachMenu = { showAttachMenu = false },
         modifier = modifier,
         listState = listState,
         debugOverflowItems = debugOverflowItems,

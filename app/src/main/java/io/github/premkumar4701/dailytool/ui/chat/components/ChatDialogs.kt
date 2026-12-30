@@ -23,14 +23,17 @@ import io.github.premkumar4701.dailytool.core.designsystem.theme.DailyToolTheme
 fun NewChatDiscardDialog(
     onConfirm: () -> Unit,
     onDismiss: () -> Unit,
+    title: String = stringResource(R.string.dialog_new_chat_title),
+    body: String = stringResource(R.string.dialog_new_chat_body),
+    confirmLabel: String = stringResource(R.string.dialog_new_chat_confirm),
 ) {
     AlertDialog(
         onDismissRequest = onDismiss,
-        title = { Text(text = stringResource(R.string.dialog_new_chat_title)) },
-        text = { Text(text = stringResource(R.string.dialog_new_chat_body)) },
+        title = { Text(text = title) },
+        text = { Text(text = body) },
         confirmButton = {
             Button(onClick = onConfirm) {
-                Text(text = stringResource(R.string.dialog_new_chat_confirm))
+                Text(text = confirmLabel)
             }
         },
         dismissButton = {

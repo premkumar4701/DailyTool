@@ -82,7 +82,7 @@ object SkillPreRouter {
             parsedSize is FileSizeParseResult.Max ||
             parsedSize is FileSizeParseResult.Range
 
-        findUnsupportedMatch(prompt, textTokens, parsedSize, hasDimensionOrSize)?.let { capability ->
+        findUnsupportedMatch(prompt, textTokens, fileType, parsedSize, hasDimensionOrSize)?.let { capability ->
             return RoutingResult.Unsupported(
                 capability = capability,
                 alternatives = capability.supportedAlternatives
@@ -384,6 +384,7 @@ object SkillPreRouter {
     private fun findUnsupportedMatch(
         rawPrompt: String,
         textTokens: List<String>,
+        fileType: FileKind,
         parsedSize: FileSizeParseResult,
         hasDimensionOrSize: Boolean
     ): UnsupportedCapability? {
@@ -392,6 +393,13 @@ object SkillPreRouter {
         var best: Pair<UnsupportedCapability, Int>? = null
 
         for (capability in UnsupportedCapabilityTable.ALL) {
+            if (capability.id == "translate") {
+                // Only reject translation when a file is attached and the user asks to translate it.
+                // Chat reply-language directives ("answer in Tamil", "reply in Hindi") go to chat.
+                if (fileType == FileKind.UNKNOWN || ReplyLanguageDetector.detectRequestedLanguage(rawPrompt) != null) {
+                    continue
+                }
+            }
             val triggers = capability.triggersEn + capability.triggersHinglish
             for (trigger in triggers) {
                 val triggerTokens = TextNormalizer.normalizeToTokens(trigger)

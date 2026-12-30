@@ -8,7 +8,7 @@ object UnsupportedCapabilityTable {
         UnsupportedCapability(
             id = "translate",
             label = "Document or text translation",
-            triggersEn = listOf("translate", "translation", "convert language", "in tamil", "in hindi", "in japanese"),
+            triggersEn = listOf("translate", "translation", "convert language"),
             triggersHinglish = listOf("anuvad", "bhasha badlo", "hindi mein convert"),
             userMessage = "Offline translation is not supported in DailyTool.",
             supportedAlternatives = listOf(

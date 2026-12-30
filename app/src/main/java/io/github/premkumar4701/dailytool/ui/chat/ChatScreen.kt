@@ -9,6 +9,7 @@ import androidx.compose.animation.scaleIn
 import androidx.compose.animation.scaleOut
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.imePadding
@@ -25,21 +26,26 @@ import androidx.compose.ui.tooling.preview.Preview
 import io.github.premkumar4701.dailytool.core.designsystem.component.ProgressCard
 import io.github.premkumar4701.dailytool.core.designsystem.theme.DailyToolTheme
 import io.github.premkumar4701.dailytool.core.modeldelivery.model.ModelState
+import io.github.premkumar4701.dailytool.feature.studio.DiscardConfirmationMode
 import io.github.premkumar4701.dailytool.feature.studio.StudioErrorRecovery
 import io.github.premkumar4701.dailytool.feature.studio.StudioEvent
 import io.github.premkumar4701.dailytool.feature.studio.StudioPhase
 import io.github.premkumar4701.dailytool.feature.studio.StudioUiState
 import io.github.premkumar4701.dailytool.feature.studio.TimelineItem
+import io.github.premkumar4701.dailytool.ui.chat.components.AttachMenuBottomSheet
 import io.github.premkumar4701.dailytool.ui.chat.components.ChatComposerBar
 import io.github.premkumar4701.dailytool.ui.chat.components.ChatEmptyState
 import io.github.premkumar4701.dailytool.ui.chat.components.ChatTopBar
 import io.github.premkumar4701.dailytool.ui.chat.components.LargeFillConfirmationDialog
 import io.github.premkumar4701.dailytool.ui.chat.components.NewChatDiscardDialog
 import io.github.premkumar4701.dailytool.ui.chat.components.PasswordPromptDialog
+import io.github.premkumar4701.dailytool.ui.chat.components.PinnedFileBar
 import io.github.premkumar4701.dailytool.ui.chat.components.ReportReplyDialog
 import io.github.premkumar4701.dailytool.ui.chat.components.ScrollToBottomButton
 import io.github.premkumar4701.dailytool.ui.chat.components.TimelineItemRow
 import io.github.premkumar4701.dailytool.ui.chat.model.ReportReason
+import io.github.premkumar4701.dailytool.R
+import androidx.compose.ui.res.stringResource
 
 /**
  * Stateless chat-first screen for DailyTool.
@@ -74,6 +80,9 @@ fun ChatScreen(
     onEvent: (StudioEvent) -> Unit,
     showScrollToBottom: Boolean = false,
     onScrollToBottomClick: () -> Unit = {},
+    showAttachMenu: Boolean = false,
+    onOpenAttachMenu: () -> Unit = { onEvent(StudioEvent.PickAnyFile) },
+    onDismissAttachMenu: () -> Unit = {},
     modifier: Modifier = Modifier,
     listState: LazyListState = rememberLazyListState(),
     debugOverflowItems: @Composable ((dismissMenu: () -> Unit) -> Unit)? = null,
@@ -81,6 +90,8 @@ fun ChatScreen(
     val spacing = DailyToolTheme.spacing
     val processing = uiState.phase as? StudioPhase.Processing
     val chatting = uiState.phase as? StudioPhase.Chatting
+    val pendingComposerFile = uiState.activeFile.takeIf { uiState.hasPendingAttachmentInComposer }
+    val pinnedActiveFile = uiState.activeFile.takeIf { !uiState.hasPendingAttachmentInComposer }
 
     Scaffold(
         modifier = modifier
@@ -101,78 +112,125 @@ fun ChatScreen(
             ChatComposerBar(
                 text = composerText,
                 onTextChange = onComposerTextChange,
-                activeFile = uiState.activeFile,
+                activeFile = pendingComposerFile,
                 activeFileThumbnail = activeFileThumbnail,
                 isProcessing = processing != null,
                 isGenerating = chatting != null,
-                onAttachClick = { onEvent(StudioEvent.PickAnyFile) },
-                onRemoveAttachment = { onEvent(StudioEvent.RemoveAttachment) },
+                onAttachClick = onOpenAttachMenu,
+                onRemoveAttachment = { onEvent(StudioEvent.RemovePendingAttachment) },
                 onStopClick = { onEvent(StudioEvent.StopChat) },
                 onSendClick = onSendClick,
             )
         },
     ) { innerPadding ->
-        if (uiState.timeline.isEmpty() && processing == null) {
-            ChatEmptyState(
-                onExampleClick = onExampleClick,
-                modifier = Modifier
-                    .fillMaxSize()
-                    .padding(innerPadding),
-            )
-        } else {
-            Box(
-                modifier = Modifier
-                    .fillMaxSize()
-                    .padding(innerPadding),
-            ) {
-                LazyColumn(
-                    state = listState,
-                    modifier = Modifier.fillMaxSize(),
-                    contentPadding = PaddingValues(
-                        horizontal = spacing.lg,
-                        vertical = spacing.md,
-                    ),
-                    verticalArrangement = Arrangement.spacedBy(spacing.md),
+        Column(
+            modifier = Modifier
+                .fillMaxSize()
+                .padding(innerPadding),
+        ) {
+            if (pinnedActiveFile != null) {
+                PinnedFileBar(
+                    file = pinnedActiveFile,
+                    thumbnail = activeFileThumbnail,
+                    onRemove = { onEvent(StudioEvent.RemoveAttachment) },
+                )
+            }
+            if (uiState.timeline.isEmpty() && processing == null) {
+                ChatEmptyState(
+                    onExampleClick = onExampleClick,
+                    modifier = Modifier
+                        .weight(1f)
+                        .fillMaxSize(),
+                )
+            } else {
+                Box(
+                    modifier = Modifier
+                        .weight(1f)
+                        .fillMaxSize(),
                 ) {
-                    items(
-                        items = uiState.timeline,
-                        key = { it.id },
-                    ) { item ->
-                        TimelineItemRow(
-                            item = item,
-                            onEvent = onEvent,
-                            onCopyText = onCopyReply,
-                            onReportReply = onOpenReportDialog,
-                        )
-                    }
-                    if (processing != null) {
-                        item(key = "active_progress_card") {
-                            ProgressCard(
-                                title = processing.statusLabel,
-                                progress = processing.progress,
-                                cancellable = processing.cancellable,
-                                onCancel = { onEvent(StudioEvent.Cancel) },
+                    LazyColumn(
+                        state = listState,
+                        modifier = Modifier.fillMaxSize(),
+                        contentPadding = PaddingValues(
+                            horizontal = spacing.lg,
+                            vertical = spacing.md,
+                        ),
+                        verticalArrangement = Arrangement.spacedBy(spacing.md),
+                    ) {
+                        items(
+                            items = uiState.timeline,
+                            key = { it.id },
+                        ) { item ->
+                            TimelineItemRow(
+                                item = item,
+                                onEvent = onEvent,
+                                onCopyText = onCopyReply,
+                                onReportReply = onOpenReportDialog,
                             )
                         }
+                        if (processing != null) {
+                            item(key = "active_progress_card") {
+                                ProgressCard(
+                                    title = processing.statusLabel,
+                                    progress = processing.progress,
+                                    cancellable = processing.cancellable,
+                                    onCancel = { onEvent(StudioEvent.Cancel) },
+                                )
+                            }
+                        }
                     }
-                }
-                androidx.compose.animation.AnimatedVisibility(
-                    visible = showScrollToBottom,
-                    enter = fadeIn() + scaleIn(),
-                    exit = fadeOut() + scaleOut(),
-                    modifier = Modifier
-                        .align(Alignment.BottomEnd)
-                        .padding(end = spacing.lg, bottom = spacing.md),
-                ) {
-                    ScrollToBottomButton(onClick = onScrollToBottomClick)
+                    androidx.compose.animation.AnimatedVisibility(
+                        visible = showScrollToBottom,
+                        enter = fadeIn() + scaleIn(),
+                        exit = fadeOut() + scaleOut(),
+                        modifier = Modifier
+                            .align(Alignment.BottomEnd)
+                            .padding(end = spacing.lg, bottom = spacing.md),
+                    ) {
+                        ScrollToBottomButton(onClick = onScrollToBottomClick)
+                    }
                 }
             }
         }
     }
 
+    if (showAttachMenu) {
+        AttachMenuBottomSheet(
+            onPickPhotos = {
+                onDismissAttachMenu()
+                onEvent(StudioEvent.PickPhotos)
+            },
+            onPickCamera = {
+                onDismissAttachMenu()
+                onEvent(StudioEvent.PickCamera)
+            },
+            onPickFiles = {
+                onDismissAttachMenu()
+                onEvent(StudioEvent.PickDocuments)
+            },
+            onDismiss = onDismissAttachMenu,
+        )
+    }
+
     if (uiState.pendingDiscardConfirmation || uiState.pendingNewChatConfirmation != null) {
         val isReplacingFile = uiState.pendingNewChatConfirmation != null
+        val isRemovingFile = !isReplacingFile && uiState.pendingDiscardMode == DiscardConfirmationMode.REMOVE_FILE
         NewChatDiscardDialog(
+            title = when {
+                isReplacingFile -> stringResource(R.string.dialog_replace_file_title)
+                isRemovingFile -> stringResource(R.string.dialog_remove_file_title)
+                else -> stringResource(R.string.dialog_new_chat_title)
+            },
+            body = when {
+                isReplacingFile -> stringResource(R.string.dialog_replace_file_body)
+                isRemovingFile -> stringResource(R.string.dialog_remove_file_body)
+                else -> stringResource(R.string.dialog_new_chat_body)
+            },
+            confirmLabel = when {
+                isReplacingFile -> stringResource(R.string.dialog_replace_file_confirm)
+                isRemovingFile -> stringResource(R.string.dialog_remove_file_confirm)
+                else -> stringResource(R.string.dialog_new_chat_confirm)
+            },
             onConfirm = {
                 if (isReplacingFile) {
                     onEvent(StudioEvent.ConfirmReplaceFile)

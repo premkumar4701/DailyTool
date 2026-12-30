@@ -14,6 +14,7 @@ import io.github.premkumar4701.dailytool.domain.skills.registry.SkillRegistry
 import io.github.premkumar4701.dailytool.domain.skills.registry.dispatch.SkillNotice
 import io.github.premkumar4701.dailytool.domain.skills.registry.model.FileKind
 import io.github.premkumar4701.dailytool.domain.skills.registry.router.ChatQuestionDetector
+import io.github.premkumar4701.dailytool.domain.skills.registry.router.ReplyLanguageDetector
 import io.github.premkumar4701.dailytool.domain.skills.registry.router.RoutingResult
 import io.github.premkumar4701.dailytool.domain.skills.registry.router.SkillPreRouter
 import io.github.premkumar4701.dailytool.engine.document.ingest.DocumentIngestResult
@@ -60,12 +61,18 @@ class StudioViewModel(
     externalScope: CoroutineScope? = null,
     private val largeAreaSideFraction: Float = LARGE_AREA_SIDE_FRACTION,
     private val chatSession: ChatSession? = null,
+    progressClockMs: () -> Long = { System.currentTimeMillis() },
 ) : ViewModel() {
 
     private val scope: CoroutineScope = externalScope ?: viewModelScope
     private val modelObserverJob: Job
+    private val progressObserverJob: Job
     private val nextId = AtomicInteger(1)
     private val cancelFlag = AtomicBoolean(false)
+    private val progressThrottle = ProgressThrottle(
+        minIntervalMs = PROGRESS_THROTTLE_MS,
+        clockMs = progressClockMs,
+    )
     private var activeJob: Job? = null
     private var activeChatJob: Job? = null
     private var currentSnapshot: SessionSnapshot? = null
@@ -73,11 +80,15 @@ class StudioViewModel(
     private var lastIngestUri: String? = null
     private var lastIngestFileKind: SessionFileKind? = null
     private var pendingCommandAfterAttach: String? = null
+    private var pendingAttachmentMessageId: String? = null
 
     private val _uiState = MutableStateFlow(
         StudioUiState(modelState = modelStateFlow.value)
     )
     val uiState: StateFlow<StudioUiState> = _uiState.asStateFlow()
+
+    private val _progressState = MutableStateFlow<StudioProgressUpdate?>(null)
+    val progressState: StateFlow<StudioProgressUpdate?> = _progressState.asStateFlow()
 
     private val _effects = MutableSharedFlow<StudioEffect>(extraBufferCapacity = 32)
     val effects: SharedFlow<StudioEffect> = _effects.asSharedFlow()
@@ -103,6 +114,24 @@ class StudioViewModel(
                 }
             }
         }
+        progressObserverJob = scope.launch {
+            _progressState.collect { update ->
+                if (update == null) return@collect
+                _uiState.update { state ->
+                    val current = state.phase
+                    if (current is StudioPhase.Processing) {
+                        state.copy(
+                            phase = current.copy(
+                                statusLabel = update.statusLabel,
+                                progress = update.progress,
+                            )
+                        )
+                    } else {
+                        state
+                    }
+                }
+            }
+        }
     }
 
     override fun onCleared() {
@@ -117,6 +146,7 @@ class StudioViewModel(
 
     internal fun cancelObservers() {
         modelObserverJob.cancel()
+        progressObserverJob.cancel()
         activeJob?.cancel()
         activeChatJob?.cancel()
         chatSession?.stop()
@@ -125,13 +155,27 @@ class StudioViewModel(
     fun onEvent(event: StudioEvent) {
         when (event) {
             StudioEvent.PickAnyFile -> {
-                _effects.tryEmit(StudioEffect.OpenFilePicker(fileKind = null, mimeTypes = STUDIO_SUPPORTED_MIME_TYPES))
+                _effects.tryEmit(StudioEffect.OpenAttachMenu)
+            }
+            StudioEvent.PickPhotos -> {
+                _effects.tryEmit(StudioEffect.OpenPhotoPicker)
+            }
+            StudioEvent.PickCamera -> {
+                _effects.tryEmit(StudioEffect.OpenCamera)
+            }
+            StudioEvent.PickDocuments -> {
+                _effects.tryEmit(
+                    StudioEffect.OpenFilePicker(
+                        fileKind = SessionFileKind.DOCUMENT,
+                        mimeTypes = STUDIO_DOCUMENT_MIME_TYPES,
+                    )
+                )
             }
             is StudioEvent.PickFile -> {
                 val mimes = if (event.fileKind == SessionFileKind.IMAGE) {
                     listOf("image/*")
                 } else {
-                    STUDIO_SUPPORTED_MIME_TYPES.filterNot { it == "image/*" }
+                    STUDIO_DOCUMENT_MIME_TYPES
                 }
                 _effects.tryEmit(StudioEffect.OpenFilePicker(fileKind = event.fileKind, mimeTypes = mimes))
             }
@@ -139,7 +183,8 @@ class StudioViewModel(
             StudioEvent.ConfirmReplaceFile -> {
                 val pending = _uiState.value.pendingNewChatConfirmation ?: return
                 _uiState.update { it.copy(pendingNewChatConfirmation = null) }
-                closeCurrentSessionInternal()
+                // Replacing a file keeps the existing chat timeline and result cards intact.
+                closeCurrentSessionInternal(clearTimeline = false)
                 stageSelectedFile(
                     uriString = pending.uriString,
                     fileKind = pending.fileKind,
@@ -150,24 +195,36 @@ class StudioViewModel(
             StudioEvent.DismissReplaceFile -> {
                 _uiState.update { it.copy(pendingNewChatConfirmation = null) }
             }
-            StudioEvent.RemoveAttachment -> handleCloseSession(forceDiscard = false)
+            StudioEvent.RemovePendingAttachment -> handleRemovePendingAttachment()
+            StudioEvent.RemoveAttachment -> handleRemoveActiveFile(forceDiscard = false)
             is StudioEvent.SendCommand -> handleSendCommand(event.text)
             is StudioEvent.AskAiDirect -> handleSendCommand(event.text, forceChat = true)
             StudioEvent.StopChat -> handleStopChat()
             is StudioEvent.ContinueChat -> handleContinueChat(event.messageId)
-            is StudioEvent.TapChip -> handleSendCommand(
-                rawText = event.chip.commandText,
-                forceChat = event.chip.forceChat,
-            )
+            is StudioEvent.TapChip -> handleTapChip(event)
             StudioEvent.Accept -> handleAccept()
             StudioEvent.Undo -> handleUndo()
             StudioEvent.Redo -> handleRedo()
             is StudioEvent.Export -> handleExportRequest(event.format)
             is StudioEvent.ExportDestinationSelected -> handleExportDestination(event)
             StudioEvent.Cancel -> handleCancel()
-            is StudioEvent.CloseSession -> handleCloseSession(event.forceDiscard)
+            is StudioEvent.CloseSession -> {
+                if (_uiState.value.pendingDiscardConfirmation &&
+                    event.forceDiscard &&
+                    _uiState.value.pendingDiscardMode == DiscardConfirmationMode.REMOVE_FILE
+                ) {
+                    handleRemoveActiveFile(forceDiscard = true)
+                } else {
+                    handleCloseSession(event.forceDiscard)
+                }
+            }
             StudioEvent.DismissDiscardConfirmation -> {
-                _uiState.update { it.copy(pendingDiscardConfirmation = false) }
+                _uiState.update {
+                    it.copy(
+                        pendingDiscardConfirmation = false,
+                        pendingDiscardMode = DiscardConfirmationMode.NEW_CHAT,
+                    )
+                }
             }
             is StudioEvent.EnterPassword -> handleEnterPassword(event.password)
             StudioEvent.DismissPasswordPrompt -> {
@@ -219,7 +276,7 @@ class StudioViewModel(
             return
         }
 
-        // Single-file session guard: ask "Start a new chat?" before replacing unsaved edits.
+        // Single-file session guard: confirm ONLY before replacing unsaved edits.
         if (currentSnapshot != null && _uiState.value.hasUnsavedEdits) {
             _uiState.update {
                 it.copy(
@@ -235,7 +292,8 @@ class StudioViewModel(
         }
 
         if (currentSnapshot != null) {
-            closeCurrentSessionInternal(clearTimeline = event.fromExternalIntent)
+            // File session is separate from the chat timeline: never clear chat on attach/replace.
+            closeCurrentSessionInternal(clearTimeline = false)
         }
 
         stageSelectedFile(
@@ -254,27 +312,43 @@ class StudioViewModel(
     ) {
         activeJob?.cancel()
         cancelFlag.set(false)
+        clearProgress()
         lastIngestUri = uriString
         lastIngestFileKind = fileKind
-        val keepTimelineForPendingCommand = !fromExternalIntent && pendingCommandAfterAttach != null
+        val hasQueuedCommand = !fromExternalIntent && pendingCommandAfterAttach != null
+        val attachmentMsgId = newId("attach_msg")
+        val labelName = displayName?.takeIf { it.isNotBlank() } ?: uriString.substringAfterLast('/')
+        pendingAttachmentMessageId = if (!fromExternalIntent && !hasQueuedCommand) attachmentMsgId else null
 
         _uiState.update {
+            // Conversation continuity: attaching a file appends a user message and NEVER clears the timeline.
+            val attachmentMessage = TimelineItem.UserMessage(
+                id = attachmentMsgId,
+                text = "",
+                attachmentName = labelName,
+                attachmentKind = fileKind,
+                attachmentSizeBytes = null,
+            )
             it.copy(
                 phase = StudioPhase.Staging(fileKind, displayName),
+                hasPendingAttachmentInComposer = !fromExternalIntent && !hasQueuedCommand,
                 pendingDiscardConfirmation = false,
+                pendingDiscardMode = DiscardConfirmationMode.NEW_CHAT,
                 pendingNewChatConfirmation = null,
                 pendingPasswordPrompt = null,
                 pendingLargeFillConfirmation = null,
                 pendingModelSetupPrompt = false,
-                timeline = if (keepTimelineForPendingCommand) it.timeline else emptyList(),
+                timeline = it.timeline + attachmentMessage,
             )
         }
 
         activeJob = scope.launch(ioDispatcher) {
             when (val stage = sessionPort.startSessionFromUri(uriString, fileKind)) {
                 is StageResult.Failure -> {
+                    pendingAttachmentMessageId = null
                     _uiState.update {
                         it.copy(
+                            hasPendingAttachmentInComposer = false,
                             phase = StudioPhase.Error(
                                 fileInfo = null,
                                 message = stage.reason.message,
@@ -285,7 +359,8 @@ class StudioViewModel(
                                     displayName = displayName,
                                     fromExternalIntent = fromExternalIntent,
                                 ),
-                            )
+                            ),
+                            timeline = it.timeline.filterNot { item -> item.id == attachmentMsgId },
                         )
                     }
                     appendTimeline(
@@ -303,12 +378,24 @@ class StudioViewModel(
                     patchSession = patchSessionFactory(sessionPort.getPatchSessionFile(snapshot.sessionId))
                     val info = buildActiveFileInfo(snapshot)
                     _uiState.update {
+                        val updatedTimeline = it.timeline.map { item ->
+                            if (item is TimelineItem.UserMessage && item.id == attachmentMsgId) {
+                                item.copy(
+                                    attachmentName = info.displayName,
+                                    attachmentKind = info.fileKind,
+                                    attachmentSizeBytes = info.sizeBytes,
+                                )
+                            } else {
+                                item
+                            }
+                        }
                         it.copy(
                             activeFile = info,
                             canUndo = computeCanUndo(snapshot),
                             canRedo = computeCanRedo(snapshot),
                             hasUnsavedEdits = false,
                             phase = StudioPhase.Ready(info),
+                            timeline = updatedTimeline,
                         )
                     }
                     if (snapshot.fileKind == SessionFileKind.DOCUMENT) {
@@ -317,6 +404,8 @@ class StudioViewModel(
                         val queued = pendingCommandAfterAttach
                         pendingCommandAfterAttach = null
                         if (queued != null) {
+                            pendingAttachmentMessageId = null
+                            _uiState.update { it.copy(hasPendingAttachmentInComposer = false) }
                             handleSendCommand(queued, appendUserBubble = false)
                         } else {
                             val greeting = if (fromExternalIntent) {
@@ -359,6 +448,7 @@ class StudioViewModel(
             return
         }
 
+        clearProgress()
         _uiState.update {
             it.copy(
                 phase = StudioPhase.Processing(
@@ -380,25 +470,13 @@ class StudioViewModel(
                     fileName = info.displayName,
                     password = password,
                     isCancelled = { cancelFlag.get() },
-                    onProgress = { update ->
-                        _uiState.update { state ->
-                            val current = state.phase
-                            if (current is StudioPhase.Processing) {
-                                state.copy(
-                                    phase = current.copy(
-                                        statusLabel = update.statusLabel,
-                                        progress = update.progress,
-                                    )
-                                )
-                            } else {
-                                state
-                            }
-                        }
-                    },
+                    onProgress = { update -> emitProgress(update) },
                 )
             }
         } catch (_: CancellationException) {
             DocumentIngestResult.Cancelled
+        } finally {
+            clearProgress()
         }
 
         when (outcome) {
@@ -509,6 +587,35 @@ class StudioViewModel(
         }
     }
 
+    private fun handleTapChip(event: StudioEvent.TapChip) {
+        val cardId = event.cardId
+        if (cardId != null) {
+            var alreadyAnswered = false
+            _uiState.update { state ->
+                val target = state.timeline.firstOrNull { it.id == cardId }
+                if (target is TimelineItem.ClarificationCard && target.answered) {
+                    alreadyAnswered = true
+                    state
+                } else {
+                    state.copy(
+                        timeline = state.timeline.map { item ->
+                            if (item is TimelineItem.ClarificationCard && item.id == cardId) {
+                                item.copy(answered = true, selectedChipId = event.chip.id)
+                            } else {
+                                item
+                            }
+                        }
+                    )
+                }
+            }
+            if (alreadyAnswered) return
+        }
+        handleSendCommand(
+            rawText = event.chip.commandText,
+            forceChat = event.chip.forceChat,
+        )
+    }
+
     private fun handleSendCommand(
         rawText: String,
         appendUserBubble: Boolean = true,
@@ -518,14 +625,18 @@ class StudioViewModel(
         if (text.isEmpty()) return
         val info = _uiState.value.activeFile
 
+        // Once the user sends a message, the pending attachment chip moves out of the composer
+        // into the pinned file bar below the top bar.
+        if (_uiState.value.hasPendingAttachmentInComposer) {
+            pendingAttachmentMessageId = null
+            _uiState.update { it.copy(hasPendingAttachmentInComposer = false) }
+        }
+
         if (appendUserBubble) {
             appendTimeline(
                 TimelineItem.UserMessage(
                     id = newId("user"),
                     text = text,
-                    attachmentName = info?.displayName,
-                    attachmentKind = info?.fileKind,
-                    attachmentSizeBytes = info?.sizeBytes,
                 )
             )
         }
@@ -534,6 +645,18 @@ class StudioViewModel(
         if (forceChat) {
             launchGeneralChat(text)
             return
+        }
+
+        // Explicit reply-language directive ("answer in Tamil", "reply in Hindi", "explain in Tanglish")
+        // routes to chat and sets the reply language in the system prompt for the rest of the conversation.
+        if (!ReplyLanguageDetector.hasExplicitTranslateIntent(text)) {
+            val requestedLang = ReplyLanguageDetector.detectRequestedLanguage(text)
+            if (requestedLang != null) {
+                chatSession?.setReplyLanguage(requestedLang)
+                _uiState.update { it.copy(replyLanguage = requestedLang) }
+                launchGeneralChat(text)
+                return
+            }
         }
 
         val fileKind = when (info?.fileKind) {
@@ -727,6 +850,10 @@ class StudioViewModel(
         activeChatJob?.cancel()
         val messageId = newId("chat")
         val needsModelLoad = !session.isModelLoaded
+        val shouldShowTamilNotice = !_uiState.value.hasShownTamilNotice && (
+            ReplyLanguageDetector.isTamilOrTanglish(_uiState.value.replyLanguage) ||
+                ReplyLanguageDetector.containsTamilScript(userText)
+            )
         appendTimeline(
             TimelineItem.AssistantMessage(
                 id = messageId,
@@ -734,10 +861,14 @@ class StudioViewModel(
                 isChatReply = true,
                 isStreaming = true,
                 isLoadingModel = needsModelLoad,
+                tamilAccuracyNotice = shouldShowTamilNotice,
             )
         )
         _uiState.update {
-            it.copy(phase = StudioPhase.Chatting(messageId = messageId, loadingModel = needsModelLoad))
+            it.copy(
+                phase = StudioPhase.Chatting(messageId = messageId, loadingModel = needsModelLoad),
+                hasShownTamilNotice = it.hasShownTamilNotice || shouldShowTamilNotice,
+            )
         }
 
         activeChatJob = scope.launch(ioDispatcher) {
@@ -970,6 +1101,7 @@ class StudioViewModel(
 
         cancelFlag.set(false)
         activeJob?.cancel()
+        clearProgress()
         val skillDisplayName = SkillRegistry.findById(routing.skillId)?.displayName ?: routing.skillId
         _uiState.update {
             it.copy(
@@ -992,21 +1124,7 @@ class StudioViewModel(
                         routing = routing,
                         modelState = _uiState.value.modelState,
                         isCancelled = { cancelFlag.get() },
-                        onProgress = { update ->
-                            _uiState.update { state ->
-                                val phase = state.phase
-                                if (phase is StudioPhase.Processing) {
-                                    state.copy(
-                                        phase = phase.copy(
-                                            statusLabel = update.statusLabel,
-                                            progress = update.progress,
-                                        )
-                                    )
-                                } else {
-                                    state
-                                }
-                            }
-                        },
+                        onProgress = { update -> emitProgress(update) },
                     )
                 }
             } catch (_: CancellationException) {
@@ -1016,6 +1134,8 @@ class StudioViewModel(
                     message = t.message ?: "Unexpected error.",
                     recoveryAction = StudioErrorRecovery.RETRY,
                 )
+            } finally {
+                clearProgress()
             }
 
             when (outcome) {
@@ -1275,34 +1395,56 @@ class StudioViewModel(
     private fun handleExportDestination(event: StudioEvent.ExportDestinationSelected) {
         val snapshot = currentSnapshot ?: return
         val info = _uiState.value.activeFile ?: return
+        clearProgress()
+        _uiState.update {
+            it.copy(
+                phase = StudioPhase.Processing(
+                    fileInfo = info,
+                    skillId = INTERNAL_EXPORT_ID,
+                    statusLabel = "Preparing export…",
+                    progress = null,
+                    cancellable = false,
+                )
+            )
+        }
         scope.launch(ioDispatcher) {
-            val patched = if (info.fileKind == SessionFileKind.DOCUMENT) {
-                val baseParagraphs = documentIngestPort.getAllParagraphs(snapshot.sessionId)
-                patchSession?.applyTo(baseParagraphs) ?: baseParagraphs
-            } else {
-                null
-            }
-            val patchCount = patchSession?.acceptedPatches?.size ?: 0
-            when (val res = exportPort.export(
-                sessionId = snapshot.sessionId,
-                activeFile = info,
-                destinationUri = event.destinationUri,
-                format = event.format,
-                patchedParagraphs = patched,
-                appliedPatchCount = patchCount,
-            )) {
-                is SaveResult.Saved -> {
-                    _uiState.update { it.copy(hasUnsavedEdits = false) }
-                    _effects.tryEmit(StudioEffect.ShowMessage("Saved ${res.suggestedFileName}"))
+            try {
+                val patched = if (info.fileKind == SessionFileKind.DOCUMENT) {
+                    val baseParagraphs = documentIngestPort.getAllParagraphs(snapshot.sessionId)
+                    patchSession?.applyTo(baseParagraphs) ?: baseParagraphs
+                } else {
+                    null
                 }
-                is SaveResult.Error -> {
-                    setErrorState(
-                        fileInfo = info,
-                        message = res.reason.message,
-                        recoveryAction = StudioErrorRecovery.RETRY,
-                        retryEvent = event,
-                    )
+                val patchCount = patchSession?.acceptedPatches?.size ?: 0
+                when (val res = exportPort.export(
+                    sessionId = snapshot.sessionId,
+                    activeFile = info,
+                    destinationUri = event.destinationUri,
+                    format = event.format,
+                    patchedParagraphs = patched,
+                    appliedPatchCount = patchCount,
+                    onProgress = { update -> emitProgress(update) },
+                )) {
+                    is SaveResult.Saved -> {
+                        _uiState.update {
+                            it.copy(
+                                hasUnsavedEdits = false,
+                                phase = StudioPhase.Ready(info),
+                            )
+                        }
+                        _effects.tryEmit(StudioEffect.ShowMessage("Saved ${res.suggestedFileName}"))
+                    }
+                    is SaveResult.Error -> {
+                        setErrorState(
+                            fileInfo = info,
+                            message = res.reason.message,
+                            recoveryAction = StudioErrorRecovery.RETRY,
+                            retryEvent = event,
+                        )
+                    }
                 }
+            } finally {
+                clearProgress()
             }
         }
     }
@@ -1311,6 +1453,7 @@ class StudioViewModel(
         cancelFlag.set(true)
         activeJob?.cancel()
         activeJob = null
+        clearProgress()
         val info = _uiState.value.activeFile
         if (info != null) {
             _uiState.update { it.copy(phase = StudioPhase.Ready(info)) }
@@ -1320,9 +1463,41 @@ class StudioViewModel(
         }
     }
 
+    private fun handleRemovePendingAttachment() {
+        val removedMsgId = pendingAttachmentMessageId
+        pendingAttachmentMessageId = null
+        closeCurrentSessionInternal(clearTimeline = false)
+        if (removedMsgId != null) {
+            _uiState.update { state ->
+                state.copy(
+                    timeline = state.timeline.filterNot { it.id == removedMsgId },
+                )
+            }
+        }
+    }
+
+    private fun handleRemoveActiveFile(forceDiscard: Boolean) {
+        if (_uiState.value.hasUnsavedEdits && !forceDiscard) {
+            _uiState.update {
+                it.copy(
+                    pendingDiscardConfirmation = true,
+                    pendingDiscardMode = DiscardConfirmationMode.REMOVE_FILE,
+                )
+            }
+            return
+        }
+        pendingAttachmentMessageId = null
+        closeCurrentSessionInternal(clearTimeline = false)
+    }
+
     private fun handleCloseSession(forceDiscard: Boolean) {
         if (_uiState.value.hasUnsavedEdits && !forceDiscard) {
-            _uiState.update { it.copy(pendingDiscardConfirmation = true) }
+            _uiState.update {
+                it.copy(
+                    pendingDiscardConfirmation = true,
+                    pendingDiscardMode = DiscardConfirmationMode.NEW_CHAT,
+                )
+            }
             return
         }
         closeCurrentSessionInternal(clearTimeline = true)
@@ -1332,9 +1507,13 @@ class StudioViewModel(
         cancelFlag.set(true)
         activeJob?.cancel()
         activeJob = null
-        chatSession?.stop()
-        activeChatJob?.cancel()
-        activeChatJob = null
+        clearProgress()
+        if (clearTimeline) {
+            chatSession?.stop()
+            activeChatJob?.cancel()
+            activeChatJob = null
+            pendingAttachmentMessageId = null
+        }
         val sessionId = currentSnapshot?.sessionId
         if (sessionId != null) {
             patchSession?.clear()
@@ -1357,16 +1536,29 @@ class StudioViewModel(
             } else {
                 current.copy(
                     activeFile = null,
-                    phase = StudioPhase.NoFile,
+                    hasPendingAttachmentInComposer = false,
+                    phase = if (activeChatJob != null) current.phase else StudioPhase.NoFile,
                     canUndo = false,
                     canRedo = false,
                     hasUnsavedEdits = false,
                     pendingDiscardConfirmation = false,
+                    pendingDiscardMode = DiscardConfirmationMode.NEW_CHAT,
                     pendingPasswordPrompt = null,
                     pendingLargeFillConfirmation = null,
                 )
             }
         }
+    }
+
+    private fun emitProgress(update: StudioProgressUpdate) {
+        if (progressThrottle.shouldEmit(update)) {
+            _progressState.value = update
+        }
+    }
+
+    private fun clearProgress() {
+        progressThrottle.reset()
+        _progressState.value = null
     }
 
     private fun modelStatusMessage(state: ModelState): String = when (state) {
@@ -1559,6 +1751,8 @@ class StudioViewModel(
 
     companion object {
         const val INTERNAL_INGEST_ID = "internal_document_ingest"
+        const val INTERNAL_EXPORT_ID = "internal_export"
+        const val PROGRESS_THROTTLE_MS = 100L
         const val LARGE_AREA_SIDE_FRACTION = 0.15f
         const val UNSUPPORTED_WEB_OR_LIVE_ID = "web_or_live_info"
         const val ASK_AI_CHIP_LABEL = "Ask AI"

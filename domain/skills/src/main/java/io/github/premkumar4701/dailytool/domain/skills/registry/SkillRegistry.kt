@@ -68,6 +68,16 @@ object SkillRegistry {
             "compress karo",
             "size ghatao"
         ),
+        keywordsTanglish = listOf(
+            "size kammi",
+            "size kammi pannu",
+            "kammi pannu",
+            "kb kammi",
+            "compress pannu",
+            "resize pannu",
+            "photo size kammi",
+            "chinnatha maathu"
+        ),
         weakKeywords = listOf("scale to"),
         slots = listOf(
             SlotDefinition(
@@ -190,6 +200,12 @@ object SkillRegistry {
             "id photo banao",
             "size photo"
         ),
+        keywordsTanglish = listOf(
+            "passport photo pannu",
+            "visa photo pannu",
+            "passport photo kudu",
+            "id photo pannu"
+        ),
         weakKeywords = listOf("portal", "govt", "government", "application"),
         slots = listOf(
             SlotDefinition(
@@ -301,6 +317,14 @@ object SkillRegistry {
             "kurta ko",
             "kurti ko"
         ),
+        keywordsTanglish = listOf(
+            "color maathu",
+            "colour maathu",
+            "shirt color maathu",
+            "dress color maathu",
+            "niram maathu",
+            "shirt niram maathu"
+        ),
         weakKeywords = listOf("top", "paint", "tint", "shade"),
         slots = listOf(
             SlotDefinition(
@@ -355,6 +379,13 @@ object SkillRegistry {
             "peeche ka background",
             "backdrop badlo",
             "parda hatao"
+        ),
+        keywordsTanglish = listOf(
+            "background maathu",
+            "bg maathu",
+            "background edu",
+            "background remove pannu",
+            "background mathu"
         ),
         weakKeywords = listOf("studio background"),
         slots = listOf(
@@ -424,6 +455,13 @@ object SkillRegistry {
             "dabba",
             "mitao"
         ),
+        keywordsTanglish = listOf(
+            "pimple remove pannu",
+            "scratch remove pannu",
+            "clean pannu",
+            "mark edu",
+            "spot edu"
+        ),
         weakKeywords = listOf("spot", "dot", "mark"),
         slots = listOf(
             SlotDefinition(
@@ -475,6 +513,13 @@ object SkillRegistry {
             "mukhya baatein",
             "brief mein batao",
             "detail mein batao"
+        ),
+        keywordsTanglish = listOf(
+            "summary kudu",
+            "summary sollu",
+            "surukkam",
+            "short ah sollu",
+            "mukkiyam sollu"
         ),
         slots = listOf(
             SlotDefinition(
@@ -551,6 +596,12 @@ object SkillRegistry {
             "search karo",
             "milao"
         ),
+        keywordsTanglish = listOf(
+            "thedu",
+            "search pannu",
+            "find pannu",
+            "enga irukku"
+        ),
         weakKeywords = listOf("is there any", "mentioned", "wording"),
         slots = listOf(
             SlotDefinition(
@@ -609,6 +660,13 @@ object SkillRegistry {
             "line badlo",
             "patch karo",
             "replace karo"
+        ),
+        keywordsTanglish = listOf(
+            "para maathu",
+            "paragraph maathu",
+            "text maathu",
+            "line maathu",
+            "patch pannu"
         ),
         slots = listOf(
             SlotDefinition(

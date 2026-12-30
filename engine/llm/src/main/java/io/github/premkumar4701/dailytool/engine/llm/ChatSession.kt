@@ -12,6 +12,11 @@ interface ChatSession {
     fun start(systemPrompt: String)
 
     /**
+     * Updates the preferred reply language in the chat system prompt for subsequent turns.
+     */
+    fun setReplyLanguage(language: String?) {}
+
+    /**
      * Loads the model and pre-warms the chat context + system prompt in the background
      * so the user's first question responds immediately without waiting for cold load.
      */

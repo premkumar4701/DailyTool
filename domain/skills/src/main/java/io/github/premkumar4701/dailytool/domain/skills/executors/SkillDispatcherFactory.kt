@@ -31,6 +31,7 @@ fun createSkillDispatcher(
     requirePersonDetectedForPassport: Boolean = false,
     isCancelled: () -> Boolean = { false },
     onSummaryProgress: (SummaryProgress) -> Unit = {},
+    onImageProgress: (label: String, progress: Float?) -> Unit = { _, _ -> },
 ): SkillDispatcher = SkillDispatcher.Builder()
     .apply {
         if (context != null && imageUri != null) {
@@ -41,18 +42,19 @@ fun createSkillDispatcher(
                         imageUri = imageUri,
                         passportSkill = passportSkill,
                         requirePersonDetected = requirePersonDetectedForPassport,
+                        onProgress = onImageProgress,
                     )
                 )
             }
             if (segmenterEngine != null) {
-                bindResizeCompress(ResizeCompressSkillExecutor(context, imageUri, segmenterEngine))
-                bindRemoveBackground(RemoveBackgroundSkillExecutor(context, imageUri, segmenterEngine))
+                bindResizeCompress(ResizeCompressSkillExecutor(context, imageUri, segmenterEngine, onImageProgress))
+                bindRemoveBackground(RemoveBackgroundSkillExecutor(context, imageUri, segmenterEngine, onImageProgress))
             }
             if (garmentRecolorSkill != null) {
-                bindRecolorGarment(GarmentRecolorSkillExecutor(context, imageUri, garmentRecolorSkill))
+                bindRecolorGarment(GarmentRecolorSkillExecutor(context, imageUri, garmentRecolorSkill, onImageProgress))
             }
             if (inpaintBlemishSkill != null) {
-                bindInpaintBlemish(InpaintBlemishSkillExecutor(context, imageUri, inpaintBlemishSkill))
+                bindInpaintBlemish(InpaintBlemishSkillExecutor(context, imageUri, inpaintBlemishSkill, onImageProgress))
             }
         }
         if (searchStore != null) {
