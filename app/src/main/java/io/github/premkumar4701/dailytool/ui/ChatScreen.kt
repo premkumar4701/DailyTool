@@ -1,10 +1,17 @@
 package io.github.premkumar4701.dailytool.ui
 
+import android.content.ClipData
+import android.content.ClipboardManager
+import android.content.Context
+import android.content.Intent
 import android.content.res.Configuration
 import android.graphics.Bitmap
 import android.graphics.BitmapFactory
+import android.net.Uri
+import android.widget.Toast
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
+import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -40,6 +47,7 @@ import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
+import androidx.compose.material3.RadioButton
 import androidx.compose.material3.Scaffold
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
@@ -47,6 +55,7 @@ import androidx.compose.material3.TextButton
 import androidx.compose.material3.TopAppBar
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.derivedStateOf
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.produceState
@@ -58,6 +67,7 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.input.PasswordVisualTransformation
@@ -102,15 +112,38 @@ fun ChatScreen(
     debugOverflowItems: @Composable ((dismissMenu: () -> Unit) -> Unit)? = null,
 ) {
     val spacing = DailyToolTheme.spacing
+    val context = LocalContext.current
     var composerText by rememberSaveable { mutableStateOf("") }
     var menuExpanded by remember { mutableStateOf(false) }
+    var reportingReplyText by remember { mutableStateOf<String?>(null) }
     val listState = rememberLazyListState()
     val processing = uiState.phase as? StudioPhase.Processing
+    val chatting = uiState.phase as? StudioPhase.Chatting
     val totalItemCount = uiState.timeline.size + if (processing != null) 1 else 0
+    val streamingTailLength = (uiState.timeline.lastOrNull() as? TimelineItem.AssistantMessage)
+        ?.takeIf { it.isStreaming }
+        ?.text
+        ?.length
+        ?: 0
+
+    // Auto-scroll only when the user is already near the bottom of the timeline.
+    val isNearBottom by remember {
+        derivedStateOf {
+            val layoutInfo = listState.layoutInfo
+            val lastVisible = layoutInfo.visibleItemsInfo.lastOrNull()?.index ?: 0
+            layoutInfo.totalItemsCount <= 1 || lastVisible >= layoutInfo.totalItemsCount - 2
+        }
+    }
 
     LaunchedEffect(totalItemCount) {
-        if (totalItemCount > 0) {
+        if (totalItemCount > 0 && (isNearBottom || totalItemCount <= 2)) {
             listState.animateScrollToItem(totalItemCount - 1)
+        }
+    }
+
+    LaunchedEffect(streamingTailLength) {
+        if (streamingTailLength > 0 && totalItemCount > 0 && isNearBottom) {
+            listState.scrollToItem(totalItemCount - 1)
         }
     }
 
@@ -193,8 +226,10 @@ fun ChatScreen(
                 onTextChange = { composerText = it },
                 activeFile = uiState.activeFile,
                 isProcessing = processing != null,
+                isGenerating = chatting != null,
                 onAttachClick = { onEvent(StudioEvent.PickAnyFile) },
                 onRemoveAttachment = { onEvent(StudioEvent.RemoveAttachment) },
+                onStopClick = { onEvent(StudioEvent.StopChat) },
                 onSendClick = {
                     val trimmed = composerText.trim()
                     if (trimmed.isNotEmpty()) {
@@ -231,6 +266,13 @@ fun ChatScreen(
                     TimelineItemRow(
                         item = item,
                         onEvent = onEvent,
+                        onCopyText = { text ->
+                            copyToClipboard(context, "DailyTool reply", text)
+                            Toast.makeText(context, R.string.chat_copied_toast, Toast.LENGTH_SHORT).show()
+                        },
+                        onReportReply = { replyText ->
+                            reportingReplyText = replyText
+                        },
                     )
                 }
                 if (processing != null) {
@@ -347,6 +389,14 @@ fun ChatScreen(
             },
         )
     }
+
+    val reportTarget = reportingReplyText
+    if (reportTarget != null) {
+        ReportReplyDialog(
+            replyText = reportTarget,
+            onDismiss = { reportingReplyText = null },
+        )
+    }
 }
 
 @OptIn(ExperimentalLayoutApi::class)
@@ -411,8 +461,10 @@ private fun ChatComposerBar(
     onTextChange: (String) -> Unit,
     activeFile: ActiveFileInfo?,
     isProcessing: Boolean,
+    isGenerating: Boolean,
     onAttachClick: () -> Unit,
     onRemoveAttachment: () -> Unit,
+    onStopClick: () -> Unit,
     onSendClick: () -> Unit,
 ) {
     val spacing = DailyToolTheme.spacing
@@ -461,16 +513,32 @@ private fun ChatComposerBar(
                     shape = MaterialTheme.shapes.extraLarge,
                     maxLines = 4,
                 )
-                IconButton(
-                    onClick = onSendClick,
-                    enabled = text.isNotBlank() && !isProcessing,
-                    modifier = Modifier.size(spacing.minTouchTarget),
-                    colors = IconButtonDefaults.filledIconButtonColors(),
-                ) {
-                    Icon(
-                        painter = painterResource(R.drawable.ic_chat_send),
-                        contentDescription = stringResource(R.string.chat_send_cd),
-                    )
+                if (isGenerating) {
+                    IconButton(
+                        onClick = onStopClick,
+                        modifier = Modifier.size(spacing.minTouchTarget),
+                        colors = IconButtonDefaults.filledIconButtonColors(
+                            containerColor = MaterialTheme.colorScheme.error,
+                            contentColor = MaterialTheme.colorScheme.onError,
+                        ),
+                    ) {
+                        Icon(
+                            painter = painterResource(R.drawable.ic_chat_stop),
+                            contentDescription = stringResource(R.string.chat_stop_cd),
+                        )
+                    }
+                } else {
+                    IconButton(
+                        onClick = onSendClick,
+                        enabled = text.isNotBlank() && !isProcessing,
+                        modifier = Modifier.size(spacing.minTouchTarget),
+                        colors = IconButtonDefaults.filledIconButtonColors(),
+                    ) {
+                        Icon(
+                            painter = painterResource(R.drawable.ic_chat_send),
+                            contentDescription = stringResource(R.string.chat_send_cd),
+                        )
+                    }
                 }
             }
         }
@@ -562,6 +630,8 @@ private fun AttachmentPreviewChip(
 private fun TimelineItemRow(
     item: TimelineItem,
     onEvent: (StudioEvent) -> Unit,
+    onCopyText: (String) -> Unit,
+    onReportReply: (String) -> Unit,
 ) {
     val spacing = DailyToolTheme.spacing
     when (item) {
@@ -611,14 +681,78 @@ private fun TimelineItemRow(
 
         is TimelineItem.AssistantMessage -> Column(
             modifier = Modifier.fillMaxWidth(),
-            verticalArrangement = Arrangement.spacedBy(spacing.sm),
+            verticalArrangement = Arrangement.spacedBy(spacing.xs),
         ) {
-            Text(
-                text = item.text,
-                style = MaterialTheme.typography.bodyLarge,
-                color = MaterialTheme.colorScheme.onBackground,
-            )
+            if (item.isLoadingModel) {
+                Column(verticalArrangement = Arrangement.spacedBy(spacing.xs)) {
+                    Text(
+                        text = stringResource(R.string.chat_loading_model),
+                        style = MaterialTheme.typography.bodyMedium,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    )
+                    LinearProgressIndicator(modifier = Modifier.fillMaxWidth())
+                }
+            }
+            if (item.text.isNotEmpty() || !item.isLoadingModel) {
+                Text(
+                    text = item.text,
+                    style = MaterialTheme.typography.bodyLarge,
+                    color = MaterialTheme.colorScheme.onBackground,
+                )
+            }
+            if (item.contextShifted) {
+                NoticeBanner(message = stringResource(R.string.chat_context_shifted))
+            }
+            if (item.isContextFull) {
+                WarningBanner(message = stringResource(R.string.chat_context_full))
+            }
             SkillNoticeBanners(item.notices)
+            if (item.isChatReply && !item.isStreaming && item.text.isNotEmpty()) {
+                Text(
+                    text = stringResource(R.string.chat_ai_mistakes_note),
+                    style = MaterialTheme.typography.labelSmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                )
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(spacing.xs),
+                ) {
+                    TextButton(
+                        onClick = { onCopyText(item.text) },
+                        modifier = Modifier.heightIn(min = spacing.minTouchTarget),
+                    ) {
+                        Icon(
+                            painter = painterResource(R.drawable.ic_chat_copy),
+                            contentDescription = null,
+                            modifier = Modifier
+                                .padding(end = spacing.xs)
+                                .size(16.dp),
+                        )
+                        Text(text = stringResource(R.string.chat_copy_label))
+                    }
+                    TextButton(
+                        onClick = { onReportReply(item.text) },
+                        modifier = Modifier.heightIn(min = spacing.minTouchTarget),
+                    ) {
+                        Icon(
+                            painter = painterResource(R.drawable.ic_chat_flag),
+                            contentDescription = null,
+                            modifier = Modifier
+                                .padding(end = spacing.xs)
+                                .size(16.dp),
+                        )
+                        Text(text = stringResource(R.string.chat_report_action))
+                    }
+                    if (item.canContinue) {
+                        OutlinedButton(
+                            onClick = { onEvent(StudioEvent.ContinueChat(item.id)) },
+                            modifier = Modifier.heightIn(min = spacing.minTouchTarget),
+                        ) {
+                            Text(text = stringResource(R.string.chat_continue_label))
+                        }
+                    }
+                }
+            }
         }
 
         is TimelineItem.AttachRequiredCard -> ResultCardShell(
@@ -770,7 +904,7 @@ private fun TimelineItemRow(
             actions = if (item.canRetry) {
                 {
                     OutlinedButton(
-                        onClick = { onEvent(StudioEvent.Retry) },
+                        onClick = { onEvent(item.retryEvent ?: StudioEvent.Retry) },
                         modifier = Modifier.heightIn(min = spacing.minTouchTarget),
                     ) {
                         Text(text = stringResource(R.string.chat_retry))
@@ -792,6 +926,113 @@ private fun TimelineItemRow(
             }
         }
     }
+}
+
+private enum class ReportReason(val labelRes: Int) {
+    OFFENSIVE(R.string.chat_report_reason_offensive),
+    INACCURATE(R.string.chat_report_reason_inaccurate),
+    OTHER(R.string.chat_report_reason_other),
+}
+
+@Composable
+private fun ReportReplyDialog(
+    replyText: String,
+    onDismiss: () -> Unit,
+) {
+    val context = LocalContext.current
+    val spacing = DailyToolTheme.spacing
+    var selectedReason by remember { mutableStateOf(ReportReason.INACCURATE) }
+    var note by remember { mutableStateOf("") }
+    val emailSubject = stringResource(R.string.chat_report_email_subject)
+    val selectedReasonLabel = stringResource(selectedReason.labelRes)
+
+    fun buildReportBody(): String = buildString {
+        appendLine("Reason: $selectedReasonLabel")
+        if (note.isNotBlank()) {
+            appendLine("Note: ${note.trim()}")
+        }
+        appendLine()
+        appendLine("Reported reply:")
+        append(replyText)
+    }
+
+    AlertDialog(
+        onDismissRequest = onDismiss,
+        title = { Text(text = stringResource(R.string.chat_report_title)) },
+        text = {
+            Column(verticalArrangement = Arrangement.spacedBy(spacing.xs)) {
+                Text(
+                    text = stringResource(R.string.chat_report_privacy_note),
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                )
+                ReportReason.entries.forEach { reason ->
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .heightIn(min = spacing.minTouchTarget)
+                            .clickable { selectedReason = reason },
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
+                        RadioButton(
+                            selected = selectedReason == reason,
+                            onClick = { selectedReason = reason },
+                        )
+                        Text(
+                            text = stringResource(reason.labelRes),
+                            style = MaterialTheme.typography.bodyMedium,
+                        )
+                    }
+                }
+                OutlinedTextField(
+                    value = note,
+                    onValueChange = { note = it },
+                    label = { Text(text = stringResource(R.string.chat_report_note_hint)) },
+                    modifier = Modifier.fillMaxWidth(),
+                    maxLines = 3,
+                )
+            }
+        },
+        confirmButton = {
+            Row(horizontalArrangement = Arrangement.spacedBy(spacing.xs)) {
+                TextButton(
+                    onClick = {
+                        val intent = Intent(Intent.ACTION_SENDTO).apply {
+                            data = Uri.parse("mailto:")
+                            putExtra(Intent.EXTRA_SUBJECT, emailSubject)
+                            putExtra(Intent.EXTRA_TEXT, buildReportBody())
+                        }
+                        runCatching { context.startActivity(intent) }
+                            .onFailure {
+                                Toast.makeText(context, R.string.chat_report_no_email, Toast.LENGTH_SHORT).show()
+                            }
+                        onDismiss()
+                    },
+                ) {
+                    Text(text = stringResource(R.string.chat_report_email))
+                }
+                Button(
+                    onClick = {
+                        copyToClipboard(context, "DailyTool report", buildReportBody())
+                        Toast.makeText(context, R.string.chat_report_copied, Toast.LENGTH_SHORT).show()
+                        onDismiss()
+                    },
+                ) {
+                    Text(text = stringResource(R.string.chat_report_copy))
+                }
+            }
+        },
+        dismissButton = {
+            TextButton(onClick = onDismiss) {
+                Text(text = stringResource(R.string.dialog_cancel))
+            }
+        },
+    )
+}
+
+private fun copyToClipboard(context: Context, label: String, text: String) {
+    val clipboard = context.getSystemService(Context.CLIPBOARD_SERVICE) as? ClipboardManager ?: return
+    clipboard.setPrimaryClip(ClipData.newPlainText(label, text))
 }
 
 @Composable

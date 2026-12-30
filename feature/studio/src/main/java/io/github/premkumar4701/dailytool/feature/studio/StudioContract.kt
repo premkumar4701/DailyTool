@@ -88,6 +88,7 @@ data class ClarificationChip(
     val id: String,
     val label: String,
     val commandText: String,
+    val forceChat: Boolean = false,
 )
 
 sealed interface PendingResultPreview {
@@ -155,6 +156,11 @@ sealed interface StudioPhase {
         val cancellable: Boolean = true,
     ) : StudioPhase
 
+    data class Chatting(
+        val messageId: String,
+        val loadingModel: Boolean = false,
+    ) : StudioPhase
+
     data class HasResult(
         val fileInfo: ActiveFileInfo,
         val preview: PendingResultPreview,
@@ -183,6 +189,16 @@ sealed interface TimelineItem {
         override val id: String,
         val text: String,
         val notices: List<SkillNotice> = emptyList(),
+        val isChatReply: Boolean = false,
+        val isStreaming: Boolean = false,
+        val isLoadingModel: Boolean = false,
+        val canContinue: Boolean = false,
+        val contextShifted: Boolean = false,
+        val isContextFull: Boolean = false,
+        val prefillMs: Long? = null,
+        val firstTokenMs: Long? = null,
+        val tokensPerSecond: Float? = null,
+        val generatedTokens: Int? = null,
     ) : TimelineItem
 
     data class AttachRequiredCard(
@@ -255,6 +271,7 @@ sealed interface TimelineItem {
         val recoveryAction: StudioErrorRecovery,
         val canRetry: Boolean = false,
         val alternativeChips: List<ClarificationChip> = emptyList(),
+        val retryEvent: StudioEvent? = null,
     ) : TimelineItem
 }
 
@@ -293,6 +310,12 @@ sealed interface StudioEvent {
     data object RemoveAttachment : StudioEvent
 
     data class SendCommand(val text: String) : StudioEvent
+
+    data class AskAiDirect(val text: String) : StudioEvent
+
+    data object StopChat : StudioEvent
+
+    data class ContinueChat(val messageId: String) : StudioEvent
 
     data class TapChip(val chip: ClarificationChip) : StudioEvent
 

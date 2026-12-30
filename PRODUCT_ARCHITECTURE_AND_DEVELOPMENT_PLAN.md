@@ -9,7 +9,7 @@
 ## 1. Product Overview and Objectives
 
 ### 1.1 Executive Summary
-The **Offline AI Productivity Toolkit** is a privacy-first, 100% on-device Android application that replaces fragmented utility apps and complex toolbars with a conversational interface. Users attach an image or document, express their intent in everyday natural language, and a local Small Language Model (SLM) translates that intent into deterministic operations executed entirely on-device.
+The **Offline AI Productivity Toolkit (DailyTool)** is a privacy-first, 100% on-device Android **chat assistant that can also edit photos and documents**, with **no mode picking**. Users can open the app and immediately chat with an offline assistant (no internet; knowledge may be outdated or wrong), or attach any photo or document (via the single `+` picker or system share sheet) and ask in everyday natural language to edit, search, summarize, or patch it. Deterministic Kotlin routing chooses photo/document skills (never the model), and all processing runs strictly on-device.
 
 ### 1.2 Working Principles
 * **Make it work, then make it good, then make it beautiful.**
@@ -53,6 +53,11 @@ The **Offline AI Productivity Toolkit** is a privacy-first, 100% on-device Andro
   * Play Asset Delivery (`fast-follow` / `on-demand`) unpacks models directly into uncompressed filesystem paths for zero-copy memory mapping (`mmap`).
   * Sideload / SAF import allows importing `.gguf` models on non-Play Store devices (GrapheneOS, AOSP, Fire OS).
   * **Model-Pending Onboarding State:** When models are still downloading or uninitialized, the UI shows a dedicated onboarding screen highlighting capabilities, sample cards, and import controls without crashing or freezing.
+* **FR-08 (General Offline Chat):**
+  * Users can ask general questions directly in the chat screen with no file attached (or ask questions about concepts while a file is attached).
+  * Runs 100% on-device via `LlmChatSession` over the production `LlmEngine` with no internet access; live info queries (news, weather, prices, scores) return a fixed offline message without invoking the model.
+  * Replies may be outdated or wrong; assistant bubbles display an *"AI can make mistakes"* note and provide Copy, Stop (while generating), Continue (when truncated at the token cap), Retry (on errors), and an on-device *"Report this reply"* action (reason + optional note, Copy report / optional user-initiated Send by email; nothing stored remotely).
+  * Chat text is session-only in memory: starting a *New chat* wipes the KV cache and history; nothing is written to disk or logged.
 
 ### 2.2 Non-Functional Requirements (NFR)
 * **NFR-01 (Air-Gapped Privacy):** `android.permission.INTERNET` must **not** exist in `AndroidManifest.xml`.
@@ -99,31 +104,32 @@ The **Offline AI Productivity Toolkit** is a privacy-first, 100% on-device Andro
 
 ## 4. User Journeys and UX Workflows
 
-### 4.1 Unified Adaptive Workspace Layout
-The application uses a unified MVI state pattern powering an **Adaptive Dual-Mode Screen**:
-1. **Pinned Active File Bar (Top):** Shows a compact thumbnail, file name, file size, and quick-action menu (Close Session, Export, Revert to Original).
-2. **Chat-Timeline Stream (Center):** Conversational bubbles displaying user queries, SLM rationale, and interactive **Result Cards**.
-3. **Studio Inspection Sheet (Expandable):** Tapping any result card slides up an expanded full-screen viewer featuring:
+### 4.1 Unified Chat-First Workspace Layout
+The application uses a single unified MVI screen with **no mode picking** — the app is a chat assistant that also edits photos and documents whenever a file is attached (kind is detected automatically from MIME type/extension):
+1. **Top Bar:** App title, compact `"Offline"` privacy badge, light/dark sun/moon toggle (persisted in private preferences), and overflow menu (`New chat`, `Settings` in release).
+2. **Chat-Timeline Stream (Center):** Streaming general chat bubbles (`Stop`, `Copy`, `Continue`, `Report this reply`, *"AI can make mistakes"* note), user prompts, clarification chips (including `"Ask AI"` when a file is attached), and interactive **Result Cards**.
+3. **Composer Bar (Bottom):** Single `+` file attachment picker (photos, PDF, DOCX, TXT, MD), optional compact attachment preview chip (with remove button), text input, and Send/Stop control.
+4. **Studio Inspection Sheet (Expandable, Phase 3C):** Tapping any result card slides up an expanded full-screen viewer featuring:
    * **Image Studio:** Interactive Before/After split slider, zoom/pan canvas, and parameter refinement chips.
    * **Document Studio:** Side-by-side diff viewer with one-tap "Copy Patch" and "Export Clean Document" actions.
 
 ```
 +--------------------------------------------------------+
-| [Thumbnail] contract_draft.pdf (1.2 MB)    [Save] [X]  | <- Pinned Active File Bar
+| DailyTool  [Offline]                     [Moon] [...]  | <- Top Bar
 +--------------------------------------------------------+
-| User: "Find all amounts over $5,000 and summarize."    | <- [PHASE 0 GAP: requires amount_range side table or v1.0 drop]
+| User: "Why is the sky blue?"                           |
+| Assistant: "Sunlight scatters in Earth's atmosphere..."| <- General Offline Chat
+| AI can make mistakes.  [Copy]  [Report this reply]     |
 |                                                        |
-| Assistant: "Found 3 matching clauses. Summary below:"  |
+| [contract_draft.pdf • 1.2 MB]   (optional attachment)  |
+| User: "Summarize this document"                        |
 | +----------------------------------------------------+ |
-| | [Result Card: Smart Patch & Summary]               | |
-| | Clause 4.2: $15,000 (Retainer)                     | |
-| | Clause 9.1: $8,500 (Milestone 2)                   | |
+| | [Result Card: Summary]                             | |
+| | AI-generated summary — verify important facts.     | |
 | | [Tap to View Full Diff]  [Copy All]  [Export PDF]  | | <- Shared MVI State
 | +----------------------------------------------------+ |
-|                                                        |
-| Suggestions: [Export as Markdown] [Summarize Sec 9]    | <- Refinement Chips (48dp)
 +--------------------------------------------------------+
-| [ Type an instruction...                          ] [>]|
+| [+] [ Ask anything, or attach a file...          ] [>] | <- Unified Composer
 +--------------------------------------------------------+
 ```
 
@@ -911,12 +917,15 @@ flowchart TD
 ### Pending Device Checks (Carry-Forward to Phase 3/4)
 * [ ] Run `RegressionPhotosInstrumentedTest` on a connected device with `spike3_originals/` pushed (4 regression photos through passport, resize/compress, and garment recolor; checks dimensions, KB budget, and input SHA-256 immutability).
 * [ ] Manual Airplane Mode ON privacy demo (`airplane_mode_on=1`) before launch.
+* [ ] **Launch checklist — Play AI-Generated Content policy (in-app report/flag):** Confirm with Google Play policy review whether the local *"Report this reply"* dialog (reason: offensive / inaccurate / other, optional note, Copy report + optional user-initiated Send by email, nothing stored remotely) satisfies the in-app flagging requirement for an offline/no-internet app.
+* [ ] **Launch checklist — Model-needed-for-chat onboarding:** Verify first-run UX clearly explains that general chat and summarization require the offline AI model (`ModelSetupCard` / Setup screen) while photo edits and document search work immediately.
+* [ ] **Launch checklist — Privacy statement ("chat is not stored"):** Include *"Chat is not stored"* (session-only in RAM; cleared on *New chat* or app close; zero disk writes, zero prompt/reply logging, no internet permission) in the in-app Privacy section, Play Store listing, and Data Safety form.
 * [ ] Verify Devanagari/Tamil PDF font rendering and missing-glyph fallback warning on a second Android device (different OEM font set).
 * [ ] Optional real-world PDF samples: invoice with multi-column table, scanned-page PDF, fillable/acroform PDF.
 * [ ] Phase 4: Release build 16 KB runtime check on a 16 KB-page device/emulator and Memory Profiler peak RAM ≤ `1.7 GB`.
 
 ### Phase 3: Adaptive UI & Session Management (Weeks 9–11)
-* **Phase 3A Foundation — Chat-first Revision (`feat/phase3a-foundation`, awaiting user confirmation before merge):**
+* **Phase 3A Foundation — Chat-first Revision (`master`, tagged `phase3a-done`):**
   * [x] **`:core:designsystem`:** Material 3 theme (light/dark, optional dynamic color default off, typography, shapes, spacing tokens, semantic warning/notice/privacy colors, `WindowCompat` system-bar icon contrast sync), 7 shared components (`PrivacyBadge` with full + compact `"Offline"` variants, `ActionChipRow`, `ResultCardShell`, `WarningBanner`, `NoticeBanner`, `ProgressCard`, `EmptyState`) with English string resources & light/dark `@Preview`s, and debug/staging-only `ComponentGalleryScreen` (`src/debug/`).
   * [x] **`:feature:studio`:** Headless MVI `StudioViewModel` (`StudioPhase`: `NoFile`, `Staging`, `Ready`, `Processing`, `HasResult`, `Error`; MIME/extension auto-detection `resolveSessionFileKind`; command-first `AttachRequiredCard` + auto-run on attach; live-updating in-chat `ModelSetupCard`; single-file replacement `"Start a new chat?"` guard; user bubble attachment metadata; dedicated orchestration `Mutex` separate from engine `sharedInferenceMutex`; `SessionCacheManager`, `DocumentIngestor`, `SkillPreRouter`, `createSkillDispatcher`, `ModelRepository`, `PatchSession`, and `DocumentExporter`/`PlatformPdfExporter` ports & Android adapters; process-death restore; password PDF prompt; large-area fill confirmation). All **11/11** headless `StudioViewModelTest` unit tests PASS.
   * [x] **Chat-first App shell (replaced `HomeScreen`, deleted):** Single `MainActivity` (`singleTop`, `enableEdgeToEdge()`, `android:enableOnBackInvokedCallback="true"`) opening directly on `ChatScreen` (compact `"Offline"` `PrivacyBadge` in top bar, overflow menu with `New chat` / `Settings` + debug-only Spike Lab / Component gallery / theme toggle, empty state with 5 example chips, composer with `+` SAF picker / attachment preview chip / send, `LazyColumn` timeline with generic result cards and progress card with Cancel). `Settings` placeholder lists AI model (opens Setup placeholder), Privacy, and Open-source licenses. External `ACTION_SEND` and `content://` `ACTION_VIEW` intent filters preload shared images, PDF, DOCX, TXT, and MD files with zero new permissions.
@@ -925,7 +934,20 @@ flowchart TD
     * Empty state renders cleanly with `"Offline"` badge and 5 example chips; tapping a chip fills composer; sending without attachment shows `AttachRequiredCard` + **Attach file** button.
     * Real-device bug caught & fixed: `StudioViewModel` had been passed `sharedInferenceMutex` (locked internally by `LiteRtImageSegmenter` / `LlamaCppEngine`), causing a non-reentrant `Mutex` deadlock. Split out `studioOperationMutex` in `MainActivity`.
     * Re-verified live after fix: attached `output_edited.jpg` (`159 KB`), sent `"make a US visa photo"` → completed in **`792 ms`** showing generic `Photo result` card with amber warning (`"No face found; fell back to centered crop."`); light ↔ dark mode renders cleanly with crisp white status icons; shared photo from Google Photos via `ACTION_SEND` preloaded cleanly (`"Photo attached: Large size.jpg. What would you like to do?"`, `1.3 MB` preview chip); zero crashes (`mobile_list_crashes` = `[]`).
-* [ ] **Phase 3B+ — Workspace, Setup, Settings & Inspection Screens (not started):**
+  * [x] **Phase 3A UI polish (merged as `phase3a-done`):** `Icons.AutoMirrored.Filled.ArrowBack` with content description on Settings, Setup, and Component gallery; sun/moon theme toggle button in Chat top bar persisted in app-private `SharedPreferences` (`ThemeMode`: `SYSTEM` default / `LIGHT` / `DARK`); Settings segmented Theme selector; debug-only theme toggle removed from overflow menu so release overflow has only `New chat` and `Settings`. Verified on Redmi R8 staging (`app-staging.apk`, dark/light + persistence across relaunch, zero crashes).
+* **Phase 3B — General Offline Chat (`feat/phase3b-chat`, awaiting user confirmation before merge):**
+  * [x] **`LlmChatSession` & native KV/template/sampling:** Uses embedded GGUF chat template (`common_chat_templates_init`), sampling `temp=0.7`, `top_p=0.9`, `top_k=40`, `repeat_penalty=1.1`, `n_ctx=2048`, max `400` tokens with `Continue` when truncated. System prompt (`<150` tokens) includes device date/time, offline/no-live-info/may-be-wrong/language/no-file-edits rules. Preserves KV cache across turns; tracks turn spans and evicts oldest complete turn(s) via `llama_memory_seq_rm` + `llama_memory_seq_add` (falling back to *"This chat is getting long - start a new one"* if shift is unavailable).
+  * [x] **Deterministic routing (model never chooses tools):** Matched skill -> unchanged; `Unsupported(web_or_live_info)` -> fixed offline message without calling the model; no-match with no file -> chat; no-match with file + question (`?`, `what/why/how/who/explain/tell me`, `kya/kaise/kyun/batao`, Devanagari equivalents) -> chat; no-match with file + vague -> file chips plus **`Ask AI`** chip. Chat never runs a skill.
+  * [x] **UI, Memory, Privacy & Report:** Streaming plain-text bubble (auto-scroll when near bottom), `Stop` button while generating, `Copy`, *"AI can make mistakes"* note, *"Loading AI model - the first reply takes a few seconds"*, `ModelSetupCard` when model missing, `Retry` on errors, `Continue` when truncated. Lazy load on first chat message, kept loaded while active in foreground, unloaded after 5 min in background, `prepareForHighResImage` called before image skills. All prompt/reply/token-text logs removed from `ai_chat.cpp`; `New chat` resets KV cache and history; zero disk persistence. *"Report this reply"* dialog (Offensive / Inaccurate / Other + note, Copy report + optional `mailto:` Send by email, nothing stored remotely).
+  * [x] **Unit tests & checks:** `:engine:llm:testDebugUnitTest`, `:domain:skills:testDebugUnitTest`, `:feature:studio:testDebugUnitTest`, `:app:testDebugUnitTest`, `:app:compileReleaseKotlin`, `:app:assembleStaging` (R8), `verifyStagingNoInternetPermission`, `verifyStagingNoAllowBackup`, and `verifyStaging16KbAlignment` all PASS.
+  * [x] **Redmi Note 10 Lite (`cb4380a0`) R8 staging results:**
+    * `"what's the weather"` -> fixed offline message, **0** LLM calls.
+    * 8-turn chat (KV cache kept, no re-prefill): `turn=1` `prefill=1484ms` `ttft=1654ms` `9.64 tok/s` `ctx=141/2048`; `turn=2` `1033ms` `1157ms` `9.20 tok/s` `173`; `turn=3` `1064ms` `1185ms` `8.91 tok/s` `207`; `turn=4` `1006ms` `1123ms` `9.30 tok/s` `236`; `turn=5` `870ms` `986ms` `9.05 tok/s` `263`; `turn=6` `832ms` `968ms` `7.85 tok/s` `304`; `turn=7` `865ms` `1006ms` `8.11 tok/s` `331`; `turn=8` `1257ms` `1383ms` `8.17 tok/s` `374` (correctly recalled Japan from turn 1!). Peak `VmHWM` **`1,198.4 MiB` (`1,227,148 kB`)**, `RssAnon` `~162–187 MiB`.
+    * `New chat` reset KV cache cleanly (`turn=1` back to `ctx=254/2048`); 20-country list stopped mid-stream cleanly (`genTokens=114`, `8.54 tok/s`, `stop=STOPPED`).
+    * Privacy log check: **0** prompt/reply content lines in app PID logs.
+    * Image/doc regression: `"make a US visa photo"` (no file) -> `AttachRequiredCard`; attaching 12 MP `output_edited.jpg` unloaded LLM (`VmRSS` `1,200 → 285 MiB`) and auto-ran US visa photo in `942 ms`; `sample-simple.docx` vague `"hmm hello"` showed chips + `Ask AI`; `"search for test"` returned `Search results`. Zero crashes.
+    * Honest quality/backlog observations (no tuning in 3B): `"What is 17 * 24?"` answered `384` (wrong; expected `408`); `"namaste, chai kaise banate hain?"` answered `"Namaste! The tea is served. How are you today?"` (wrong language & ignored question); `"printing press"` matched `"dress"` (`skill_recolor_garment`) via `TextNormalizer` edit-distance-1 typo tolerance; 20-country list claimed Tokyo is the #2 financial center; Markdown `**` renders literally; minor auto-scroll lag on rapid multi-turn growth.
+* [ ] **Phase 3C+ — Workspace, Setup, Settings & Inspection Screens (not started):**
   * [ ] **Screen 1 — `ModelPendingScreen`:** Download progress (`PadModelDeliveryManager`), sample capability cards, SAF `.gguf` import button (`SafModelImporter`); image tools stay usable while `:ai_model_pack` is downloading/missing.
   * [ ] **Screen 2 — Main Studio Workspace:** `PinnedFileHeader` (thumbnail, file kind/stats, action menu, non-destructive save/export), `ChatTimeline` (user prompts, assistant rationale, action chips, `ResultCard`s with 48dp a11y targets & TalkBack labels), progress/cancel bar for `> ~5 s` tasks (summary, OCR, large ingest), and `CommandComposer` (text input + Attach Photo/Document/Camera-OCR).
   * [ ] **Screen 3 — Expandable `StudioInspectionSheet`:** Before/After split comparison slider for images (plus tap/drag blemish box selection and `LARGE_AREA` confirmation prompt), side-by-side/word-diff view for documents (`Accept`, `Copy`, `Undo`, `Redo`, `Export .md / .txt / .pdf` via SAF), and explicit labels (`OCR text, verify important numbers`, `AI-generated summary of <range>, verify important facts`, edited-copy notice).

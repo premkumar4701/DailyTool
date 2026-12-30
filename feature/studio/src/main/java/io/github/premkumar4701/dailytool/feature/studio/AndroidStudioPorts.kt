@@ -193,6 +193,18 @@ class AndroidStudioSkillDispatchPort(
     ): StudioDispatchOutcome {
         val file = File(filePath)
         val isImage = activeFile.fileKind == SessionFileKind.IMAGE
+        if (isImage) {
+            val bounds = BitmapFactory.Options().apply { inJustDecodeBounds = true }
+            BitmapFactory.decodeFile(filePath, bounds)
+            val pixelCount = if (bounds.outWidth > 0 && bounds.outHeight > 0) {
+                bounds.outWidth.toLong() * bounds.outHeight.toLong()
+            } else {
+                0L
+            }
+            if (pixelCount > 0L) {
+                llmEngine.prepareForHighResImage(pixelCount)
+            }
+        }
         val searchStore = if (!isImage) ingestPort.getOrOpenStore(activeFile.sessionId) else null
         val summarySkill = DocumentSummarySkill(
             llmEngine = llmEngine,

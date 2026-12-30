@@ -2,6 +2,7 @@ package io.github.premkumar4701.dailytool.feature.studio
 
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
+import com.arm.aichat.ContextFullException
 import io.github.premkumar4701.dailytool.core.modeldelivery.model.ModelState
 import io.github.premkumar4701.dailytool.core.storage.session.SaveResult
 import io.github.premkumar4701.dailytool.core.storage.session.SessionFileKind
@@ -12,9 +13,13 @@ import io.github.premkumar4701.dailytool.domain.skills.PatchSession
 import io.github.premkumar4701.dailytool.domain.skills.registry.SkillRegistry
 import io.github.premkumar4701.dailytool.domain.skills.registry.dispatch.SkillNotice
 import io.github.premkumar4701.dailytool.domain.skills.registry.model.FileKind
+import io.github.premkumar4701.dailytool.domain.skills.registry.router.ChatQuestionDetector
 import io.github.premkumar4701.dailytool.domain.skills.registry.router.RoutingResult
 import io.github.premkumar4701.dailytool.domain.skills.registry.router.SkillPreRouter
 import io.github.premkumar4701.dailytool.engine.document.ingest.DocumentIngestResult
+import io.github.premkumar4701.dailytool.engine.llm.ChatSession
+import io.github.premkumar4701.dailytool.engine.llm.ChatStopReason
+import io.github.premkumar4701.dailytool.engine.llm.LlmChatSession
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineDispatcher
 import kotlinx.coroutines.CoroutineScope
@@ -54,6 +59,7 @@ class StudioViewModel(
     private val ioDispatcher: CoroutineDispatcher = Dispatchers.IO,
     externalScope: CoroutineScope? = null,
     private val largeAreaSideFraction: Float = LARGE_AREA_SIDE_FRACTION,
+    private val chatSession: ChatSession? = null,
 ) : ViewModel() {
 
     private val scope: CoroutineScope = externalScope ?: viewModelScope
@@ -61,6 +67,7 @@ class StudioViewModel(
     private val nextId = AtomicInteger(1)
     private val cancelFlag = AtomicBoolean(false)
     private var activeJob: Job? = null
+    private var activeChatJob: Job? = null
     private var currentSnapshot: SessionSnapshot? = null
     private var patchSession: PatchSession? = null
     private var lastIngestUri: String? = null
@@ -106,6 +113,8 @@ class StudioViewModel(
     internal fun cancelObservers() {
         modelObserverJob.cancel()
         activeJob?.cancel()
+        activeChatJob?.cancel()
+        chatSession?.stop()
     }
 
     fun onEvent(event: StudioEvent) {
@@ -138,7 +147,13 @@ class StudioViewModel(
             }
             StudioEvent.RemoveAttachment -> handleCloseSession(forceDiscard = false)
             is StudioEvent.SendCommand -> handleSendCommand(event.text)
-            is StudioEvent.TapChip -> handleSendCommand(event.chip.commandText)
+            is StudioEvent.AskAiDirect -> handleSendCommand(event.text, forceChat = true)
+            StudioEvent.StopChat -> handleStopChat()
+            is StudioEvent.ContinueChat -> handleContinueChat(event.messageId)
+            is StudioEvent.TapChip -> handleSendCommand(
+                rawText = event.chip.commandText,
+                forceChat = event.chip.forceChat,
+            )
             StudioEvent.Accept -> handleAccept()
             StudioEvent.Undo -> handleUndo()
             StudioEvent.Redo -> handleRedo()
@@ -489,86 +504,116 @@ class StudioViewModel(
         }
     }
 
-    private fun handleSendCommand(rawText: String, appendUserBubble: Boolean = true) {
+    private fun handleSendCommand(
+        rawText: String,
+        appendUserBubble: Boolean = true,
+        forceChat: Boolean = false,
+    ) {
         val text = rawText.trim()
         if (text.isEmpty()) return
         val info = _uiState.value.activeFile
-        if (info == null) {
-            if (appendUserBubble) {
-                appendTimeline(TimelineItem.UserMessage(id = newId("user"), text = text))
-            }
-            pendingCommandAfterAttach = text
-            appendTimeline(
-                TimelineItem.AttachRequiredCard(
-                    id = newId("attach"),
-                    message = "Attach a photo or document first, and I'll run this right away.",
-                    pendingCommand = text,
-                )
-            )
-            return
-        }
 
         if (appendUserBubble) {
             appendTimeline(
                 TimelineItem.UserMessage(
                     id = newId("user"),
                     text = text,
-                    attachmentName = info.displayName,
-                    attachmentKind = info.fileKind,
-                    attachmentSizeBytes = info.sizeBytes,
+                    attachmentName = info?.displayName,
+                    attachmentKind = info?.fileKind,
+                    attachmentSizeBytes = info?.sizeBytes,
                 )
             )
         }
 
-        val fileKind = if (info.fileKind == SessionFileKind.IMAGE) FileKind.IMAGE else FileKind.DOCUMENT
+        // Chat never runs a skill: explicit "Ask AI" chip bypasses skill routing directly.
+        if (forceChat) {
+            launchGeneralChat(text)
+            return
+        }
+
+        val fileKind = when (info?.fileKind) {
+            SessionFileKind.IMAGE -> FileKind.IMAGE
+            SessionFileKind.DOCUMENT -> FileKind.DOCUMENT
+            SessionFileKind.OTHER, null -> FileKind.UNKNOWN
+        }
         when (val routing = SkillPreRouter.route(text, fileKind)) {
-            is RoutingResult.NeedClarification -> {
-                val chips = routing.options.mapIndexed { idx, opt ->
-                    ClarificationChip(
-                        id = "chip_${idx}_${opt.hashCode()}",
-                        label = opt,
-                        commandText = opt,
-                    )
-                }
-                appendTimeline(
-                    TimelineItem.ClarificationCard(
-                        id = newId("clarify"),
-                        question = routing.question,
-                        chips = chips,
-                    )
-                )
-                _uiState.update { it.copy(phase = StudioPhase.Ready(info)) }
-            }
             is RoutingResult.Unsupported -> {
-                val alternatives = if (routing.alternatives.isNotEmpty()) {
-                    routing.alternatives.mapIndexed { idx, alt ->
-                        ClarificationChip("alt_${idx}_${alt.hashCode()}", alt, alt)
-                    }
-                } else {
-                    defaultAlternativesFor(info.fileKind)
-                }
-                appendTimeline(
-                    TimelineItem.UnsupportedCard(
-                        id = newId("unsupported"),
-                        query = text,
-                        reason = routing.capability.userMessage,
-                        alternatives = alternatives,
+                if (routing.capability.id == UNSUPPORTED_WEB_OR_LIVE_ID) {
+                    // Fixed offline message; the model is NEVER called for live web info.
+                    appendTimeline(
+                        TimelineItem.AssistantMessage(
+                            id = newId("msg"),
+                            text = OFFLINE_LIVE_INFO_MESSAGE,
+                            isChatReply = false,
+                        )
                     )
-                )
-                _uiState.update { it.copy(phase = StudioPhase.Ready(info)) }
+                    _uiState.update { it.copy(phase = idlePhase(info)) }
+                } else {
+                    val alternatives = if (routing.alternatives.isNotEmpty()) {
+                        routing.alternatives.mapIndexed { idx, alt ->
+                            ClarificationChip("alt_${idx}_${alt.hashCode()}", alt, alt)
+                        }
+                    } else if (info != null) {
+                        defaultAlternativesFor(info.fileKind)
+                    } else {
+                        emptyList()
+                    }
+                    appendTimeline(
+                        TimelineItem.UnsupportedCard(
+                            id = newId("unsupported"),
+                            query = text,
+                            reason = routing.capability.userMessage,
+                            alternatives = alternatives,
+                        )
+                    )
+                    _uiState.update { it.copy(phase = idlePhase(info)) }
+                }
             }
             is RoutingResult.NoConfidentMatch -> {
-                val alternatives = defaultAlternativesFor(info.fileKind)
-                appendTimeline(
-                    TimelineItem.ClarificationCard(
-                        id = newId("clarify"),
-                        question = routing.reason,
-                        chips = alternatives,
+                routeUnmatchedPrompt(text = text, info = info, fallbackQuestion = routing.reason)
+            }
+            is RoutingResult.NeedClarification -> {
+                if (routing.isNoMatchFallback) {
+                    routeUnmatchedPrompt(text = text, info = info, fallbackQuestion = routing.question)
+                } else if (info == null && routing.skillId != null) {
+                    pendingCommandAfterAttach = text
+                    appendTimeline(
+                        TimelineItem.AttachRequiredCard(
+                            id = newId("attach"),
+                            message = ATTACH_REQUIRED_MESSAGE,
+                            pendingCommand = text,
+                        )
                     )
-                )
-                _uiState.update { it.copy(phase = StudioPhase.Ready(info)) }
+                } else {
+                    val chips = routing.options.mapIndexed { idx, opt ->
+                        ClarificationChip(
+                            id = "chip_${idx}_${opt.hashCode()}",
+                            label = opt,
+                            commandText = opt,
+                        )
+                    }
+                    appendTimeline(
+                        TimelineItem.ClarificationCard(
+                            id = newId("clarify"),
+                            question = routing.question,
+                            chips = chips,
+                        )
+                    )
+                    _uiState.update { it.copy(phase = idlePhase(info)) }
+                }
             }
             is RoutingResult.Dispatch -> {
+                if (info == null) {
+                    pendingCommandAfterAttach = text
+                    appendTimeline(
+                        TimelineItem.AttachRequiredCard(
+                            id = newId("attach"),
+                            message = ATTACH_REQUIRED_MESSAGE,
+                            pendingCommand = text,
+                        )
+                    )
+                    return
+                }
                 // Pre-flight 1: summarize requires the local LLM model to be Ready.
                 // Show an in-chat ModelSetupCard instead of blocking the session or opening Setup.
                 if (routing.skillId == SkillRegistry.ID_SUMMARIZE_DOCUMENT &&
@@ -610,6 +655,295 @@ class StudioViewModel(
             }
         }
     }
+
+    private fun routeUnmatchedPrompt(
+        text: String,
+        info: ActiveFileInfo?,
+        fallbackQuestion: String,
+    ) {
+        if (info == null) {
+            launchGeneralChat(text)
+            return
+        }
+        if (ChatQuestionDetector.looksLikeQuestion(text)) {
+            launchGeneralChat(text)
+            return
+        }
+        val askAiChip = ClarificationChip(
+            id = "ask_ai_${text.hashCode()}",
+            label = ASK_AI_CHIP_LABEL,
+            commandText = text,
+            forceChat = true,
+        )
+        appendTimeline(
+            TimelineItem.ClarificationCard(
+                id = newId("clarify"),
+                question = fallbackQuestion,
+                chips = defaultAlternativesFor(info.fileKind) + askAiChip,
+            )
+        )
+        _uiState.update { it.copy(phase = StudioPhase.Ready(info)) }
+    }
+
+    private fun launchGeneralChat(userText: String) {
+        val session = chatSession
+        val info = _uiState.value.activeFile
+        if (session == null) {
+            appendTimeline(
+                TimelineItem.AssistantMessage(
+                    id = newId("msg"),
+                    text = "Offline chat is not available right now.",
+                )
+            )
+            _uiState.update { it.copy(phase = idlePhase(info)) }
+            return
+        }
+
+        val currentModelState = _uiState.value.modelState
+        if (currentModelState !is ModelState.Ready) {
+            _uiState.update {
+                it.copy(
+                    pendingModelSetupPrompt = true,
+                    phase = idlePhase(info),
+                )
+            }
+            appendTimeline(
+                TimelineItem.ModelSetupCard(
+                    id = newId("model_setup"),
+                    modelState = currentModelState,
+                    message = chatModelStatusMessage(currentModelState),
+                    canImport = currentModelState !is ModelState.Importing &&
+                        currentModelState !is ModelState.Verifying,
+                )
+            )
+            return
+        }
+
+        activeChatJob?.cancel()
+        val messageId = newId("chat")
+        val needsModelLoad = !session.isModelLoaded
+        appendTimeline(
+            TimelineItem.AssistantMessage(
+                id = messageId,
+                text = "",
+                isChatReply = true,
+                isStreaming = true,
+                isLoadingModel = needsModelLoad,
+            )
+        )
+        _uiState.update {
+            it.copy(phase = StudioPhase.Chatting(messageId = messageId, loadingModel = needsModelLoad))
+        }
+
+        activeChatJob = scope.launch(ioDispatcher) {
+            val buffer = StringBuilder()
+            try {
+                session.send(userText).collect { chunk ->
+                    buffer.append(chunk)
+                    val currentText = buffer.toString()
+                    _uiState.update { state ->
+                        val updatedPhase = if (state.phase is StudioPhase.Chatting && state.phase.loadingModel) {
+                            state.phase.copy(loadingModel = false)
+                        } else {
+                            state.phase
+                        }
+                        state.copy(
+                            phase = updatedPhase,
+                            timeline = updateAssistantMessage(state.timeline, messageId) { msg ->
+                                msg.copy(text = currentText, isLoadingModel = false, isStreaming = true)
+                            },
+                        )
+                    }
+                }
+                val stats = session.lastTurnStats.value
+                val truncated = stats?.stopReason == ChatStopReason.MAX_TOKENS
+                _uiState.update { state ->
+                    state.copy(
+                        phase = idlePhase(state.activeFile),
+                        timeline = updateAssistantMessage(state.timeline, messageId) { msg ->
+                            msg.copy(
+                                text = buffer.toString(),
+                                isStreaming = false,
+                                isLoadingModel = false,
+                                canContinue = truncated,
+                                contextShifted = stats?.contextShifted == true,
+                                prefillMs = stats?.prefillMs,
+                                firstTokenMs = stats?.firstTokenMs,
+                                tokensPerSecond = stats?.tokensPerSecond,
+                                generatedTokens = stats?.generatedTokens,
+                            )
+                        },
+                    )
+                }
+            } catch (_: ContextFullException) {
+                _uiState.update { state ->
+                    state.copy(
+                        phase = idlePhase(state.activeFile),
+                        timeline = updateAssistantMessage(state.timeline, messageId) { msg ->
+                            msg.copy(
+                                text = buffer.toString().ifBlank { LlmChatSession.CONTEXT_FULL_MESSAGE },
+                                isStreaming = false,
+                                isLoadingModel = false,
+                                canContinue = false,
+                                isContextFull = true,
+                            )
+                        },
+                    )
+                }
+            } catch (_: CancellationException) {
+                val stats = session.lastTurnStats.value
+                _uiState.update { state ->
+                    state.copy(
+                        phase = idlePhase(state.activeFile),
+                        timeline = updateAssistantMessage(state.timeline, messageId) { msg ->
+                            msg.copy(
+                                text = buffer.toString(),
+                                isStreaming = false,
+                                isLoadingModel = false,
+                                canContinue = false,
+                                prefillMs = stats?.prefillMs,
+                                firstTokenMs = stats?.firstTokenMs,
+                                tokensPerSecond = stats?.tokensPerSecond,
+                                generatedTokens = stats?.generatedTokens,
+                            )
+                        },
+                    )
+                }
+            } catch (t: Throwable) {
+                _uiState.update { state ->
+                    val filteredTimeline = if (buffer.isEmpty()) {
+                        state.timeline.filterNot { it.id == messageId }
+                    } else {
+                        updateAssistantMessage(state.timeline, messageId) { msg ->
+                            msg.copy(isStreaming = false, isLoadingModel = false)
+                        }
+                    }
+                    state.copy(
+                        phase = StudioPhase.Error(
+                            fileInfo = state.activeFile,
+                            message = t.message ?: "Could not generate a reply.",
+                            recoveryAction = StudioErrorRecovery.RETRY,
+                            retryEvent = StudioEvent.AskAiDirect(userText),
+                        ),
+                        timeline = filteredTimeline + TimelineItem.ErrorCard(
+                            id = newId("err"),
+                            message = t.message ?: "Could not generate a reply.",
+                            recoveryAction = StudioErrorRecovery.RETRY,
+                            canRetry = true,
+                            retryEvent = StudioEvent.AskAiDirect(userText),
+                        ),
+                    )
+                }
+            } finally {
+                activeChatJob = null
+            }
+        }
+    }
+
+    private fun handleContinueChat(messageId: String) {
+        val session = chatSession ?: return
+        val existing = _uiState.value.timeline
+            .filterIsInstance<TimelineItem.AssistantMessage>()
+            .firstOrNull { it.id == messageId } ?: return
+        if (!session.canContinue) return
+
+        activeChatJob?.cancel()
+        val buffer = StringBuilder(existing.text)
+        _uiState.update { state ->
+            state.copy(
+                phase = StudioPhase.Chatting(messageId = messageId, loadingModel = false),
+                timeline = updateAssistantMessage(state.timeline, messageId) { msg ->
+                    msg.copy(isStreaming = true, canContinue = false)
+                },
+            )
+        }
+
+        activeChatJob = scope.launch(ioDispatcher) {
+            try {
+                session.continueGeneration().collect { chunk ->
+                    buffer.append(chunk)
+                    val currentText = buffer.toString()
+                    _uiState.update { state ->
+                        state.copy(
+                            timeline = updateAssistantMessage(state.timeline, messageId) { msg ->
+                                msg.copy(text = currentText, isStreaming = true)
+                            },
+                        )
+                    }
+                }
+                val stats = session.lastTurnStats.value
+                val truncated = stats?.stopReason == ChatStopReason.MAX_TOKENS
+                _uiState.update { state ->
+                    state.copy(
+                        phase = idlePhase(state.activeFile),
+                        timeline = updateAssistantMessage(state.timeline, messageId) { msg ->
+                            msg.copy(
+                                text = buffer.toString(),
+                                isStreaming = false,
+                                canContinue = truncated,
+                                contextShifted = msg.contextShifted || stats?.contextShifted == true,
+                                prefillMs = stats?.prefillMs,
+                                firstTokenMs = stats?.firstTokenMs,
+                                tokensPerSecond = stats?.tokensPerSecond,
+                                generatedTokens = (msg.generatedTokens ?: 0) + (stats?.generatedTokens ?: 0),
+                            )
+                        },
+                    )
+                }
+            } catch (_: ContextFullException) {
+                _uiState.update { state ->
+                    state.copy(
+                        phase = idlePhase(state.activeFile),
+                        timeline = updateAssistantMessage(state.timeline, messageId) { msg ->
+                            msg.copy(isStreaming = false, canContinue = false, isContextFull = true)
+                        },
+                    )
+                }
+            } catch (_: CancellationException) {
+                _uiState.update { state ->
+                    state.copy(
+                        phase = idlePhase(state.activeFile),
+                        timeline = updateAssistantMessage(state.timeline, messageId) { msg ->
+                            msg.copy(isStreaming = false, canContinue = false)
+                        },
+                    )
+                }
+            } catch (t: Throwable) {
+                _uiState.update { state ->
+                    state.copy(
+                        phase = idlePhase(state.activeFile),
+                        timeline = updateAssistantMessage(state.timeline, messageId) { msg ->
+                            msg.copy(isStreaming = false, canContinue = false)
+                        } + TimelineItem.ErrorCard(
+                            id = newId("err"),
+                            message = t.message ?: "Could not continue reply.",
+                            recoveryAction = StudioErrorRecovery.NONE,
+                            canRetry = false,
+                        ),
+                    )
+                }
+            } finally {
+                activeChatJob = null
+            }
+        }
+    }
+
+    private fun handleStopChat() {
+        chatSession?.stop()
+        activeChatJob?.cancel()
+        activeChatJob = null
+    }
+
+    private fun updateAssistantMessage(
+        items: List<TimelineItem>,
+        messageId: String,
+        transform: (TimelineItem.AssistantMessage) -> TimelineItem.AssistantMessage,
+    ): List<TimelineItem> = items.map { item ->
+        if (item is TimelineItem.AssistantMessage && item.id == messageId) transform(item) else item
+    }
+
+    private fun idlePhase(info: ActiveFileInfo?): StudioPhase =
+        if (info != null) StudioPhase.Ready(info) else StudioPhase.NoFile
 
     private fun handleConfirmLargeFill() {
         val pending = _uiState.value.pendingLargeFillConfirmation ?: return
@@ -993,6 +1327,9 @@ class StudioViewModel(
         cancelFlag.set(true)
         activeJob?.cancel()
         activeJob = null
+        chatSession?.stop()
+        activeChatJob?.cancel()
+        activeChatJob = null
         val sessionId = currentSnapshot?.sessionId
         if (sessionId != null) {
             patchSession?.clear()
@@ -1003,6 +1340,11 @@ class StudioViewModel(
         patchSession = null
         if (clearTimeline) {
             pendingCommandAfterAttach = null
+            chatSession?.let { session ->
+                scope.launch(ioDispatcher) {
+                    runCatching { session.reset() }
+                }
+            }
         }
         _uiState.update { current ->
             if (clearTimeline) {
@@ -1025,6 +1367,16 @@ class StudioViewModel(
     private fun modelStatusMessage(state: ModelState): String = when (state) {
         is ModelState.Ready -> "AI model is ready. You can ask to summarize again."
         ModelState.NotInstalled -> "Summarizing needs the offline AI model. You can import a GGUF file or keep using search and photo edits."
+        is ModelState.Downloading -> "Downloading AI model (${(state.progress * 100).toInt()}%)…"
+        is ModelState.AwaitingUserConfirmation -> state.message
+        is ModelState.Importing -> "Importing AI model (${(state.progress * 100).toInt()}%)…"
+        is ModelState.Verifying -> state.message
+        is ModelState.Error -> "AI model unavailable: ${state.message}"
+    }
+
+    private fun chatModelStatusMessage(state: ModelState): String = when (state) {
+        is ModelState.Ready -> "AI model is ready. You can ask your question again."
+        ModelState.NotInstalled -> "General chat needs the offline AI model. Download or import a GGUF file to chat — photo edits and document search still work right away."
         is ModelState.Downloading -> "Downloading AI model (${(state.progress * 100).toInt()}%)…"
         is ModelState.AwaitingUserConfirmation -> state.message
         is ModelState.Importing -> "Importing AI model (${(state.progress * 100).toInt()}%)…"
@@ -1203,5 +1555,10 @@ class StudioViewModel(
     companion object {
         const val INTERNAL_INGEST_ID = "internal_document_ingest"
         const val LARGE_AREA_SIDE_FRACTION = 0.15f
+        const val UNSUPPORTED_WEB_OR_LIVE_ID = "web_or_live_info"
+        const val ASK_AI_CHIP_LABEL = "Ask AI"
+        const val ATTACH_REQUIRED_MESSAGE = "Attach a photo or document first, and I'll run this right away."
+        const val OFFLINE_LIVE_INFO_MESSAGE =
+            "I run fully offline with no internet access, so I can't check live information like weather, news, prices, or scores."
     }
 }

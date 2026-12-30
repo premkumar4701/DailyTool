@@ -268,7 +268,11 @@ object SkillPreRouter {
         minClassifierConfidence: Float
     ): RoutingResult {
         if (intentClassifier == null) {
-            return chipClarification(fileType, "I'm not sure which action you want. Choose an option:")
+            return chipClarification(
+                fileType = fileType,
+                question = "I'm not sure which action you want. Choose an option:",
+                isNoMatchFallback = true
+            )
         }
 
         val prediction = intentClassifier.classify(normalizedText)
@@ -305,12 +309,17 @@ object SkillPreRouter {
         )
     }
 
-    private fun chipClarification(fileType: FileKind, question: String): RoutingResult.NeedClarification {
+    private fun chipClarification(
+        fileType: FileKind,
+        question: String,
+        isNoMatchFallback: Boolean = false
+    ): RoutingResult.NeedClarification {
         val actions = SuggestedActions.forFileType(fileType)
         return RoutingResult.NeedClarification(
             question = question,
             options = actions.map { it.label },
-            suggestedActions = actions
+            suggestedActions = actions,
+            isNoMatchFallback = isNoMatchFallback
         )
     }
 

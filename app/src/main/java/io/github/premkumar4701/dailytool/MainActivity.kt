@@ -27,7 +27,9 @@ import io.github.premkumar4701.dailytool.core.modeldelivery.PadModelDeliveryMana
 import io.github.premkumar4701.dailytool.core.storage.session.SessionCacheManager
 import io.github.premkumar4701.dailytool.engine.image.ImageSegmenterEngine
 import io.github.premkumar4701.dailytool.engine.image.LiteRtImageSegmenter
+import io.github.premkumar4701.dailytool.core.modeldelivery.model.ModelState
 import io.github.premkumar4701.dailytool.engine.llm.LlamaCppEngine
+import io.github.premkumar4701.dailytool.engine.llm.LlmChatSession
 import io.github.premkumar4701.dailytool.engine.llm.LlmEngine
 import io.github.premkumar4701.dailytool.feature.studio.AndroidStudioDocumentIngestPort
 import io.github.premkumar4701.dailytool.feature.studio.AndroidStudioExportPort
@@ -113,6 +115,10 @@ class MainActivity : ComponentActivity() {
             ingestPort = ingestPort,
         )
         val exportPort = AndroidStudioExportPort(applicationContext, sessionCacheManager)
+        val chatSession = LlmChatSession(
+            engine = llmEngine,
+            modelPathProvider = { (modelRepository.state.value as? ModelState.Ready)?.path },
+        )
 
         studioViewModel = StudioViewModel(
             sessionPort = sessionPort,
@@ -121,6 +127,7 @@ class MainActivity : ComponentActivity() {
             exportPort = exportPort,
             modelStateFlow = modelRepository.state,
             sharedMutex = studioOperationMutex,
+            chatSession = chatSession,
         )
 
         lifecycleScope.launch(Dispatchers.IO) {
@@ -196,6 +203,16 @@ class MainActivity : ComponentActivity() {
         super.onNewIntent(intent)
         setIntent(intent)
         handleIncomingIntent(intent)
+    }
+
+    override fun onStart() {
+        super.onStart()
+        llmEngine.onAppForegrounded()
+    }
+
+    override fun onStop() {
+        super.onStop()
+        llmEngine.onAppBackgrounded()
     }
 
     override fun onDestroy() {

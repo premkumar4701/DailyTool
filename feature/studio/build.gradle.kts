@@ -33,6 +33,7 @@ dependencies {
     implementation(project(":domain:skills"))
     implementation(project(":engine:document"))
     implementation(project(":engine:image"))
+    implementation(project(":engine:llm"))
 
     implementation(platform(libs.androidx.compose.bom))
     implementation(libs.androidx.compose.material3)
