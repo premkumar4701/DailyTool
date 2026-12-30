@@ -20,6 +20,7 @@
     <string name="chat_attach_button">Attach file</string>
     <string name="chat_send_cd">Send message</string>
     <string name="chat_stop_cd">Stop generating</string>
+    <string name="chat_scroll_to_bottom_cd">Scroll to latest message</string>
     <string name="chat_copy_label">Copy</string>
     <string name="chat_copied_toast">Copied to clipboard</string>
     <string name="chat_continue_label">Continue</string>

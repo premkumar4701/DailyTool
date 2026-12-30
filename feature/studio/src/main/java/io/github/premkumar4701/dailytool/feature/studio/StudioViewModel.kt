@@ -110,6 +110,11 @@ class StudioViewModel(
         cancelObservers()
     }
 
+    /** Cancels background observers and active jobs when hosted inside a retained container. */
+    fun release() {
+        cancelObservers()
+    }
+
     internal fun cancelObservers() {
         modelObserverJob.cancel()
         activeJob?.cancel()

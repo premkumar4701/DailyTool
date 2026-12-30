@@ -2,7 +2,13 @@ package io.github.premkumar4701.dailytool.ui.chat
 
 import android.content.res.Configuration
 import android.graphics.Bitmap
+import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.fadeIn
+import androidx.compose.animation.fadeOut
+import androidx.compose.animation.scaleIn
+import androidx.compose.animation.scaleOut
 import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.imePadding
@@ -13,6 +19,7 @@ import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.material3.Scaffold
 import androidx.compose.runtime.Composable
+import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.tooling.preview.Preview
 import io.github.premkumar4701.dailytool.core.designsystem.component.ProgressCard
@@ -30,6 +37,7 @@ import io.github.premkumar4701.dailytool.ui.chat.components.LargeFillConfirmatio
 import io.github.premkumar4701.dailytool.ui.chat.components.NewChatDiscardDialog
 import io.github.premkumar4701.dailytool.ui.chat.components.PasswordPromptDialog
 import io.github.premkumar4701.dailytool.ui.chat.components.ReportReplyDialog
+import io.github.premkumar4701.dailytool.ui.chat.components.ScrollToBottomButton
 import io.github.premkumar4701.dailytool.ui.chat.components.TimelineItemRow
 import io.github.premkumar4701.dailytool.ui.chat.model.ReportReason
 
@@ -64,6 +72,8 @@ fun ChatScreen(
     onSendReportEmail: () -> Unit,
     onPasswordInputChange: (String) -> Unit,
     onEvent: (StudioEvent) -> Unit,
+    showScrollToBottom: Boolean = false,
+    onScrollToBottomClick: () -> Unit = {},
     modifier: Modifier = Modifier,
     listState: LazyListState = rememberLazyListState(),
     debugOverflowItems: @Composable ((dismissMenu: () -> Unit) -> Unit)? = null,
@@ -110,37 +120,51 @@ fun ChatScreen(
                     .padding(innerPadding),
             )
         } else {
-            LazyColumn(
-                state = listState,
+            Box(
                 modifier = Modifier
                     .fillMaxSize()
                     .padding(innerPadding),
-                contentPadding = PaddingValues(
-                    horizontal = spacing.lg,
-                    vertical = spacing.md,
-                ),
-                verticalArrangement = Arrangement.spacedBy(spacing.md),
             ) {
-                items(
-                    items = uiState.timeline,
-                    key = { it.id },
-                ) { item ->
-                    TimelineItemRow(
-                        item = item,
-                        onEvent = onEvent,
-                        onCopyText = onCopyReply,
-                        onReportReply = onOpenReportDialog,
-                    )
-                }
-                if (processing != null) {
-                    item(key = "active_progress_card") {
-                        ProgressCard(
-                            title = processing.statusLabel,
-                            progress = processing.progress,
-                            cancellable = processing.cancellable,
-                            onCancel = { onEvent(StudioEvent.Cancel) },
+                LazyColumn(
+                    state = listState,
+                    modifier = Modifier.fillMaxSize(),
+                    contentPadding = PaddingValues(
+                        horizontal = spacing.lg,
+                        vertical = spacing.md,
+                    ),
+                    verticalArrangement = Arrangement.spacedBy(spacing.md),
+                ) {
+                    items(
+                        items = uiState.timeline,
+                        key = { it.id },
+                    ) { item ->
+                        TimelineItemRow(
+                            item = item,
+                            onEvent = onEvent,
+                            onCopyText = onCopyReply,
+                            onReportReply = onOpenReportDialog,
                         )
                     }
+                    if (processing != null) {
+                        item(key = "active_progress_card") {
+                            ProgressCard(
+                                title = processing.statusLabel,
+                                progress = processing.progress,
+                                cancellable = processing.cancellable,
+                                onCancel = { onEvent(StudioEvent.Cancel) },
+                            )
+                        }
+                    }
+                }
+                androidx.compose.animation.AnimatedVisibility(
+                    visible = showScrollToBottom,
+                    enter = fadeIn() + scaleIn(),
+                    exit = fadeOut() + scaleOut(),
+                    modifier = Modifier
+                        .align(Alignment.BottomEnd)
+                        .padding(end = spacing.lg, bottom = spacing.md),
+                ) {
+                    ScrollToBottomButton(onClick = onScrollToBottomClick)
                 }
             }
         }
@@ -230,6 +254,8 @@ private fun ChatScreenEmptyPreview() {
             onSendReportEmail = {},
             onPasswordInputChange = {},
             onEvent = {},
+            showScrollToBottom = true,
+            onScrollToBottomClick = {},
         )
     }
 }
@@ -289,6 +315,8 @@ private fun ChatScreenConversationPreview() {
             onSendReportEmail = {},
             onPasswordInputChange = {},
             onEvent = {},
+            showScrollToBottom = true,
+            onScrollToBottomClick = {},
         )
     }
 }

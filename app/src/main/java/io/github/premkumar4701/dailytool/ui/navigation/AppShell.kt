@@ -10,8 +10,10 @@ import androidx.compose.animation.slideOutHorizontally
 import androidx.compose.animation.togetherWith
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.runtime.Composable
-import androidx.compose.runtime.mutableStateListOf
-import androidx.compose.runtime.remember
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.saveable.rememberSaveable
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.tooling.preview.Preview
 import io.github.premkumar4701.dailytool.core.designsystem.theme.DailyToolTheme
@@ -37,22 +39,23 @@ fun AppShell(
     modifier: Modifier = Modifier,
     debugOverflowItems: @Composable ((dismissMenu: () -> Unit) -> Unit)? = null,
 ) {
-    val backStack = remember { mutableStateListOf<AppRoute>(AppRoute.Chat) }
-    val currentRoute = backStack.last()
+    var routeStack by rememberSaveable { mutableStateOf(listOf(ROUTE_CHAT)) }
+    val currentRoute = routeStack.lastOrNull().toAppRoute()
 
     fun navigateTo(route: AppRoute) {
-        if (backStack.lastOrNull() != route) {
-            backStack.add(route)
+        val key = route.toKey()
+        if (routeStack.lastOrNull() != key) {
+            routeStack = routeStack + key
         }
     }
 
     fun navigateBack() {
-        if (backStack.size > 1) {
-            backStack.removeAt(backStack.lastIndex)
+        if (routeStack.size > 1) {
+            routeStack = routeStack.dropLast(1)
         }
     }
 
-    BackHandler(enabled = backStack.size > 1) {
+    BackHandler(enabled = routeStack.size > 1) {
         navigateBack()
     }
 
@@ -91,6 +94,22 @@ fun AppShell(
             )
         }
     }
+}
+
+private const val ROUTE_CHAT = "chat"
+private const val ROUTE_SETTINGS = "settings"
+private const val ROUTE_SETUP = "setup"
+
+private fun AppRoute.toKey(): String = when (this) {
+    AppRoute.Chat -> ROUTE_CHAT
+    AppRoute.Settings -> ROUTE_SETTINGS
+    AppRoute.Setup -> ROUTE_SETUP
+}
+
+private fun String?.toAppRoute(): AppRoute = when (this) {
+    ROUTE_SETTINGS -> AppRoute.Settings
+    ROUTE_SETUP -> AppRoute.Setup
+    else -> AppRoute.Chat
 }
 
 @Preview(name = "AppShell - Light", showBackground = true)

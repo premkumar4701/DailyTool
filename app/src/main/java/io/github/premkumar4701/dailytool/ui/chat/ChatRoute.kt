@@ -11,6 +11,7 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.produceState
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
@@ -27,6 +28,7 @@ import io.github.premkumar4701.dailytool.ui.util.buildReportText
 import io.github.premkumar4701.dailytool.ui.util.copyTextToClipboard
 import io.github.premkumar4701.dailytool.ui.util.launchReportEmail
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 
 /**
@@ -56,6 +58,7 @@ fun ChatRoute(
     }
 
     val listState = rememberLazyListState()
+    val coroutineScope = rememberCoroutineScope()
     val processing = uiState.phase as? StudioPhase.Processing
     val totalItemCount = uiState.timeline.size + if (processing != null) 1 else 0
     val streamingTailLength = (uiState.timeline.lastOrNull() as? TimelineItem.AssistantMessage)
@@ -66,11 +69,10 @@ fun ChatRoute(
 
     // Auto-scroll when the user sends a message or stays near the bottom of the timeline.
     val isNearBottom by remember {
-        derivedStateOf {
-            val layoutInfo = listState.layoutInfo
-            val lastVisible = layoutInfo.visibleItemsInfo.lastOrNull()?.index ?: 0
-            layoutInfo.totalItemsCount <= 1 || lastVisible >= layoutInfo.totalItemsCount - 2
-        }
+        derivedStateOf { !listState.canScrollForward }
+    }
+    val showScrollToBottom by remember(totalItemCount) {
+        derivedStateOf { totalItemCount > 0 && listState.canScrollForward }
     }
     var pendingForceScroll by remember { mutableStateOf(false) }
 
@@ -156,6 +158,14 @@ fun ChatRoute(
         },
         onPasswordInputChange = { passwordInput = it },
         onEvent = onEvent,
+        showScrollToBottom = showScrollToBottom,
+        onScrollToBottomClick = {
+            if (totalItemCount > 0) {
+                coroutineScope.launch {
+                    listState.animateScrollToItem(totalItemCount - 1)
+                }
+            }
+        },
         modifier = modifier,
         listState = listState,
         debugOverflowItems = debugOverflowItems,

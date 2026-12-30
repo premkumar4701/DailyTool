@@ -8,7 +8,7 @@ import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
-import androidx.compose.runtime.remember
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.res.stringResource
@@ -35,10 +35,11 @@ internal fun AppRootContent(
     onThemeModeChange: (ThemeMode) -> Unit,
     modifier: Modifier = Modifier,
 ) {
-    var debugOverlay by remember { mutableStateOf(DebugOverlay.NONE) }
+    var debugOverlayName by rememberSaveable { mutableStateOf(DebugOverlay.NONE.name) }
+    val debugOverlay = DebugOverlay.entries.firstOrNull { it.name == debugOverlayName } ?: DebugOverlay.NONE
 
     BackHandler(enabled = debugOverlay != DebugOverlay.NONE) {
-        debugOverlay = DebugOverlay.NONE
+        debugOverlayName = DebugOverlay.NONE.name
     }
 
     when (debugOverlay) {
@@ -55,14 +56,14 @@ internal fun AppRootContent(
                     text = { Text(text = stringResource(R.string.debug_menu_spike_lab)) },
                     onClick = {
                         dismiss()
-                        debugOverlay = DebugOverlay.SPIKE_LAB
+                        debugOverlayName = DebugOverlay.SPIKE_LAB.name
                     },
                 )
                 DropdownMenuItem(
                     text = { Text(text = stringResource(R.string.debug_menu_gallery)) },
                     onClick = {
                         dismiss()
-                        debugOverlay = DebugOverlay.GALLERY
+                        debugOverlayName = DebugOverlay.GALLERY.name
                     },
                 )
             },
@@ -76,7 +77,7 @@ internal fun AppRootContent(
                 .systemBarsPadding(),
         )
         DebugOverlay.GALLERY -> ComponentGalleryScreen(
-            onBack = { debugOverlay = DebugOverlay.NONE },
+            onBack = { debugOverlayName = DebugOverlay.NONE.name },
             modifier = modifier.fillMaxSize(),
         )
     }
