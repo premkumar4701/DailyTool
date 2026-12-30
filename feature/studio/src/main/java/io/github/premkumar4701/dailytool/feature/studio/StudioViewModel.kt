@@ -68,7 +68,8 @@ class StudioViewModel(
     private val modelObserverJob: Job
     private val progressObserverJob: Job
     private val nextId = AtomicInteger(1)
-    private val cancelFlag = AtomicBoolean(false)
+    @Volatile
+    private var activeCancelFlag: AtomicBoolean? = null
     private val progressThrottle = ProgressThrottle(
         minIntervalMs = PROGRESS_THROTTLE_MS,
         clockMs = progressClockMs,
@@ -347,7 +348,8 @@ class StudioViewModel(
         fromExternalIntent: Boolean,
     ) {
         activeJob?.cancel()
-        cancelFlag.set(false)
+        activeCancelFlag?.set(true)
+        activeCancelFlag = null
         clearProgress()
         lastIngestUri = uriString
         lastIngestFileKind = fileKind
@@ -466,7 +468,8 @@ class StudioViewModel(
         val snapshot = currentSnapshot ?: return
         val info = _uiState.value.activeFile ?: buildActiveFileInfo(snapshot)
         _uiState.update { it.copy(pendingPasswordPrompt = null) }
-        cancelFlag.set(false)
+        activeCancelFlag?.set(true)
+        activeCancelFlag = null
         activeJob?.cancel()
         activeJob = scope.launch(ioDispatcher) {
             ingestActiveDocument(snapshot = snapshot, info = info, password = password)
@@ -497,6 +500,8 @@ class StudioViewModel(
             )
         }
 
+        val jobCancelFlag = AtomicBoolean(false)
+        activeCancelFlag = jobCancelFlag
         val outcome = try {
             sharedMutex.withLock {
                 documentIngestPort.ingest(
@@ -505,7 +510,7 @@ class StudioViewModel(
                     mimeType = snapshot.originalMimeType,
                     fileName = info.displayName,
                     password = password,
-                    isCancelled = { cancelFlag.get() },
+                    isCancelled = { jobCancelFlag.get() },
                     onProgress = { update -> emitProgress(update) },
                 )
             }
@@ -607,8 +612,11 @@ class StudioViewModel(
                 )
             }
             DocumentIngestResult.Cancelled -> {
-                _uiState.update { it.copy(phase = StudioPhase.Ready(info)) }
-                appendTimeline(TimelineItem.AssistantMessage(newId("msg"), "Cancelled."))
+                val alreadyCancelled = jobCancelFlag.get()
+                if (!alreadyCancelled) {
+                    _uiState.update { it.copy(phase = StudioPhase.Ready(info)) }
+                    appendTimeline(TimelineItem.AssistantMessage(newId("msg"), "Cancelled."))
+                }
             }
             is DocumentIngestResult.Error -> {
                 setErrorState(
@@ -692,6 +700,26 @@ class StudioViewModel(
                 val isTamil = ReplyLanguageDetector.isTamilOrTanglish(requestedLang)
                 val effectiveLang = if (isTamil) SIMPLE_ENGLISH_LANGUAGE else requestedLang
                 chatSession?.setReplyLanguage(effectiveLang)
+                if (isTamil && ReplyLanguageDetector.isBareLanguageDirective(text)) {
+                    val shouldShowNotice = !_uiState.value.hasShownTamilNotice
+                    appendTimeline(
+                        TimelineItem.AssistantMessage(
+                            id = newId("chat"),
+                            text = TAMIL_ENGLISH_FALLBACK_REPLY,
+                            isChatReply = true,
+                            isStreaming = false,
+                            tamilAccuracyNotice = shouldShowNotice,
+                        )
+                    )
+                    _uiState.update {
+                        it.copy(
+                            replyLanguage = effectiveLang,
+                            hasShownTamilNotice = it.hasShownTamilNotice || shouldShowNotice,
+                            phase = idlePhase(info),
+                        )
+                    }
+                    return
+                }
                 _uiState.update { it.copy(replyLanguage = effectiveLang) }
                 launchGeneralChat(text, forceTamilNotice = isTamil)
                 return
@@ -1143,7 +1171,9 @@ class StudioViewModel(
             return
         }
 
-        cancelFlag.set(false)
+        activeCancelFlag?.set(true)
+        val jobCancelFlag = AtomicBoolean(false)
+        activeCancelFlag = jobCancelFlag
         activeJob?.cancel()
         clearProgress()
         val skillDisplayName = SkillRegistry.findById(routing.skillId)?.displayName ?: routing.skillId
@@ -1167,7 +1197,7 @@ class StudioViewModel(
                         filePath = filePath,
                         routing = routing,
                         modelState = _uiState.value.modelState,
-                        isCancelled = { cancelFlag.get() },
+                        isCancelled = { jobCancelFlag.get() },
                         onProgress = { update -> emitProgress(update) },
                     )
                 }
@@ -1211,7 +1241,7 @@ class StudioViewModel(
                             targetMaxKb = outcome.targetMaxKb,
                             withinTargetBudget = outcome.withinTargetBudget,
                             passportInfo = outcome.passportInfo,
-                            refinementChips = imageRefinementChipsFor(outcome.skillId),
+                            refinementChips = imageRefinementChipsFor(outcome.skillId, commandText),
                             warnings = outcome.warnings,
                             notices = outcome.notices,
                             accepted = false,
@@ -1299,8 +1329,11 @@ class StudioViewModel(
                     )
                 }
                 is StudioDispatchOutcome.Cancelled -> {
-                    _uiState.update { it.copy(phase = StudioPhase.Ready(info)) }
-                    appendTimeline(TimelineItem.AssistantMessage(newId("msg"), outcome.message))
+                    val alreadyCancelled = jobCancelFlag.get()
+                    if (!alreadyCancelled) {
+                        _uiState.update { it.copy(phase = StudioPhase.Ready(info)) }
+                        appendTimeline(TimelineItem.AssistantMessage(newId("msg"), outcome.message))
+                    }
                 }
                 is StudioDispatchOutcome.Failed -> {
                     setErrorState(
@@ -1398,15 +1431,31 @@ class StudioViewModel(
         _effects.tryEmit(StudioEffect.ShowMessage("Proposal discarded."))
     }
 
-    private fun imageRefinementChipsFor(skillId: String): List<ClarificationChip> = when (skillId) {
+    private fun imageRefinementChipsFor(
+        skillId: String,
+        commandText: String = "",
+    ): List<ClarificationChip> = when (skillId) {
         SkillRegistry.ID_PASSPORT_PHOTO -> listOf(
             ClarificationChip("ref_blue_bg", "Light blue bg", "passport photo light blue background"),
             ClarificationChip("ref_smaller", "Smaller size", "compress photo under 50kb"),
         )
-        SkillRegistry.ID_RECOLOR_GARMENT -> listOf(
-            ClarificationChip("ref_diff_color", "Different colour", "change shirt color to maroon"),
-            ClarificationChip("ref_navy", "Navy blue", "change shirt color to navy blue"),
-        )
+        SkillRegistry.ID_RECOLOR_GARMENT -> {
+            val lower = commandText.lowercase()
+            when {
+                lower.contains("navy") -> listOf(
+                    ClarificationChip("ref_maroon", "Maroon", "change shirt color to maroon"),
+                    ClarificationChip("ref_green", "Forest green", "change shirt color to forest green"),
+                )
+                lower.contains("maroon") -> listOf(
+                    ClarificationChip("ref_navy", "Navy blue", "change shirt color to navy blue"),
+                    ClarificationChip("ref_green", "Forest green", "change shirt color to forest green"),
+                )
+                else -> listOf(
+                    ClarificationChip("ref_navy", "Navy blue", "change shirt color to navy blue"),
+                    ClarificationChip("ref_maroon", "Maroon", "change shirt color to maroon"),
+                )
+            }
+        }
         SkillRegistry.ID_RESIZE_COMPRESS_PHOTO -> listOf(
             ClarificationChip("ref_smaller_50", "Under 50 KB", "compress photo under 50kb"),
             ClarificationChip("ref_passport", "Passport photo", "US visa photo white background"),
@@ -1437,6 +1486,7 @@ class StudioViewModel(
                     canUndo = computeCanUndo(snapshot),
                     canRedo = computeCanRedo(snapshot),
                     hasUnsavedEdits = hasEdits,
+                    timeline = markLastAcceptedCard(it.timeline, accepted = false, isDocument = true),
                 )
             }
             return
@@ -1451,6 +1501,7 @@ class StudioViewModel(
                 canUndo = computeCanUndo(updated),
                 canRedo = computeCanRedo(updated),
                 hasUnsavedEdits = updated.activeVersionIndex > 0,
+                timeline = markLastAcceptedCard(it.timeline, accepted = false, isDocument = false),
             )
         }
     }
@@ -1465,6 +1516,7 @@ class StudioViewModel(
                     canUndo = computeCanUndo(snapshot),
                     canRedo = computeCanRedo(snapshot),
                     hasUnsavedEdits = patchSession?.acceptedPatches?.isNotEmpty() == true,
+                    timeline = markLastAcceptedCard(it.timeline, accepted = true, isDocument = true),
                 )
             }
             return
@@ -1479,6 +1531,7 @@ class StudioViewModel(
                 canUndo = computeCanUndo(updated),
                 canRedo = computeCanRedo(updated),
                 hasUnsavedEdits = updated.activeVersionIndex > 0,
+                timeline = markLastAcceptedCard(it.timeline, accepted = true, isDocument = false),
             )
         }
     }
@@ -1559,7 +1612,8 @@ class StudioViewModel(
     }
 
     private fun handleCancel() {
-        cancelFlag.set(true)
+        activeCancelFlag?.set(true)
+        activeCancelFlag = null
         activeJob?.cancel()
         activeJob = null
         clearProgress()
@@ -1613,7 +1667,8 @@ class StudioViewModel(
     }
 
     private fun closeCurrentSessionInternal(clearTimeline: Boolean = true) {
-        cancelFlag.set(true)
+        activeCancelFlag?.set(true)
+        activeCancelFlag = null
         activeJob?.cancel()
         activeJob = null
         clearProgress()
@@ -1826,6 +1881,29 @@ class StudioViewModel(
         _uiState.update { it.copy(timeline = it.timeline + item) }
     }
 
+    private fun markLastAcceptedCard(
+        items: List<TimelineItem>,
+        accepted: Boolean,
+        isDocument: Boolean,
+    ): List<TimelineItem> {
+        val idx = items.indexOfLast {
+            if (isDocument) {
+                it is TimelineItem.PatchProposalCard && it.accepted != accepted && !it.rejected
+            } else {
+                it is TimelineItem.ImageResultCard && it.accepted != accepted
+            }
+        }
+        if (idx < 0) return items
+        return items.toMutableList().apply {
+            val target = this[idx]
+            this[idx] = when (target) {
+                is TimelineItem.ImageResultCard -> target.copy(accepted = accepted)
+                is TimelineItem.PatchProposalCard -> target.copy(accepted = accepted)
+                else -> target
+            }
+        }
+    }
+
     private fun markLastPendingCardAccepted(items: List<TimelineItem>): List<TimelineItem> {
         val idx = items.indexOfLast {
             (it is TimelineItem.ImageResultCard && !it.accepted) ||
@@ -1864,6 +1942,8 @@ class StudioViewModel(
         const val PROGRESS_THROTTLE_MS = 100L
         const val LARGE_AREA_SIDE_FRACTION = 0.15f
         const val SIMPLE_ENGLISH_LANGUAGE = "simple English"
+        const val TAMIL_ENGLISH_FALLBACK_REPLY =
+            "Okay, I'll answer in simple English. What would you like help with?"
         const val UNSUPPORTED_WEB_OR_LIVE_ID = "web_or_live_info"
         const val ASK_AI_CHIP_LABEL = "Ask AI"
         const val ATTACH_REQUIRED_MESSAGE = "Attach a photo or document first, and I'll run this right away."

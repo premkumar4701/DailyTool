@@ -78,6 +78,10 @@ fun BeforeAfterImageSlider(
     ) {
         val widthPx = with(density) { maxWidth.toPx() }.coerceAtLeast(1f)
         val splitX = (widthPx * clamped).roundToInt()
+        val handleSizePx = with(density) { 48.dp.roundToPx() }
+        val handleOffsetX = (splitX - handleSizePx / 2).coerceIn(0, (widthPx.roundToInt() - handleSizePx).coerceAtLeast(0))
+        val dividerWidthPx = with(density) { 2.dp.roundToPx() }.coerceAtLeast(1)
+        val dividerOffsetX = (splitX - dividerWidthPx / 2).coerceIn(0, (widthPx.roundToInt() - dividerWidthPx).coerceAtLeast(0))
 
         if (afterBitmap != null && !afterBitmap.isRecycled) {
             Image(
@@ -106,11 +110,11 @@ fun BeforeAfterImageSlider(
             }
         }
 
-        // Divider line + 48dp accessible drag handle
+        // Divider line + 48dp accessible drag handle (clamped inside bounds so never clipped)
         if (beforeBitmap != null && afterBitmap != null) {
             Box(
                 modifier = Modifier
-                    .offset { IntOffset(splitX - 1, 0) }
+                    .offset { IntOffset(dividerOffsetX, 0) }
                     .width(2.dp)
                     .fillMaxHeight()
                     .background(MaterialTheme.colorScheme.surface),
@@ -121,7 +125,7 @@ fun BeforeAfterImageSlider(
                 shadowElevation = 2.dp,
                 modifier = Modifier
                     .align(Alignment.CenterStart)
-                    .offset { IntOffset(splitX - with(density) { 24.dp.roundToPx() }, 0) }
+                    .offset { IntOffset(handleOffsetX, 0) }
                     .size(48.dp)
                     .padding(10.dp),
             ) {

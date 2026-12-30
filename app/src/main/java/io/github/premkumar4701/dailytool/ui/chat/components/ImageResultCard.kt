@@ -6,6 +6,7 @@ import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.ExperimentalLayoutApi
 import androidx.compose.foundation.layout.FlowRow
+import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.heightIn
@@ -126,6 +127,7 @@ fun ImageResultCard(
             }
 
             // Actions: Apply (if pending), Save, Share, Undo
+            val compactPadding = PaddingValues(horizontal = 12.dp, vertical = 8.dp)
             FlowRow(
                 horizontalArrangement = Arrangement.spacedBy(spacing.xs),
                 verticalArrangement = Arrangement.spacedBy(spacing.xs),
@@ -134,14 +136,15 @@ fun ImageResultCard(
                 if (!item.accepted) {
                     Button(
                         onClick = onApplyClick,
+                        contentPadding = compactPadding,
                         modifier = Modifier.heightIn(min = spacing.minTouchTarget),
                     ) {
                         Icon(
                             painter = painterResource(R.drawable.ic_card_check),
                             contentDescription = null,
                             modifier = Modifier
-                                .padding(end = spacing.xs)
-                                .size(18.dp),
+                                .padding(end = 4.dp)
+                                .size(16.dp),
                         )
                         Text(text = stringResource(R.string.card_action_keep))
                     }
@@ -149,27 +152,29 @@ fun ImageResultCard(
                 if (item.stagedOutputPath != null) {
                     OutlinedButton(
                         onClick = onSaveClick,
+                        contentPadding = compactPadding,
                         modifier = Modifier.heightIn(min = spacing.minTouchTarget),
                     ) {
                         Icon(
                             painter = painterResource(R.drawable.ic_card_save),
                             contentDescription = null,
                             modifier = Modifier
-                                .padding(end = spacing.xs)
-                                .size(18.dp),
+                                .padding(end = 4.dp)
+                                .size(16.dp),
                         )
                         Text(text = stringResource(R.string.card_action_save))
                     }
                     OutlinedButton(
                         onClick = onShareClick,
+                        contentPadding = compactPadding,
                         modifier = Modifier.heightIn(min = spacing.minTouchTarget),
                     ) {
                         Icon(
                             painter = painterResource(R.drawable.ic_card_share),
                             contentDescription = null,
                             modifier = Modifier
-                                .padding(end = spacing.xs)
-                                .size(18.dp),
+                                .padding(end = 4.dp)
+                                .size(16.dp),
                         )
                         Text(text = stringResource(R.string.card_action_share))
                     }
@@ -177,14 +182,15 @@ fun ImageResultCard(
                 TextButton(
                     onClick = onUndoClick,
                     enabled = canUndo,
+                    contentPadding = PaddingValues(horizontal = 8.dp, vertical = 8.dp),
                     modifier = Modifier.heightIn(min = spacing.minTouchTarget),
                 ) {
                     Icon(
                         painter = painterResource(R.drawable.ic_card_undo),
                         contentDescription = null,
                         modifier = Modifier
-                            .padding(end = spacing.xs)
-                            .size(18.dp),
+                            .padding(end = 4.dp)
+                            .size(16.dp),
                     )
                     Text(text = stringResource(R.string.card_action_undo))
                 }

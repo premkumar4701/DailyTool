@@ -79,6 +79,12 @@ class RouterFixesTest {
         assertEquals("1-1", SlotExtractor.extractPageRange("summarize page 1"))
         assertEquals("5-5", SlotExtractor.extractPageRange("tldr of pg #5"))
 
+        assertTrue(ReplyLanguageDetector.isBareLanguageDirective("answer in Tamil"))
+        assertTrue(ReplyLanguageDetector.isBareLanguageDirective("reply in Tanglish please"))
+        assertTrue(ReplyLanguageDetector.isBareLanguageDirective("tamil la sollu"))
+        assertFalse(ReplyLanguageDetector.isBareLanguageDirective("explain RAM in Tamil"))
+        assertFalse(ReplyLanguageDetector.isBareLanguageDirective("answer in Tamil: what is RAM?"))
+
         assertEquals("indemnity", SlotExtractor.extractFocusSection("recap of the indemnity part"))
         assertEquals("liability", SlotExtractor.extractFocusSection("summary of the liability clause"))
         assertEquals("payment terms", SlotExtractor.extractFocusSection("gist dedo payment terms ka"))

@@ -9,6 +9,7 @@ import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
+import androidx.compose.material3.AssistChip
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
@@ -22,8 +23,6 @@ import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.tooling.preview.Preview
 import androidx.compose.ui.unit.dp
 import io.github.premkumar4701.dailytool.R
-import io.github.premkumar4701.dailytool.core.designsystem.component.ActionChipItem
-import io.github.premkumar4701.dailytool.core.designsystem.component.ActionChipRow
 import io.github.premkumar4701.dailytool.core.designsystem.component.NoticeBanner
 import io.github.premkumar4701.dailytool.core.designsystem.component.ResultCardShell
 import io.github.premkumar4701.dailytool.core.designsystem.component.WarningBanner
@@ -115,12 +114,25 @@ fun SummaryResultCard(
             }
 
             if (item.refinementChips.isNotEmpty()) {
-                ActionChipRow(
-                    chips = item.refinementChips.map { ActionChipItem(it.id, it.label) },
-                    onChipClick = { clicked ->
-                        item.refinementChips.firstOrNull { it.id == clicked.id }?.let(onChipClick)
-                    },
-                )
+                FlowRow(
+                    horizontalArrangement = Arrangement.spacedBy(spacing.sm),
+                    verticalArrangement = Arrangement.spacedBy(spacing.xs),
+                    modifier = Modifier.fillMaxWidth(),
+                ) {
+                    item.refinementChips.forEach { chip ->
+                        AssistChip(
+                            onClick = { onChipClick(chip) },
+                            shape = MaterialTheme.shapes.small,
+                            modifier = Modifier.heightIn(min = spacing.minTouchTarget),
+                            label = {
+                                Text(
+                                    text = chip.label,
+                                    style = MaterialTheme.typography.labelLarge,
+                                )
+                            },
+                        )
+                    }
+                }
             }
         }
     }

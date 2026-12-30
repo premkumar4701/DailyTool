@@ -92,7 +92,7 @@ class AndroidStudioSessionPort(
             ?.substringBeforeLast('.')
             ?.ifBlank { "document" }
             ?: "document"
-        val clean = if (base.endsWith("_edited")) base else "${base}_edited"
+        val clean = if (base.endsWith("_edited")) "${base}_copy" else "${base}_edited"
         return "$clean.${format.extension}"
     }
 

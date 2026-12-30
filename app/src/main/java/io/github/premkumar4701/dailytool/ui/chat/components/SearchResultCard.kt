@@ -20,6 +20,7 @@ import androidx.compose.runtime.remember
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.res.painterResource
+import androidx.compose.ui.res.pluralStringResource
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
@@ -66,7 +67,7 @@ fun SearchResultCard(
                 text = if (item.hits.isEmpty()) {
                     stringResource(R.string.card_search_no_matches, item.query)
                 } else {
-                    stringResource(R.string.chat_card_search_summary, item.hits.size, item.query)
+                    pluralStringResource(R.plurals.card_search_match_count, item.hits.size, item.hits.size, item.query)
                 },
                 style = MaterialTheme.typography.titleSmall,
                 color = MaterialTheme.colorScheme.onSurface,
@@ -77,11 +78,14 @@ fun SearchResultCard(
                 val highlighted = remember(hit.snippet, item.query) {
                     SearchSnippetHighlighter.highlight(hit.snippet, item.query)
                 }
+                val plainSnippet = remember(hit.snippet) {
+                    SearchSnippetHighlighter.stripMarkers(hit.snippet)
+                }
                 Column(
                     modifier = Modifier
                         .fillMaxWidth()
                         .heightIn(min = spacing.minTouchTarget)
-                        .clickable { onCopyHit(hit.snippet) }
+                        .clickable { onCopyHit(plainSnippet) }
                         .semantics { contentDescription = hitCd }
                         .padding(vertical = spacing.xs),
                     verticalArrangement = Arrangement.spacedBy(spacing.xxs),

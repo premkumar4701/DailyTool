@@ -316,15 +316,18 @@ class StudioViewModelTest {
         vm.onEvent(StudioEvent.DismissDiscardConfirmation)
         assertFalse(vm.uiState.value.pendingDiscardConfirmation)
 
-        // Undo & redo
+        // Undo & redo (card accepted state stays in sync)
+        assertTrue(vm.uiState.value.timeline.filterIsInstance<TimelineItem.ImageResultCard>().last().accepted)
         vm.onEvent(StudioEvent.Undo)
         advanceUntilIdle()
         assertFalse(vm.uiState.value.canUndo)
         assertTrue(vm.uiState.value.canRedo)
+        assertFalse(vm.uiState.value.timeline.filterIsInstance<TimelineItem.ImageResultCard>().last().accepted)
         vm.onEvent(StudioEvent.Redo)
         advanceUntilIdle()
         assertTrue(vm.uiState.value.canUndo)
         assertFalse(vm.uiState.value.canRedo)
+        assertTrue(vm.uiState.value.timeline.filterIsInstance<TimelineItem.ImageResultCard>().last().accepted)
 
         // Export
         vm.onEvent(StudioEvent.Export())
@@ -919,6 +922,53 @@ class StudioViewModelTest {
         assertEquals("Page 1, paragraph 1", ocrCard.locationLabel)
 
         collectJob.cancel()
+        vm.cancelObservers()
+    }
+
+    @Test
+    fun `recolor navy blue suggests other colours and cancel emits only one message`() = runTest {
+        val dispatchPort = FakeSkillDispatchPort { routing, isCancelled, _ ->
+            when (routing.skillId) {
+                SkillRegistry.ID_RECOLOR_GARMENT -> StudioDispatchOutcome.ImageReady(
+                    skillId = routing.skillId,
+                    summary = "Recolored",
+                    beforePreviewPath = "/tmp/before.jpg",
+                    afterPreviewPath = "/tmp/after.jpg",
+                    stagedOutputPath = "/tmp/after.jpg",
+                    outputExtension = "jpg",
+                    outputMimeType = "image/jpeg",
+                )
+                else -> {
+                    while (!isCancelled()) {
+                        kotlinx.coroutines.delay(10L)
+                    }
+                    StudioDispatchOutcome.Cancelled("Summarization cancelled.")
+                }
+            }
+        }
+        val vm = createVm(
+            this,
+            dispatchPort = dispatchPort,
+            modelState = MutableStateFlow(ModelState.Ready("/models/qwen.gguf", "qwen")),
+        )
+        vm.onEvent(StudioEvent.FileSelected("content://media/shirt.jpg", SessionFileKind.IMAGE, "shirt.jpg"))
+        advanceUntilIdle()
+        vm.onEvent(StudioEvent.SendCommand("change shirt to navy blue"))
+        advanceUntilIdle()
+        val recolorCard = vm.uiState.value.timeline.filterIsInstance<TimelineItem.ImageResultCard>().single()
+        assertTrue(recolorCard.refinementChips.none { it.label.equals("Navy blue", ignoreCase = true) })
+        assertTrue(recolorCard.refinementChips.any { it.label == "Maroon" })
+
+        vm.onEvent(StudioEvent.FileSelected("content://docs/long.pdf", SessionFileKind.DOCUMENT, "long.pdf"))
+        advanceUntilIdle()
+        vm.onEvent(StudioEvent.SendCommand("summarize page 1"))
+        testScheduler.runCurrent()
+        vm.onEvent(StudioEvent.Cancel)
+        advanceUntilIdle()
+        val cancelMsgs = vm.uiState.value.timeline
+            .filterIsInstance<TimelineItem.AssistantMessage>()
+            .filter { it.text.contains("cancel", ignoreCase = true) }
+        assertEquals("Expected exactly one cancel message, got $cancelMsgs", 1, cancelMsgs.size)
         vm.cancelObservers()
     }
 }

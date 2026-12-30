@@ -23,4 +23,18 @@ class SearchSnippetHighlighterTest {
         assertTrue(annotated.spanStyles.any { annotated.text.substring(it.start, it.end) == "Total" })
         assertTrue(annotated.spanStyles.any { annotated.text.substring(it.start, it.end) == "total" })
     }
+
+    @Test
+    fun `strips FTS square bracket markers and keeps match bold and underlined`() {
+        val raw = "…Chapter 15 [Lorem] ipsum dolor sit amet…"
+        assertEquals("…Chapter 15 Lorem ipsum dolor sit amet…", SearchSnippetHighlighter.stripMarkers(raw))
+
+        val annotated = SearchSnippetHighlighter.highlight(snippet = raw, query = "lorem")
+        assertEquals("…Chapter 15 Lorem ipsum dolor sit amet…", annotated.text)
+        assertEquals(1, annotated.spanStyles.size)
+        val span = annotated.spanStyles.single()
+        assertEquals("Lorem", annotated.text.substring(span.start, span.end))
+        assertEquals(FontWeight.Bold, span.item.fontWeight)
+        assertEquals(TextDecoration.Underline, span.item.textDecoration)
+    }
 }

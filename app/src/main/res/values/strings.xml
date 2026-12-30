@@ -92,6 +92,10 @@
     <string name="card_file_saved">Saved %1$s</string>
     <string name="card_file_save_failed">Could not save file.</string>
     <string name="chat_card_search_result_title">Search results</string>
+    <plurals name="card_search_match_count">
+        <item quantity="one">%1$d match for “%2$s”</item>
+        <item quantity="other">%1$d matches for “%2$s”</item>
+    </plurals>
     <string name="chat_card_search_summary">%1$d match(es) for “%2$s”</string>
     <string name="chat_card_summary_result_title">Summary</string>
     <string name="chat_card_patch_result_title">Edited copy proposal</string>

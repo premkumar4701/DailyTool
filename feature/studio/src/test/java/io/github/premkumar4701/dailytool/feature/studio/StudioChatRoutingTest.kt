@@ -322,20 +322,23 @@ class StudioChatRoutingTest {
     }
 
     @Test
-    fun `answer in Tamil falls back to simple English, routes to chat, and shows one-time note`() = runTest(testDispatcher) {
+    fun `answer in Tamil falls back to simple English with fixed reply and one-time note`() = runTest(testDispatcher) {
         val (vm, chat, _) = makeVm()
         vm.onEvent(StudioEvent.SendCommand("answer in Tamil"))
         advanceUntilIdle()
 
         assertEquals(StudioViewModel.SIMPLE_ENGLISH_LANGUAGE, chat.lastReplyLanguage)
         assertEquals(StudioViewModel.SIMPLE_ENGLISH_LANGUAGE, vm.uiState.value.replyLanguage)
-        assertEquals(listOf("answer in Tamil"), chat.sentMessages)
+        // Bare Tamil directive answers deterministically in English without calling the LLM.
+        assertTrue(chat.sentMessages.isEmpty())
         assertTrue(vm.uiState.value.timeline.none { it is TimelineItem.UnsupportedCard })
         val firstReply = vm.uiState.value.timeline.filterIsInstance<TimelineItem.AssistantMessage>().single()
+        assertEquals(StudioViewModel.TAMIL_ENGLISH_FALLBACK_REPLY, firstReply.text)
         assertTrue(firstReply.tamilAccuracyNotice)
 
         vm.onEvent(StudioEvent.SendCommand("Tell me about Chennai"))
         advanceUntilIdle()
+        assertEquals(listOf("Tell me about Chennai"), chat.sentMessages)
         val replies = vm.uiState.value.timeline.filterIsInstance<TimelineItem.AssistantMessage>()
         assertEquals(2, replies.size)
         assertFalse(replies.last().tamilAccuracyNotice)
