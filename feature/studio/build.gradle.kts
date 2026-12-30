@@ -31,6 +31,8 @@ dependencies {
     implementation(project(":core:storage"))
     implementation(project(":core:modeldelivery"))
     implementation(project(":domain:skills"))
+    implementation(project(":engine:document"))
+    implementation(project(":engine:image"))
 
     implementation(platform(libs.androidx.compose.bom))
     implementation(libs.androidx.compose.material3)
@@ -39,7 +41,9 @@ dependencies {
     implementation(libs.androidx.compose.ui.tooling.preview)
     implementation(libs.androidx.core.ktx)
     implementation(libs.androidx.lifecycle.runtime.ktx)
+    implementation(libs.androidx.lifecycle.viewmodel.ktx)
 
     testImplementation(libs.junit)
+    testImplementation(libs.kotlinx.coroutines.test)
     debugImplementation(libs.androidx.compose.ui.tooling)
 }

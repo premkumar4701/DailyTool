@@ -1,31 +1,36 @@
 package io.github.premkumar4701.dailytool
 
-import androidx.compose.foundation.layout.Box
-import androidx.compose.foundation.layout.fillMaxSize
-import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
-import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import io.github.premkumar4701.dailytool.core.modeldelivery.ModelDeliveryManager
 import io.github.premkumar4701.dailytool.engine.image.ImageSegmenterEngine
 import io.github.premkumar4701.dailytool.engine.llm.LlmEngine
+import io.github.premkumar4701.dailytool.feature.studio.StudioEvent
+import io.github.premkumar4701.dailytool.feature.studio.StudioUiState
+import io.github.premkumar4701.dailytool.ui.AppShell
+import io.github.premkumar4701.dailytool.ui.ThemeMode
 
 @Suppress("UNUSED_PARAMETER")
 @Composable
 internal fun AppRootContent(
+    uiState: StudioUiState,
+    onEvent: (StudioEvent) -> Unit,
     llmEngine: LlmEngine,
     modelDeliveryManager: ModelDeliveryManager,
     imageSegmenterEngine: ImageSegmenterEngine,
-    modifier: Modifier = Modifier
+    isDarkTheme: Boolean,
+    themeMode: ThemeMode,
+    onToggleTheme: () -> Unit,
+    onThemeModeChange: (ThemeMode) -> Unit,
+    modifier: Modifier = Modifier,
 ) {
-    Box(
-        modifier = modifier.fillMaxSize(),
-        contentAlignment = Alignment.Center
-    ) {
-        Text(
-            text = "DailyTool",
-            style = MaterialTheme.typography.headlineMedium
-        )
-    }
+    AppShell(
+        uiState = uiState,
+        onEvent = onEvent,
+        isDarkTheme = isDarkTheme,
+        themeMode = themeMode,
+        onToggleTheme = onToggleTheme,
+        onThemeModeChange = onThemeModeChange,
+        modifier = modifier,
+    )
 }

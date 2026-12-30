@@ -76,6 +76,7 @@ android {
             kotlin.directories.add("src/debug/java")
             java.directories.add("src/debug/java")
             assets.directories.add("src/debug/assets")
+            res.directories.add("src/debug/res")
         }
     }
     compileOptions {
@@ -409,6 +410,7 @@ dependencies {
     implementation(platform(libs.androidx.compose.bom))
     implementation(libs.androidx.activity.compose)
     implementation(libs.androidx.compose.material3)
+    implementation(libs.androidx.compose.material.icons.core)
     implementation(libs.androidx.compose.ui)
     implementation(libs.androidx.compose.ui.graphics)
     implementation(libs.androidx.compose.ui.tooling.preview)

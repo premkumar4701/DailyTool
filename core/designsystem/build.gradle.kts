@@ -23,11 +23,26 @@ android {
     buildFeatures {
         compose = true
     }
+
+    buildTypes {
+        create("staging") {
+            initWith(getByName("release"))
+            matchingFallbacks += listOf("release")
+        }
+    }
+    sourceSets {
+        getByName("staging") {
+            kotlin.directories.add("src/debug/java")
+            res.directories.add("src/debug/res")
+        }
+    }
 }
 
 dependencies {
+    implementation(libs.androidx.core.ktx)
     implementation(platform(libs.androidx.compose.bom))
     implementation(libs.androidx.compose.material3)
+    implementation(libs.androidx.compose.material.icons.core)
     implementation(libs.androidx.compose.ui)
     implementation(libs.androidx.compose.ui.graphics)
     implementation(libs.androidx.compose.ui.tooling.preview)
