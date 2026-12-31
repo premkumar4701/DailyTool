@@ -1,6 +1,7 @@
 package io.github.premkumar4701.dailytool
 
 import android.content.Intent
+import android.graphics.drawable.ColorDrawable
 import android.net.Uri
 import android.os.Build
 import android.os.Bundle
@@ -15,13 +16,17 @@ import androidx.core.content.FileProvider
 import java.io.File
 import androidx.compose.foundation.isSystemInDarkTheme
 import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.Surface
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.SideEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.graphics.toArgb
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.ViewModelProvider
 import androidx.lifecycle.lifecycleScope
@@ -264,18 +269,27 @@ class MainActivity : ComponentActivity() {
             }
 
             DailyToolTheme(darkTheme = isDarkTheme) {
-                AppRootContent(
-                    uiState = uiState,
-                    onEvent = sessionHolder.studioViewModel::onEvent,
-                    llmEngine = sessionHolder.llmEngine,
-                    modelDeliveryManager = sessionHolder.modelDeliveryManager,
-                    imageSegmenterEngine = sessionHolder.imageSegmenterEngine,
-                    isDarkTheme = isDarkTheme,
-                    themeMode = themeMode,
-                    onToggleTheme = { updateThemeMode(themeMode.toggledFrom(isDarkTheme)) },
-                    onThemeModeChange = updateThemeMode,
+                val bgColor = MaterialTheme.colorScheme.background
+                SideEffect {
+                    window.setBackgroundDrawable(ColorDrawable(bgColor.toArgb()))
+                }
+                Surface(
+                    color = bgColor,
                     modifier = Modifier.fillMaxSize(),
-                )
+                ) {
+                    AppRootContent(
+                        uiState = uiState,
+                        onEvent = sessionHolder.studioViewModel::onEvent,
+                        llmEngine = sessionHolder.llmEngine,
+                        modelDeliveryManager = sessionHolder.modelDeliveryManager,
+                        imageSegmenterEngine = sessionHolder.imageSegmenterEngine,
+                        isDarkTheme = isDarkTheme,
+                        themeMode = themeMode,
+                        onToggleTheme = { updateThemeMode(themeMode.toggledFrom(isDarkTheme)) },
+                        onThemeModeChange = updateThemeMode,
+                        modifier = Modifier.fillMaxSize(),
+                    )
+                }
             }
         }
     }
