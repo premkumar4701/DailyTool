@@ -21,6 +21,8 @@ import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
@@ -55,6 +57,7 @@ fun BeforeAfterImageSlider(
     modifier: Modifier = Modifier,
 ) {
     val clamped = splitFraction.coerceIn(0f, 1f)
+    val latestOnSplitChange by rememberUpdatedState(onSplitFractionChange)
     val density = LocalDensity.current
     val sliderCd = stringResource(R.string.card_image_slider_cd)
     val beforeLabel = stringResource(R.string.card_image_before_label)
@@ -69,11 +72,17 @@ fun BeforeAfterImageSlider(
             .semantics { contentDescription = sliderCd }
             .clickable(role = Role.Button, onClick = onToggleClick)
             .pointerInput(Unit) {
-                detectHorizontalDragGestures { change, dragAmount ->
-                    change.consume()
-                    val width = size.width.toFloat().coerceAtLeast(1f)
-                    onSplitFractionChange((clamped + dragAmount / width).coerceIn(0f, 1f))
-                }
+                detectHorizontalDragGestures(
+                    onDragStart = { startOffset ->
+                        val width = size.width.toFloat().coerceAtLeast(1f)
+                        latestOnSplitChange((startOffset.x / width).coerceIn(0f, 1f))
+                    },
+                    onHorizontalDrag = { change, _ ->
+                        change.consume()
+                        val width = size.width.toFloat().coerceAtLeast(1f)
+                        latestOnSplitChange((change.position.x / width).coerceIn(0f, 1f))
+                    },
+                )
             },
     ) {
         val widthPx = with(density) { maxWidth.toPx() }.coerceAtLeast(1f)

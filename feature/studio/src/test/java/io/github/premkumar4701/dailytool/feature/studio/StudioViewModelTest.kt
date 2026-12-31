@@ -971,4 +971,45 @@ class StudioViewModelTest {
         assertEquals("Expected exactly one cancel message, got $cancelMsgs", 1, cancelMsgs.size)
         vm.cancelObservers()
     }
+
+    @Test
+    fun `image apply then undo then apply again succeeds`() = runTest {
+        val vm = createVm(this)
+        vm.onEvent(StudioEvent.FileSelected("content://media/portrait.jpg", SessionFileKind.IMAGE, "portrait.jpg"))
+        advanceUntilIdle()
+        vm.onEvent(StudioEvent.SendCommand("make a US visa photo"))
+        advanceUntilIdle()
+        val card = vm.uiState.value.timeline.filterIsInstance<TimelineItem.ImageResultCard>().single()
+
+        // Apply #1
+        vm.onEvent(StudioEvent.AcceptCard(card.id))
+        advanceUntilIdle()
+        assertTrue(vm.uiState.value.timeline.filterIsInstance<TimelineItem.ImageResultCard>().single().accepted)
+        assertTrue(vm.uiState.value.canUndo)
+        assertTrue(vm.uiState.value.hasUnsavedEdits)
+
+        // Undo
+        vm.onEvent(StudioEvent.Undo)
+        advanceUntilIdle()
+        assertFalse(vm.uiState.value.timeline.filterIsInstance<TimelineItem.ImageResultCard>().single().accepted)
+        assertFalse(vm.uiState.value.canUndo)
+        assertFalse(vm.uiState.value.hasUnsavedEdits)
+
+        // Apply #2 via AcceptCard
+        vm.onEvent(StudioEvent.AcceptCard(card.id))
+        advanceUntilIdle()
+        assertTrue(vm.uiState.value.timeline.filterIsInstance<TimelineItem.ImageResultCard>().single().accepted)
+        assertTrue(vm.uiState.value.canUndo)
+        assertTrue(vm.uiState.value.hasUnsavedEdits)
+
+        // Undo #2 and Apply #3 via legacy Accept event
+        vm.onEvent(StudioEvent.Undo)
+        advanceUntilIdle()
+        assertFalse(vm.uiState.value.timeline.filterIsInstance<TimelineItem.ImageResultCard>().single().accepted)
+        vm.onEvent(StudioEvent.Accept)
+        advanceUntilIdle()
+        assertTrue(vm.uiState.value.timeline.filterIsInstance<TimelineItem.ImageResultCard>().single().accepted)
+        assertTrue(vm.uiState.value.canUndo)
+        vm.cancelObservers()
+    }
 }

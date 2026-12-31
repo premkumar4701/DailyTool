@@ -361,6 +361,9 @@ sealed interface StudioEvent {
 
     data object Accept : StudioEvent
 
+    /** Accept/apply a specific result card (works after Undo or when another card was shown). */
+    data class AcceptCard(val cardId: String) : StudioEvent
+
     data class RejectPatch(val cardId: String) : StudioEvent
 
     data class SaveImageCopy(

@@ -9,6 +9,7 @@ import io.github.premkumar4701.dailytool.core.storage.session.SessionFileKind
 import io.github.premkumar4701.dailytool.core.storage.session.SessionSnapshot
 import io.github.premkumar4701.dailytool.core.storage.session.StageResult
 import io.github.premkumar4701.dailytool.core.storage.session.VersionCommitResult
+import io.github.premkumar4701.dailytool.domain.skills.PatchProposal
 import io.github.premkumar4701.dailytool.domain.skills.PatchSession
 import io.github.premkumar4701.dailytool.domain.skills.registry.SkillRegistry
 import io.github.premkumar4701.dailytool.domain.skills.registry.dispatch.SkillNotice
@@ -203,7 +204,8 @@ class StudioViewModel(
             StudioEvent.StopChat -> handleStopChat()
             is StudioEvent.ContinueChat -> handleContinueChat(event.messageId)
             is StudioEvent.TapChip -> handleTapChip(event)
-            StudioEvent.Accept -> handleAccept()
+            StudioEvent.Accept -> handleAccept(cardId = null)
+            is StudioEvent.AcceptCard -> handleAccept(cardId = event.cardId)
             is StudioEvent.RejectPatch -> handleRejectPatch(event.cardId)
             is StudioEvent.SaveImageCopy -> {
                 _effects.tryEmit(
@@ -1347,65 +1349,144 @@ class StudioViewModel(
         }
     }
 
-    private fun handleAccept() {
-        val phase = _uiState.value.phase as? StudioPhase.HasResult ?: return
+    private fun handleAccept(cardId: String?) {
         val snapshot = currentSnapshot ?: return
-        when (val preview = phase.preview) {
-            is PendingResultPreview.Image -> {
-                val commit = sessionPort.commitVersionFile(
-                    sessionId = snapshot.sessionId,
-                    sourcePath = preview.stagedOutputPath,
+        val fileInfo = _uiState.value.activeFile ?: buildActiveFileInfo(snapshot)
+        if (cardId != null) {
+            val targetCard = _uiState.value.timeline.firstOrNull { it.id == cardId }
+            when (targetCard) {
+                is TimelineItem.ImageResultCard -> {
+                    val stagedPath = targetCard.stagedOutputPath ?: return
+                    acceptImageVersion(
+                        snapshot = snapshot,
+                        fileInfo = fileInfo,
+                        stagedOutputPath = stagedPath,
+                        label = targetCard.summary,
+                        extension = targetCard.outputExtension,
+                        mimeType = targetCard.outputMimeType,
+                        cardId = targetCard.id,
+                    )
+                    return
+                }
+                is TimelineItem.PatchProposalCard -> {
+                    acceptPatchProposal(
+                        snapshot = snapshot,
+                        fileInfo = fileInfo,
+                        proposal = targetCard.proposal,
+                        cardId = targetCard.id,
+                    )
+                    return
+                }
+                else -> Unit
+            }
+        }
+        val phase = _uiState.value.phase as? StudioPhase.HasResult
+        if (phase != null) {
+            when (val preview = phase.preview) {
+                is PendingResultPreview.Image -> acceptImageVersion(
+                    snapshot = snapshot,
+                    fileInfo = phase.fileInfo,
+                    stagedOutputPath = preview.stagedOutputPath,
                     label = preview.summary,
                     extension = preview.outputExtension,
                     mimeType = preview.outputMimeType,
+                    cardId = null,
                 )
-                when (commit) {
-                    is VersionCommitResult.Success -> {
-                        currentSnapshot = commit.snapshot
-                        val updatedInfo = buildActiveFileInfo(commit.snapshot)
-                        _uiState.update { state ->
-                            state.copy(
-                                activeFile = updatedInfo,
-                                phase = StudioPhase.Ready(updatedInfo),
-                                canUndo = computeCanUndo(commit.snapshot),
-                                canRedo = computeCanRedo(commit.snapshot),
-                                hasUnsavedEdits = true,
-                                timeline = markLastPendingCardAccepted(state.timeline),
-                            )
-                        }
-                        _effects.tryEmit(StudioEffect.ShowMessage("Edit accepted."))
-                    }
-                    is VersionCommitResult.Failure -> {
-                        setErrorState(
-                            fileInfo = phase.fileInfo,
-                            message = commit.reason.message,
-                            recoveryAction = StudioErrorRecovery.RETRY,
-                            retryEvent = StudioEvent.Accept,
-                        )
-                    }
-                }
+                is PendingResultPreview.Patch -> acceptPatchProposal(
+                    snapshot = snapshot,
+                    fileInfo = phase.fileInfo,
+                    proposal = preview.proposal,
+                    cardId = null,
+                )
             }
-            is PendingResultPreview.Patch -> {
-                val session = patchSession ?: patchSessionFactory(sessionPort.getPatchSessionFile(snapshot.sessionId)).also {
-                    patchSession = it
-                }
-                val accepted = session.accept(preview.proposal)
-                if (!accepted) {
-                    _effects.tryEmit(StudioEffect.ShowMessage("Patch limit reached. Export before adding more edits."))
-                    return
-                }
+            return
+        }
+        // Fallback when phase is Ready (e.g. legacy Accept event after Undo): accept latest unaccepted card.
+        val fallback = _uiState.value.timeline.lastOrNull {
+            if (fileInfo.fileKind == SessionFileKind.DOCUMENT) {
+                it is TimelineItem.PatchProposalCard && !it.accepted && !it.rejected
+            } else {
+                it is TimelineItem.ImageResultCard && !it.accepted && it.stagedOutputPath != null
+            }
+        } ?: return
+        handleAccept(cardId = fallback.id)
+    }
+
+    private fun acceptImageVersion(
+        snapshot: SessionSnapshot,
+        fileInfo: ActiveFileInfo,
+        stagedOutputPath: String,
+        label: String,
+        extension: String,
+        mimeType: String,
+        cardId: String?,
+    ) {
+        val commit = sessionPort.commitVersionFile(
+            sessionId = snapshot.sessionId,
+            sourcePath = stagedOutputPath,
+            label = label,
+            extension = extension,
+            mimeType = mimeType,
+        )
+        when (commit) {
+            is VersionCommitResult.Success -> {
+                currentSnapshot = commit.snapshot
+                val updatedInfo = buildActiveFileInfo(commit.snapshot)
                 _uiState.update { state ->
                     state.copy(
-                        phase = StudioPhase.Ready(phase.fileInfo),
-                        canUndo = computeCanUndo(snapshot),
-                        canRedo = computeCanRedo(snapshot),
+                        activeFile = updatedInfo,
+                        phase = StudioPhase.Ready(updatedInfo),
+                        canUndo = computeCanUndo(commit.snapshot),
+                        canRedo = computeCanRedo(commit.snapshot),
                         hasUnsavedEdits = true,
-                        timeline = markLastPendingCardAccepted(state.timeline),
+                        timeline = if (cardId != null) {
+                            markCardAcceptedById(state.timeline, cardId)
+                        } else {
+                            markLastPendingCardAccepted(state.timeline)
+                        },
                     )
                 }
-                _effects.tryEmit(StudioEffect.ShowMessage("Patch added to edited copy."))
+                _effects.tryEmit(StudioEffect.ShowMessage("Edit accepted."))
+            }
+            is VersionCommitResult.Failure -> {
+                setErrorState(
+                    fileInfo = fileInfo,
+                    message = commit.reason.message,
+                    recoveryAction = StudioErrorRecovery.RETRY,
+                    retryEvent = if (cardId != null) StudioEvent.AcceptCard(cardId) else StudioEvent.Accept,
+                )
             }
         }
+    }
+
+    private fun acceptPatchProposal(
+        snapshot: SessionSnapshot,
+        fileInfo: ActiveFileInfo,
+        proposal: PatchProposal,
+        cardId: String?,
+    ) {
+        val session = patchSession ?: patchSessionFactory(sessionPort.getPatchSessionFile(snapshot.sessionId)).also {
+            patchSession = it
+        }
+        val accepted = session.accept(proposal)
+        if (!accepted) {
+            _effects.tryEmit(StudioEffect.ShowMessage("Patch limit reached. Export before adding more edits."))
+            return
+        }
+        _uiState.update { state ->
+            state.copy(
+                phase = StudioPhase.Ready(fileInfo),
+                canUndo = computeCanUndo(snapshot),
+                canRedo = computeCanRedo(snapshot),
+                hasUnsavedEdits = true,
+                timeline = if (cardId != null) {
+                    markCardAcceptedById(state.timeline, cardId)
+                } else {
+                    markLastPendingCardAccepted(state.timeline)
+                },
+            )
+        }
+        _effects.tryEmit(StudioEffect.ShowMessage("Patch added to edited copy."))
     }
 
     private fun handleRejectPatch(cardId: String) {
@@ -1903,6 +1984,16 @@ class StudioViewModel(
             }
         }
     }
+
+    private fun markCardAcceptedById(items: List<TimelineItem>, cardId: String): List<TimelineItem> =
+        items.map { item ->
+            if (item.id != cardId) return@map item
+            when (item) {
+                is TimelineItem.ImageResultCard -> item.copy(accepted = true)
+                is TimelineItem.PatchProposalCard -> item.copy(accepted = true, rejected = false)
+                else -> item
+            }
+        }
 
     private fun markLastPendingCardAccepted(items: List<TimelineItem>): List<TimelineItem> {
         val idx = items.indexOfLast {

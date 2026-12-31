@@ -273,7 +273,7 @@ fun TimelineItemRow(
                     val toggled = if (imageSliderFraction > 0.5f) 0f else 1f
                     onImageSliderChange(toggled)
                 },
-                onApplyClick = { onEvent(StudioEvent.Accept) },
+                onApplyClick = { onEvent(StudioEvent.AcceptCard(item.id)) },
                 onSaveClick = {
                     val path = item.stagedOutputPath ?: return@ImageResultCard
                     onEvent(StudioEvent.SaveImageCopy(path, suggestedName, item.outputMimeType))
@@ -328,7 +328,7 @@ fun TimelineItemRow(
             canRedo = canRedo,
             exportMenuExpanded = patchExportMenuExpanded,
             onExportMenuExpandedChange = onPatchExportMenuExpandedChange,
-            onAcceptClick = { onEvent(StudioEvent.Accept) },
+            onAcceptClick = { onEvent(StudioEvent.AcceptCard(item.id)) },
             onRejectClick = { onEvent(StudioEvent.RejectPatch(item.id)) },
             onUndoClick = { onEvent(StudioEvent.Undo) },
             onRedoClick = { onEvent(StudioEvent.Redo) },
