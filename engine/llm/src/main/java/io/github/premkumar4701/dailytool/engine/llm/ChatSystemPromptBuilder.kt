@@ -12,21 +12,12 @@ object ChatSystemPromptBuilder {
 
     fun build(
         now: LocalDateTime = LocalDateTime.now(),
-        replyLanguage: String? = null,
-    ): String {
-        val base = "You are DailyTool, a helpful offline AI assistant running entirely on the user's phone with no internet. " +
+    ): String =
+        "You are DailyTool, a helpful offline AI assistant running entirely on the user's phone with no internet. " +
             "Current device time: ${now.format(formatter)}. " +
             "You cannot browse the web or look up live information (news, weather, prices, scores). " +
             "Your knowledge may be outdated or wrong—say so when unsure. " +
+            "Never refuse harmless requests; if you do not understand, ask the user to rephrase. " +
+            "Reply concisely in the user's language (including Hindi or Hinglish). " +
             "You cannot see the user's files unless text is provided here, and you never edit files yourself."
-        val languageLine = when {
-            replyLanguage.isNullOrBlank() ->
-                " Reply concisely in the user's language (including Hindi, Hinglish, Tamil, or Tanglish)."
-            replyLanguage.contains("tanglish", ignoreCase = true) ->
-                " Always reply concisely in Tanglish (Tamil written in English/Latin letters, not Tamil script) for the rest of this conversation."
-            else ->
-                " Always reply concisely in $replyLanguage for the rest of this conversation."
-        }
-        return base + languageLine
-    }
 }

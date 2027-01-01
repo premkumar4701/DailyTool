@@ -54,9 +54,9 @@ import io.github.premkumar4701.dailytool.core.designsystem.theme.DailyToolTheme
 fun ComponentGalleryScreen(
     onBack: () -> Unit,
     modifier: Modifier = Modifier,
+    initialDarkTheme: Boolean = isSystemInDarkTheme(),
 ) {
-    val systemDark = isSystemInDarkTheme()
-    var darkTheme by remember { mutableStateOf(systemDark) }
+    var darkTheme by remember(initialDarkTheme) { mutableStateOf(initialDarkTheme) }
     var dynamicColor by remember { mutableStateOf(false) }
     var lastAction by remember { mutableStateOf<String?>(null) }
 

@@ -1,6 +1,7 @@
 package io.github.premkumar4701.dailytool.ui.chat.components
 
 import android.content.res.Configuration
+import android.graphics.Bitmap
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
@@ -39,6 +40,7 @@ import io.github.premkumar4701.dailytool.domain.skills.registry.dispatch.SkillNo
 import io.github.premkumar4701.dailytool.feature.studio.ClarificationChip
 import io.github.premkumar4701.dailytool.feature.studio.StudioErrorRecovery
 import io.github.premkumar4701.dailytool.feature.studio.StudioEvent
+import io.github.premkumar4701.dailytool.feature.studio.StudioExportFormat
 import io.github.premkumar4701.dailytool.feature.studio.TimelineItem
 import io.github.premkumar4701.dailytool.ui.chat.markdown.MarkdownText
 
@@ -48,6 +50,17 @@ fun TimelineItemRow(
     onEvent: (StudioEvent) -> Unit,
     onCopyText: (String) -> Unit,
     onReportReply: (String) -> Unit,
+    canUndo: Boolean = false,
+    canRedo: Boolean = false,
+    activeFileName: String? = null,
+    imageBeforeBitmap: Bitmap? = null,
+    imageAfterBitmap: Bitmap? = null,
+    imageSliderFraction: Float = 0.5f,
+    onImageSliderChange: (Float) -> Unit = {},
+    searchVisibleHits: Int = 3,
+    onSearchShowMore: () -> Unit = {},
+    patchExportMenuExpanded: Boolean = false,
+    onPatchExportMenuExpandedChange: (Boolean) -> Unit = {},
     modifier: Modifier = Modifier,
 ) {
     val spacing = DailyToolTheme.spacing
@@ -246,52 +259,89 @@ fun TimelineItemRow(
             }
         }
 
-        is TimelineItem.ImageResultCard -> ResultCardShell(
-            modifier = modifier,
-            title = stringResource(R.string.chat_card_image_result_title),
-            banners = {
-                SkillNoticeBanners(item.notices)
-                item.warnings.forEach { WarningBanner(message = it) }
-            },
-        ) {
-            Text(text = item.summary, style = MaterialTheme.typography.bodyMedium)
-        }
-
-        is TimelineItem.SearchResultCard -> ResultCardShell(
-            modifier = modifier,
-            title = stringResource(R.string.chat_card_search_result_title),
-            banners = {
-                SkillNoticeBanners(item.notices)
-                item.warnings.forEach { WarningBanner(message = it) }
-            },
-        ) {
-            Text(
-                text = stringResource(R.string.chat_card_search_summary, item.hits.size, item.query),
-                style = MaterialTheme.typography.bodyMedium,
+        is TimelineItem.ImageResultCard -> {
+            val baseName = activeFileName?.substringBeforeLast('.')?.ifBlank { "photo" } ?: "photo"
+            val suggestedName = "${baseName}_edited.${item.outputExtension}"
+            ImageResultCard(
+                item = item,
+                beforeBitmap = imageBeforeBitmap,
+                afterBitmap = imageAfterBitmap,
+                splitFraction = imageSliderFraction,
+                canUndo = canUndo,
+                onSplitFractionChange = onImageSliderChange,
+                onToggleSlider = {
+                    val toggled = if (imageSliderFraction > 0.5f) 0f else 1f
+                    onImageSliderChange(toggled)
+                },
+                onApplyClick = { onEvent(StudioEvent.AcceptCard(item.id)) },
+                onSaveClick = {
+                    val path = item.stagedOutputPath ?: return@ImageResultCard
+                    onEvent(StudioEvent.SaveImageCopy(path, suggestedName, item.outputMimeType))
+                },
+                onShareClick = {
+                    val path = item.stagedOutputPath ?: return@ImageResultCard
+                    onEvent(StudioEvent.ShareImage(path, item.outputMimeType, suggestedName))
+                },
+                onUndoClick = { onEvent(StudioEvent.Undo) },
+                onChipClick = { chip -> onEvent(StudioEvent.TapChip(chip)) },
+                noticeRenderer = { SkillNoticeBanners(it) },
+                modifier = modifier,
             )
         }
 
-        is TimelineItem.SummaryResultCard -> ResultCardShell(
+        is TimelineItem.SearchResultCard -> SearchResultCard(
+            item = item,
+            visibleCount = searchVisibleHits,
+            onShowMoreClick = onSearchShowMore,
+            onCopyHit = onCopyText,
+            noticeRenderer = { SkillNoticeBanners(it) },
             modifier = modifier,
-            title = stringResource(R.string.chat_card_summary_result_title),
-            banners = {
-                SkillNoticeBanners(item.notices)
-                item.warnings.forEach { WarningBanner(message = it) }
-            },
-        ) {
-            Text(text = item.summaryText, style = MaterialTheme.typography.bodyMedium)
+        )
+
+        is TimelineItem.SummaryResultCard -> {
+            val baseName = activeFileName?.substringBeforeLast('.')?.ifBlank { "document" } ?: "document"
+            val summaryFileName = "${baseName}_summary.md"
+            val range = item.sourceRangeLabel.ifBlank { "document" }
+            val subject = stringResource(R.string.card_summary_share_subject, range)
+            SummaryResultCard(
+                item = item,
+                onCopyClick = { onCopyText(item.summaryText) },
+                onShareClick = { onEvent(StudioEvent.ShareText(item.summaryText, subject)) },
+                onExportClick = {
+                    onEvent(
+                        StudioEvent.ExportSummary(
+                            text = item.summaryText,
+                            suggestedName = summaryFileName,
+                            format = StudioExportFormat.DOCUMENT_MARKDOWN,
+                        )
+                    )
+                },
+                onChipClick = { chip -> onEvent(StudioEvent.TapChip(chip)) },
+                noticeRenderer = { SkillNoticeBanners(it) },
+                modifier = modifier,
+            )
         }
 
-        is TimelineItem.PatchProposalCard -> ResultCardShell(
+        is TimelineItem.PatchProposalCard -> PatchProposalCard(
+            item = item,
+            canUndo = canUndo,
+            canRedo = canRedo,
+            exportMenuExpanded = patchExportMenuExpanded,
+            onExportMenuExpandedChange = onPatchExportMenuExpandedChange,
+            onAcceptClick = { onEvent(StudioEvent.AcceptCard(item.id)) },
+            onRejectClick = { onEvent(StudioEvent.RejectPatch(item.id)) },
+            onUndoClick = { onEvent(StudioEvent.Undo) },
+            onRedoClick = { onEvent(StudioEvent.Redo) },
+            onExportFormat = { fmt -> onEvent(StudioEvent.Export(fmt)) },
+            noticeRenderer = { SkillNoticeBanners(it) },
             modifier = modifier,
-            title = stringResource(R.string.chat_card_patch_result_title),
-            banners = {
-                SkillNoticeBanners(item.notices)
-                item.warnings.forEach { WarningBanner(message = it) }
-            },
-        ) {
-            Text(text = item.proposal.locationLabel, style = MaterialTheme.typography.bodyMedium)
-        }
+        )
+
+        is TimelineItem.OcrCopyOnlyCard -> OcrCopyOnlyCard(
+            item = item,
+            onCopyClick = { onCopyText(item.suggestedText.ifBlank { item.reason }) },
+            modifier = modifier,
+        )
 
         is TimelineItem.ClarificationCard -> ResultCardShell(
             modifier = modifier,

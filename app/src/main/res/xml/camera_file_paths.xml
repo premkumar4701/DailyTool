@@ -3,4 +3,7 @@
     <cache-path
         name="camera_captures"
         path="camera_captures/" />
+    <cache-path
+        name="shared_exports"
+        path="shared_exports/" />
 </paths>

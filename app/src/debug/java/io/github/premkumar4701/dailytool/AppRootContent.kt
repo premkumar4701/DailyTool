@@ -78,6 +78,7 @@ internal fun AppRootContent(
         )
         DebugOverlay.GALLERY -> ComponentGalleryScreen(
             onBack = { debugOverlayName = DebugOverlay.NONE.name },
+            initialDarkTheme = isDarkTheme,
             modifier = modifier.fillMaxSize(),
         )
     }

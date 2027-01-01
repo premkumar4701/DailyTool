@@ -94,4 +94,24 @@ object ReplyLanguageDetector {
         val lower = language?.lowercase() ?: return false
         return lower.contains("tamil") || lower.contains("tanglish")
     }
+
+    /**
+     * Returns `true` when [rawText] is only a reply-language switch command
+     * (e.g., `"answer in Tamil"`, `"reply in Tanglish please"`, `"tamil la sollu"`)
+     * with no substantive question attached.
+     */
+    fun isBareLanguageDirective(rawText: String): Boolean {
+        val trimmed = rawText.trim()
+        if (trimmed.isEmpty() || hasExplicitTranslateIntent(trimmed)) return false
+        if (detectRequestedLanguage(trimmed) == null) return false
+        val stripped = trimmed
+            .replace(REPLY_LANG_PATTERN, "")
+            .replace(TANGLISH_EXPLICIT_PATTERN, "")
+            .replace(TAMIL_DIRECTIVE_PATTERN, "")
+            .replace(HINDI_DIRECTIVE_PATTERN, "")
+            .replace(HINGLISH_DIRECTIVE_PATTERN, "")
+            .replace(Regex("""(?i)\b(?:please|pls|thanks|thank\s+you|now|always|can\s+you|could\s+you|from\s+now\s+on)\b"""), "")
+            .replace(Regex("""[\s.,!?:;-]+"""), "")
+        return stripped.isEmpty()
+    }
 }

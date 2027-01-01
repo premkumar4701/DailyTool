@@ -317,6 +317,7 @@ object SlotExtractor {
 
     fun extractPageRange(prompt: String): String? =
         PAGE_RANGE_REGEX.find(prompt)?.let { "${it.groupValues[1]}-${it.groupValues[2]}" }
+            ?: PAGE_NUM_REGEX.find(prompt)?.groupValues?.get(1)?.let { "$it-$it" }
 
     fun extractReplacementText(prompt: String): String? {
         QUOTED_REPLACEMENT_REGEX.find(prompt)?.let { match ->

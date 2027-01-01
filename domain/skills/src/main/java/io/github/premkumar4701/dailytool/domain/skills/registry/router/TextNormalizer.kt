@@ -31,6 +31,7 @@ object TextNormalizer {
     )
 
     private val SINGULAR_PRESERVE_SUFFIXES = listOf("ss", "us", "is")
+    private val SINGULAR_PRESERVE_WORDS = setOf("news", "lens")
 
     fun normalizeToTokens(raw: String): List<String> {
         val cleaned = raw
@@ -49,6 +50,7 @@ object TextNormalizer {
 
     fun stem(token: String): String {
         if (token.length <= 3) return token
+        if (token in SINGULAR_PRESERVE_WORDS) return token
         if (SINGULAR_PRESERVE_SUFFIXES.any { token.endsWith(it) }) return token
         return when {
             token.endsWith("ies") && token.length > 4 -> token.dropLast(3) + "y"

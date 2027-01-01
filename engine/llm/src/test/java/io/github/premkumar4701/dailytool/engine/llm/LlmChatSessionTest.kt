@@ -52,6 +52,7 @@ private class FakeChatLlmEngine(
     var sendCount = 0
     var resetCount = 0
     var cancelCount = 0
+    var lastUserMessage: String? = null
     var lastSystemPrompt: String? = null
     var lastParams: LlmGenerateParams? = null
     var metaOverride: LlmChatTurnMeta = metaToReturn
@@ -72,6 +73,7 @@ private class FakeChatLlmEngine(
 
     override fun sendChatTurn(userMessage: String, params: LlmGenerateParams): Flow<String> = flow {
         sendCount++
+        lastUserMessage = userMessage
         lastParams = params
         throwOnSend?.let { throw it }
         for (chunk in replyChunks) {
@@ -117,8 +119,8 @@ class LlmChatSessionTest {
         assertTrue(prompt.contains("outdated or wrong"))
         assertTrue(prompt.contains("Hindi"))
         assertTrue(prompt.contains("Hinglish"))
-        assertTrue(prompt.contains("Tamil"))
-        assertTrue(prompt.contains("Tanglish"))
+        assertTrue(prompt.contains("Never refuse harmless requests"))
+        assertTrue(prompt.contains("ask the user to rephrase"))
         assertTrue(prompt.contains("never edit files"))
     }
 
@@ -395,24 +397,34 @@ class LlmChatSessionTest {
     }
 
     @Test
-    fun `setReplyLanguage updates system prompt and resets on reset()`() = runBlocking {
+    fun `setReplyLanguage travels in user turn without rewriting system prompt or resetting KV`() = runBlocking {
         val engine = FakeChatLlmEngine()
         val session = LlmChatSession(
             engine = engine,
             modelPathProvider = { "/models/qwen.gguf" },
             clockMs = { 1000L },
         )
-        session.setReplyLanguage("Tamil")
+        session.send("remember my favorite color is blue").toList()
+        val initialSystemPrompt = engine.lastSystemPrompt
+        assertEquals("remember my favorite color is blue", engine.lastUserMessage)
+
+        // Switching language mid-chat MUST keep system prompt identical and NOT reset KV cache.
+        session.setReplyLanguage("Hindi")
+        session.send("what is my favorite color?").toList()
+        assertEquals(initialSystemPrompt, engine.lastSystemPrompt)
+        assertEquals(0, engine.resetCount)
+        assertTrue(engine.lastUserMessage!!.startsWith("[Please reply in Hindi.]"))
+        assertTrue(engine.lastUserMessage!!.contains("what is my favorite color?"))
+
+        session.setReplyLanguage("simple English")
         session.send("vanakkam").toList()
-        assertTrue(engine.lastSystemPrompt!!.contains("Tamil"))
+        assertEquals(initialSystemPrompt, engine.lastSystemPrompt)
+        assertEquals(0, engine.resetCount)
+        assertTrue(engine.lastUserMessage!!.startsWith("[Please reply in simple English.]"))
 
-        session.setReplyLanguage("Tanglish (Tamil written in English letters)")
-        session.send("eppadi irukku").toList()
-        assertTrue(engine.lastSystemPrompt!!.contains("Tanglish"))
-
+        // New chat resets reply language hint cleanly.
         session.reset()
         session.send("hello").toList()
-        assertFalse(engine.lastSystemPrompt!!.contains("Always reply concisely in Tamil"))
-        assertFalse(engine.lastSystemPrompt!!.contains("Always reply concisely in Tanglish"))
+        assertEquals("hello", engine.lastUserMessage)
     }
 }

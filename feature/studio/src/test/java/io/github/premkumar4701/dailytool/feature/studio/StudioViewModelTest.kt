@@ -3,6 +3,9 @@ package io.github.premkumar4701.dailytool.feature.studio
 import io.github.premkumar4701.dailytool.core.modeldelivery.model.ModelState
 import io.github.premkumar4701.dailytool.core.storage.search.DocumentParagraph
 import io.github.premkumar4701.dailytool.core.storage.search.PageKind
+import io.github.premkumar4701.dailytool.domain.skills.DiffOp
+import io.github.premkumar4701.dailytool.domain.skills.DiffToken
+import io.github.premkumar4701.dailytool.domain.skills.PatchProposal
 import io.github.premkumar4701.dailytool.core.storage.session.SaveResult
 import io.github.premkumar4701.dailytool.core.storage.session.SessionFileKind
 import io.github.premkumar4701.dailytool.core.storage.session.SessionSnapshot
@@ -313,15 +316,18 @@ class StudioViewModelTest {
         vm.onEvent(StudioEvent.DismissDiscardConfirmation)
         assertFalse(vm.uiState.value.pendingDiscardConfirmation)
 
-        // Undo & redo
+        // Undo & redo (card accepted state stays in sync)
+        assertTrue(vm.uiState.value.timeline.filterIsInstance<TimelineItem.ImageResultCard>().last().accepted)
         vm.onEvent(StudioEvent.Undo)
         advanceUntilIdle()
         assertFalse(vm.uiState.value.canUndo)
         assertTrue(vm.uiState.value.canRedo)
+        assertFalse(vm.uiState.value.timeline.filterIsInstance<TimelineItem.ImageResultCard>().last().accepted)
         vm.onEvent(StudioEvent.Redo)
         advanceUntilIdle()
         assertTrue(vm.uiState.value.canUndo)
         assertFalse(vm.uiState.value.canRedo)
+        assertTrue(vm.uiState.value.timeline.filterIsInstance<TimelineItem.ImageResultCard>().last().accepted)
 
         // Export
         vm.onEvent(StudioEvent.Export())
@@ -805,6 +811,205 @@ class StudioViewModelTest {
         advanceUntilIdle()
         assertTrue(vm.uiState.value.phase is StudioPhase.HasResult)
         collectJob.cancel()
+        vm.cancelObservers()
+    }
+
+    @Test
+    fun `maps domain outputs to rich result cards and handles save share reject and OCR copy-only`() = runTest {
+        val mode = MutableStateFlow("image")
+        val dispatchPort = FakeSkillDispatchPort { routing, _, _ ->
+            when (mode.value) {
+                "image" -> StudioDispatchOutcome.ImageReady(
+                    skillId = routing.skillId,
+                    summary = "US Passport",
+                    beforePreviewPath = "/tmp/before.jpg",
+                    afterPreviewPath = "/tmp/after.jpg",
+                    stagedOutputPath = "/tmp/out.jpg",
+                    outputWidthPx = 600,
+                    outputHeightPx = 600,
+                    outputSizeKb = 42.5,
+                    targetMaxKb = 50,
+                    withinTargetBudget = true,
+                    passportInfo = "Head is 60% of the photo",
+                )
+                "summary" -> StudioDispatchOutcome.SummaryReady(
+                    summaryText = "- Key bullet",
+                    sourceRangeLabel = "pages 2-9",
+                    usedMapReduce = true,
+                )
+                "patch" -> StudioDispatchOutcome.PatchProposed(
+                    proposal = PatchProposal(
+                        paragraphIndex = 2,
+                        requestedParagraph = 2,
+                        requestedPage = 1,
+                        resolvedFromPageLocal = false,
+                        pageNum = 1,
+                        pageKind = PageKind.PAGE,
+                        beforeText = "Old text",
+                        afterText = "New text",
+                        diffTokens = listOf(DiffToken(DiffOp.DELETE, "Old"), DiffToken(DiffOp.INSERT, "New"), DiffToken(DiffOp.EQUAL, "text")),
+                        diffText = "",
+                        warnings = emptyList(),
+                        locationLabel = "Page 1, paragraph 2",
+                    ),
+                )
+                else -> StudioDispatchOutcome.RefusedOcrOnly(
+                    reason = "OCR text is copy-only.",
+                    suggestedText = "Verified text",
+                    locationLabel = "Page 1, paragraph 1",
+                )
+            }
+        }
+        val vm = createVm(
+            this,
+            dispatchPort = dispatchPort,
+            modelState = MutableStateFlow(ModelState.Ready("/models/qwen.gguf", "qwen")),
+        )
+        val effects = mutableListOf<StudioEffect>()
+        val collectJob = backgroundScope.launch(UnconfinedTestDispatcher(testScheduler)) {
+            vm.effects.collect { effects.add(it) }
+        }
+
+        // Image result card mapping + Save/Share effects
+        vm.onEvent(StudioEvent.FileSelected("content://media/face.jpg", SessionFileKind.IMAGE, "face.jpg"))
+        advanceUntilIdle()
+        vm.onEvent(StudioEvent.SendCommand("make a US visa photo"))
+        advanceUntilIdle()
+        val imgCard = vm.uiState.value.timeline.filterIsInstance<TimelineItem.ImageResultCard>().single()
+        assertEquals(600, imgCard.outputWidthPx)
+        assertEquals(42.5, imgCard.outputSizeKb!!, 0.01)
+        assertEquals(true, imgCard.withinTargetBudget)
+        assertEquals("Head is 60% of the photo", imgCard.passportInfo)
+        assertTrue(imgCard.refinementChips.isNotEmpty())
+
+        vm.onEvent(StudioEvent.SaveImageCopy("/tmp/out.jpg", "face_edited.jpg", "image/jpeg"))
+        vm.onEvent(StudioEvent.ShareImage("/tmp/out.jpg", "image/jpeg", "face_edited.jpg"))
+        advanceUntilIdle()
+        assertTrue(effects.any { it is StudioEffect.OpenSaveFile })
+        assertTrue(effects.any { it is StudioEffect.ShareFile })
+
+        // Document cards: Summary, Patch Reject, OCR copy-only
+        vm.onEvent(StudioEvent.FileSelected("content://docs/report.pdf", SessionFileKind.DOCUMENT, "report.pdf"))
+        advanceUntilIdle()
+
+        mode.value = "summary"
+        vm.onEvent(StudioEvent.SendCommand("summarize pages 2-9"))
+        advanceUntilIdle()
+        val sumCard = vm.uiState.value.timeline.filterIsInstance<TimelineItem.SummaryResultCard>().single()
+        assertEquals("pages 2-9", sumCard.sourceRangeLabel)
+        assertTrue(sumCard.refinementChips.isNotEmpty())
+        vm.onEvent(StudioEvent.ShareText(sumCard.summaryText, "Summary"))
+        vm.onEvent(StudioEvent.ExportSummary(sumCard.summaryText, "report_summary.md", StudioExportFormat.DOCUMENT_MARKDOWN))
+        advanceUntilIdle()
+        assertTrue(effects.any { it is StudioEffect.ShareText })
+        assertTrue(effects.any { it is StudioEffect.OpenSaveSummary })
+
+        mode.value = "patch"
+        vm.onEvent(StudioEvent.SendCommand("""replace para 2 with: "New text""""))
+        advanceUntilIdle()
+        val patchCards = vm.uiState.value.timeline.filterIsInstance<TimelineItem.PatchProposalCard>()
+        assertTrue("Expected PatchProposalCard, timeline=${vm.uiState.value.timeline}", patchCards.size == 1)
+        val patchCard = patchCards.single()
+        vm.onEvent(StudioEvent.RejectPatch(patchCard.id))
+        advanceUntilIdle()
+        assertTrue(vm.uiState.value.timeline.filterIsInstance<TimelineItem.PatchProposalCard>().single().rejected)
+
+        mode.value = "ocr_refused"
+        vm.onEvent(StudioEvent.SendCommand("""replace para 1 with: "Verified text""""))
+        advanceUntilIdle()
+        val ocrCard = vm.uiState.value.timeline.filterIsInstance<TimelineItem.OcrCopyOnlyCard>().single()
+        assertEquals("Verified text", ocrCard.suggestedText)
+        assertEquals("Page 1, paragraph 1", ocrCard.locationLabel)
+
+        collectJob.cancel()
+        vm.cancelObservers()
+    }
+
+    @Test
+    fun `recolor navy blue suggests other colours and cancel emits only one message`() = runTest {
+        val dispatchPort = FakeSkillDispatchPort { routing, isCancelled, _ ->
+            when (routing.skillId) {
+                SkillRegistry.ID_RECOLOR_GARMENT -> StudioDispatchOutcome.ImageReady(
+                    skillId = routing.skillId,
+                    summary = "Recolored",
+                    beforePreviewPath = "/tmp/before.jpg",
+                    afterPreviewPath = "/tmp/after.jpg",
+                    stagedOutputPath = "/tmp/after.jpg",
+                    outputExtension = "jpg",
+                    outputMimeType = "image/jpeg",
+                )
+                else -> {
+                    while (!isCancelled()) {
+                        kotlinx.coroutines.delay(10L)
+                    }
+                    StudioDispatchOutcome.Cancelled("Summarization cancelled.")
+                }
+            }
+        }
+        val vm = createVm(
+            this,
+            dispatchPort = dispatchPort,
+            modelState = MutableStateFlow(ModelState.Ready("/models/qwen.gguf", "qwen")),
+        )
+        vm.onEvent(StudioEvent.FileSelected("content://media/shirt.jpg", SessionFileKind.IMAGE, "shirt.jpg"))
+        advanceUntilIdle()
+        vm.onEvent(StudioEvent.SendCommand("change shirt to navy blue"))
+        advanceUntilIdle()
+        val recolorCard = vm.uiState.value.timeline.filterIsInstance<TimelineItem.ImageResultCard>().single()
+        assertTrue(recolorCard.refinementChips.none { it.label.equals("Navy blue", ignoreCase = true) })
+        assertTrue(recolorCard.refinementChips.any { it.label == "Maroon" })
+
+        vm.onEvent(StudioEvent.FileSelected("content://docs/long.pdf", SessionFileKind.DOCUMENT, "long.pdf"))
+        advanceUntilIdle()
+        vm.onEvent(StudioEvent.SendCommand("summarize page 1"))
+        testScheduler.runCurrent()
+        vm.onEvent(StudioEvent.Cancel)
+        advanceUntilIdle()
+        val cancelMsgs = vm.uiState.value.timeline
+            .filterIsInstance<TimelineItem.AssistantMessage>()
+            .filter { it.text.contains("cancel", ignoreCase = true) }
+        assertEquals("Expected exactly one cancel message, got $cancelMsgs", 1, cancelMsgs.size)
+        vm.cancelObservers()
+    }
+
+    @Test
+    fun `image apply then undo then apply again succeeds`() = runTest {
+        val vm = createVm(this)
+        vm.onEvent(StudioEvent.FileSelected("content://media/portrait.jpg", SessionFileKind.IMAGE, "portrait.jpg"))
+        advanceUntilIdle()
+        vm.onEvent(StudioEvent.SendCommand("make a US visa photo"))
+        advanceUntilIdle()
+        val card = vm.uiState.value.timeline.filterIsInstance<TimelineItem.ImageResultCard>().single()
+
+        // Apply #1
+        vm.onEvent(StudioEvent.AcceptCard(card.id))
+        advanceUntilIdle()
+        assertTrue(vm.uiState.value.timeline.filterIsInstance<TimelineItem.ImageResultCard>().single().accepted)
+        assertTrue(vm.uiState.value.canUndo)
+        assertTrue(vm.uiState.value.hasUnsavedEdits)
+
+        // Undo
+        vm.onEvent(StudioEvent.Undo)
+        advanceUntilIdle()
+        assertFalse(vm.uiState.value.timeline.filterIsInstance<TimelineItem.ImageResultCard>().single().accepted)
+        assertFalse(vm.uiState.value.canUndo)
+        assertFalse(vm.uiState.value.hasUnsavedEdits)
+
+        // Apply #2 via AcceptCard
+        vm.onEvent(StudioEvent.AcceptCard(card.id))
+        advanceUntilIdle()
+        assertTrue(vm.uiState.value.timeline.filterIsInstance<TimelineItem.ImageResultCard>().single().accepted)
+        assertTrue(vm.uiState.value.canUndo)
+        assertTrue(vm.uiState.value.hasUnsavedEdits)
+
+        // Undo #2 and Apply #3 via legacy Accept event
+        vm.onEvent(StudioEvent.Undo)
+        advanceUntilIdle()
+        assertFalse(vm.uiState.value.timeline.filterIsInstance<TimelineItem.ImageResultCard>().single().accepted)
+        vm.onEvent(StudioEvent.Accept)
+        advanceUntilIdle()
+        assertTrue(vm.uiState.value.timeline.filterIsInstance<TimelineItem.ImageResultCard>().single().accepted)
+        assertTrue(vm.uiState.value.canUndo)
         vm.cancelObservers()
     }
 }

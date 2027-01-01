@@ -92,7 +92,7 @@ class AndroidStudioSessionPort(
             ?.substringBeforeLast('.')
             ?.ifBlank { "document" }
             ?: "document"
-        val clean = if (base.endsWith("_edited")) base else "${base}_edited"
+        val clean = if (base.endsWith("_edited")) "${base}_copy" else "${base}_edited"
         return "$clean.${format.extension}"
     }
 
@@ -253,6 +253,9 @@ class AndroidStudioSkillDispatchPort(
                     saveBitmapJpeg(data.beforePreviewBitmap, beforeFile, 85)
                     saveBitmapJpeg(data.afterBitmap, afterFile, 90)
                     saveBitmapJpeg(data.afterBitmap, outputFile, 95)
+                    val diskKb = outputFile.length().takeIf { it > 0L }?.let { it / 1024.0 }
+                    val outW = data.outputWidthPx ?: data.afterBitmap.width.takeIf { it > 0 }
+                    val outH = data.outputHeightPx ?: data.afterBitmap.height.takeIf { it > 0 }
                     StudioDispatchOutcome.ImageReady(
                         skillId = output.skillId,
                         summary = data.summary,
@@ -263,6 +266,12 @@ class AndroidStudioSkillDispatchPort(
                         outputMimeType = "image/jpeg",
                         warnings = output.warnings,
                         notices = output.notices,
+                        outputWidthPx = outW,
+                        outputHeightPx = outH,
+                        outputSizeKb = data.outputSizeKb ?: diskKb,
+                        targetMaxKb = data.targetMaxKb,
+                        withinTargetBudget = data.withinTargetBudget,
+                        passportInfo = data.passportInfo,
                     )
                 }
                 is DocumentSearchSkillOutput -> StudioDispatchOutcome.SearchReady(
@@ -296,11 +305,15 @@ class AndroidStudioSkillDispatchPort(
             is SkillExecutionResult.PartialFailure -> {
                 val ocrRefusal = result.rollbackState as? SmartPatchOutcome.RefusedOcrOnly
                 when {
-                    ocrRefusal != null -> StudioDispatchOutcome.RefusedOcrOnly(
-                        reason = ocrRefusal.reason,
-                        suggestedText = ocrRefusal.suggestedText,
-                        notices = output.notices,
-                    )
+                    ocrRefusal != null -> {
+                        val unitLabel = if (ocrRefusal.pageKind.name == "SECTION") "Section" else "Page"
+                        StudioDispatchOutcome.RefusedOcrOnly(
+                            reason = ocrRefusal.reason,
+                            suggestedText = ocrRefusal.suggestedText,
+                            locationLabel = "$unitLabel ${ocrRefusal.pageNum}, paragraph ${ocrRefusal.paragraphIndex}",
+                            notices = output.notices,
+                        )
+                    }
                     result.recoveryAction == RecoveryAction.MODEL_PACK_UNAVAILABLE ->
                         StudioDispatchOutcome.ModelMissing(result.reason)
                     result.rollbackState is SummaryOutcome.Cancelled ->

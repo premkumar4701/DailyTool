@@ -52,7 +52,13 @@ data class ImageSkillOutput(
     val afterBitmap: Bitmap,
     val summary: String,
     override val warnings: List<String> = emptyList(),
-    override val notices: List<SkillNotice> = emptyList()
+    override val notices: List<SkillNotice> = emptyList(),
+    val outputWidthPx: Int? = null,
+    val outputHeightPx: Int? = null,
+    val outputSizeKb: Double? = null,
+    val targetMaxKb: Int? = null,
+    val withinTargetBudget: Boolean? = null,
+    val passportInfo: String? = null,
 ) : SkillDispatchMetadata
 
 class PassportPhotoSkillExecutor(
@@ -82,7 +88,13 @@ class PassportPhotoSkillExecutor(
                     beforePreviewBitmap = outcome.data.beforePreviewBitmap,
                     afterBitmap = outcome.data.afterBitmap,
                     summary = outcome.summary,
-                    warnings = outcome.data.warnings.map { it.message }
+                    warnings = outcome.data.warnings.map { it.message },
+                    outputWidthPx = outcome.data.outputWidth,
+                    outputHeightPx = outcome.data.outputHeight,
+                    outputSizeKb = outcome.data.compression.sizeKb,
+                    targetMaxKb = preset.maxFileSizeKb,
+                    withinTargetBudget = outcome.data.compression.withinTargetBudget,
+                    passportInfo = outcome.data.headFractionMessage.replaceFirstChar { it.uppercase() },
                 ),
                 summary = outcome.summary
             )
@@ -151,9 +163,13 @@ class ResizeCompressSkillExecutor(
 
         val maxKb = request.maxKb
         val warnings = mutableListOf<String>()
+        var measuredSizeKb: Double? = null
+        var withinBudget: Boolean? = null
         val summary = if (maxKb != null) {
             onProgress("Compressing", 0.85f)
             val compressed = CanvasTransformTool.compressJpegBinarySearch(transformed, maxKb)
+            measuredSizeKb = compressed.sizeKb
+            withinBudget = compressed.withinTargetBudget
             kbBudgetMissWarning(
                 sizeKb = compressed.sizeKb,
                 quality = compressed.quality,
@@ -173,7 +189,12 @@ class ResizeCompressSkillExecutor(
                 beforePreviewBitmap = before,
                 afterBitmap = transformed,
                 summary = summary,
-                warnings = warnings
+                warnings = warnings,
+                outputWidthPx = transformed.width,
+                outputHeightPx = transformed.height,
+                outputSizeKb = measuredSizeKb,
+                targetMaxKb = maxKb,
+                withinTargetBudget = withinBudget,
             ),
             summary = summary
         )
@@ -226,7 +247,9 @@ class RemoveBackgroundSkillExecutor(
                 beforePreviewBitmap = before,
                 afterBitmap = after,
                 summary = summary,
-                warnings = warnings
+                warnings = warnings,
+                outputWidthPx = after.width,
+                outputHeightPx = after.height,
             ),
             summary = summary
         )
@@ -267,7 +290,9 @@ class GarmentRecolorSkillExecutor(
                         beforePreviewBitmap = data.beforePreviewBitmap,
                         afterBitmap = preview,
                         summary = outcome.summary,
-                        warnings = data.warnings.map { it.message }
+                        warnings = data.warnings.map { it.message },
+                        outputWidthPx = data.inputWidth,
+                        outputHeightPx = data.inputHeight,
                     ),
                     summary = outcome.summary
                 )
@@ -309,7 +334,9 @@ class InpaintBlemishSkillExecutor(
                         warnings = data.warnings.map { it.message },
                         notices = inpaintNotices(
                             hasLargeArea = data.warnings.any { it.code == InpaintWarningCode.LARGE_AREA }
-                        )
+                        ),
+                        outputWidthPx = data.clampedBox.width.takeIf { it > 0 }?.let { data.beforePreviewBitmap.width },
+                        outputHeightPx = data.clampedBox.height.takeIf { it > 0 }?.let { data.beforePreviewBitmap.height },
                     ),
                     summary = outcome.summary
                 )

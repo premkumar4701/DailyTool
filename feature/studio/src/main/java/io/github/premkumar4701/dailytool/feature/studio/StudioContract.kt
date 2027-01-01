@@ -222,9 +222,20 @@ sealed interface TimelineItem {
         val summary: String,
         val beforePreviewPath: String?,
         val afterPreviewPath: String?,
+        val stagedOutputPath: String? = null,
+        val outputExtension: String = "jpg",
+        val outputMimeType: String = "image/jpeg",
+        val outputWidthPx: Int? = null,
+        val outputHeightPx: Int? = null,
+        val outputSizeKb: Double? = null,
+        val targetMaxKb: Int? = null,
+        val withinTargetBudget: Boolean? = null,
+        val passportInfo: String? = null,
+        val refinementChips: List<ClarificationChip> = emptyList(),
         val warnings: List<String> = emptyList(),
         val notices: List<SkillNotice> = emptyList(),
         val accepted: Boolean = false,
+        val rejected: Boolean = false,
     ) : TimelineItem
 
     data class SearchResultCard(
@@ -242,6 +253,7 @@ sealed interface TimelineItem {
         val summaryText: String,
         val sourceRangeLabel: String,
         val usedMapReduce: Boolean,
+        val refinementChips: List<ClarificationChip> = emptyList(),
         val warnings: List<String> = emptyList(),
         val notices: List<SkillNotice> = emptyList(),
     ) : TimelineItem
@@ -252,6 +264,15 @@ sealed interface TimelineItem {
         val warnings: List<String> = emptyList(),
         val notices: List<SkillNotice> = emptyList(),
         val accepted: Boolean = false,
+        val rejected: Boolean = false,
+    ) : TimelineItem
+
+    data class OcrCopyOnlyCard(
+        override val id: String,
+        val locationLabel: String,
+        val reason: String,
+        val suggestedText: String,
+        val notices: List<SkillNotice> = listOf(SkillNotice.OcrCopyOnly),
     ) : TimelineItem
 
     data class ClarificationCard(
@@ -340,6 +361,34 @@ sealed interface StudioEvent {
 
     data object Accept : StudioEvent
 
+    /** Accept/apply a specific result card (works after Undo or when another card was shown). */
+    data class AcceptCard(val cardId: String) : StudioEvent
+
+    data class RejectPatch(val cardId: String) : StudioEvent
+
+    data class SaveImageCopy(
+        val stagedOutputPath: String,
+        val suggestedName: String,
+        val mimeType: String,
+    ) : StudioEvent
+
+    data class ShareImage(
+        val stagedOutputPath: String,
+        val mimeType: String,
+        val displayName: String,
+    ) : StudioEvent
+
+    data class ShareText(
+        val text: String,
+        val subject: String,
+    ) : StudioEvent
+
+    data class ExportSummary(
+        val text: String,
+        val suggestedName: String,
+        val format: StudioExportFormat,
+    ) : StudioEvent
+
     data object Undo : StudioEvent
 
     data object Redo : StudioEvent
@@ -394,6 +443,29 @@ sealed interface StudioEffect {
         val suggestedFileName: String,
         val mimeType: String,
         val format: StudioExportFormat,
+    ) : StudioEffect
+
+    data class OpenSaveFile(
+        val sourcePath: String,
+        val suggestedFileName: String,
+        val mimeType: String,
+    ) : StudioEffect
+
+    data class OpenSaveSummary(
+        val text: String,
+        val suggestedFileName: String,
+        val mimeType: String,
+    ) : StudioEffect
+
+    data class ShareFile(
+        val filePath: String,
+        val mimeType: String,
+        val displayName: String,
+    ) : StudioEffect
+
+    data class ShareText(
+        val text: String,
+        val subject: String,
     ) : StudioEffect
 
     data class ShowMessage(val message: String) : StudioEffect

@@ -466,9 +466,10 @@ class DocumentSummarySkill(
                             progressFraction = fraction,
                         )
                     )
+                    val sourceLabel = formatSourceRangeLabel(selectedPages)
                     val part = runPrompt(
                         systemPrompt = SummaryConfig.SYSTEM_PROMPT_MAP,
-                        userPrompt = "Summarize the key points from this excerpt.$focusHint\n\nExcerpt:\n${chunk.text}",
+                        userPrompt = "Summarize the key points from part ${idx + 1} of ${chunks.size} of $sourceLabel. Do not invent other page numbers.$focusHint\n\nExcerpt:\n${chunk.text}",
                         maxTokens = config.mapChunkMaxOutputTokens,
                         isCancelled = isCancelled,
                     )
@@ -518,7 +519,7 @@ class DocumentSummarySkill(
                             next.add(
                                 runPrompt(
                                     systemPrompt = SummaryConfig.SYSTEM_PROMPT_REDUCE,
-                                    userPrompt = "Combine these section summaries into key points.\n\nSummaries:\n$g",
+                                    userPrompt = "Combine these partial notes from ${formatSourceRangeLabel(selectedPages)} into key points. Do not invent other page numbers.\n\nSummaries:\n$g",
                                     maxTokens = config.mapChunkMaxOutputTokens,
                                     isCancelled = isCancelled,
                                 )

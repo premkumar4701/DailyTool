@@ -9,6 +9,7 @@ import io.github.premkumar4701.dailytool.core.storage.session.SessionFileKind
 import io.github.premkumar4701.dailytool.core.storage.session.SessionSnapshot
 import io.github.premkumar4701.dailytool.core.storage.session.StageResult
 import io.github.premkumar4701.dailytool.core.storage.session.VersionCommitResult
+import io.github.premkumar4701.dailytool.domain.skills.PatchProposal
 import io.github.premkumar4701.dailytool.domain.skills.PatchSession
 import io.github.premkumar4701.dailytool.domain.skills.registry.SkillRegistry
 import io.github.premkumar4701.dailytool.domain.skills.registry.dispatch.SkillNotice
@@ -68,7 +69,8 @@ class StudioViewModel(
     private val modelObserverJob: Job
     private val progressObserverJob: Job
     private val nextId = AtomicInteger(1)
-    private val cancelFlag = AtomicBoolean(false)
+    @Volatile
+    private var activeCancelFlag: AtomicBoolean? = null
     private val progressThrottle = ProgressThrottle(
         minIntervalMs = PROGRESS_THROTTLE_MS,
         clockMs = progressClockMs,
@@ -202,7 +204,44 @@ class StudioViewModel(
             StudioEvent.StopChat -> handleStopChat()
             is StudioEvent.ContinueChat -> handleContinueChat(event.messageId)
             is StudioEvent.TapChip -> handleTapChip(event)
-            StudioEvent.Accept -> handleAccept()
+            StudioEvent.Accept -> handleAccept(cardId = null)
+            is StudioEvent.AcceptCard -> handleAccept(cardId = event.cardId)
+            is StudioEvent.RejectPatch -> handleRejectPatch(event.cardId)
+            is StudioEvent.SaveImageCopy -> {
+                _effects.tryEmit(
+                    StudioEffect.OpenSaveFile(
+                        sourcePath = event.stagedOutputPath,
+                        suggestedFileName = event.suggestedName,
+                        mimeType = event.mimeType,
+                    )
+                )
+            }
+            is StudioEvent.ShareImage -> {
+                _effects.tryEmit(
+                    StudioEffect.ShareFile(
+                        filePath = event.stagedOutputPath,
+                        mimeType = event.mimeType,
+                        displayName = event.displayName,
+                    )
+                )
+            }
+            is StudioEvent.ShareText -> {
+                _effects.tryEmit(
+                    StudioEffect.ShareText(
+                        text = event.text,
+                        subject = event.subject,
+                    )
+                )
+            }
+            is StudioEvent.ExportSummary -> {
+                _effects.tryEmit(
+                    StudioEffect.OpenSaveSummary(
+                        text = event.text,
+                        suggestedFileName = event.suggestedName,
+                        mimeType = event.format.mimeType,
+                    )
+                )
+            }
             StudioEvent.Undo -> handleUndo()
             StudioEvent.Redo -> handleRedo()
             is StudioEvent.Export -> handleExportRequest(event.format)
@@ -311,7 +350,8 @@ class StudioViewModel(
         fromExternalIntent: Boolean,
     ) {
         activeJob?.cancel()
-        cancelFlag.set(false)
+        activeCancelFlag?.set(true)
+        activeCancelFlag = null
         clearProgress()
         lastIngestUri = uriString
         lastIngestFileKind = fileKind
@@ -430,7 +470,8 @@ class StudioViewModel(
         val snapshot = currentSnapshot ?: return
         val info = _uiState.value.activeFile ?: buildActiveFileInfo(snapshot)
         _uiState.update { it.copy(pendingPasswordPrompt = null) }
-        cancelFlag.set(false)
+        activeCancelFlag?.set(true)
+        activeCancelFlag = null
         activeJob?.cancel()
         activeJob = scope.launch(ioDispatcher) {
             ingestActiveDocument(snapshot = snapshot, info = info, password = password)
@@ -461,6 +502,8 @@ class StudioViewModel(
             )
         }
 
+        val jobCancelFlag = AtomicBoolean(false)
+        activeCancelFlag = jobCancelFlag
         val outcome = try {
             sharedMutex.withLock {
                 documentIngestPort.ingest(
@@ -469,7 +512,7 @@ class StudioViewModel(
                     mimeType = snapshot.originalMimeType,
                     fileName = info.displayName,
                     password = password,
-                    isCancelled = { cancelFlag.get() },
+                    isCancelled = { jobCancelFlag.get() },
                     onProgress = { update -> emitProgress(update) },
                 )
             }
@@ -571,8 +614,11 @@ class StudioViewModel(
                 )
             }
             DocumentIngestResult.Cancelled -> {
-                _uiState.update { it.copy(phase = StudioPhase.Ready(info)) }
-                appendTimeline(TimelineItem.AssistantMessage(newId("msg"), "Cancelled."))
+                val alreadyCancelled = jobCancelFlag.get()
+                if (!alreadyCancelled) {
+                    _uiState.update { it.copy(phase = StudioPhase.Ready(info)) }
+                    appendTimeline(TimelineItem.AssistantMessage(newId("msg"), "Cancelled."))
+                }
             }
             is DocumentIngestResult.Error -> {
                 setErrorState(
@@ -648,13 +694,36 @@ class StudioViewModel(
         }
 
         // Explicit reply-language directive ("answer in Tamil", "reply in Hindi", "explain in Tanglish")
-        // routes to chat and sets the reply language in the system prompt for the rest of the conversation.
+        // travels inside the user turn (no KV reset). Tamil/Tanglish honestly falls back to simple English
+        // with a fixed one-time notice; Hinglish stays untouched.
         if (!ReplyLanguageDetector.hasExplicitTranslateIntent(text)) {
             val requestedLang = ReplyLanguageDetector.detectRequestedLanguage(text)
             if (requestedLang != null) {
-                chatSession?.setReplyLanguage(requestedLang)
-                _uiState.update { it.copy(replyLanguage = requestedLang) }
-                launchGeneralChat(text)
+                val isTamil = ReplyLanguageDetector.isTamilOrTanglish(requestedLang)
+                val effectiveLang = if (isTamil) SIMPLE_ENGLISH_LANGUAGE else requestedLang
+                chatSession?.setReplyLanguage(effectiveLang)
+                if (isTamil && ReplyLanguageDetector.isBareLanguageDirective(text)) {
+                    val shouldShowNotice = !_uiState.value.hasShownTamilNotice
+                    appendTimeline(
+                        TimelineItem.AssistantMessage(
+                            id = newId("chat"),
+                            text = TAMIL_ENGLISH_FALLBACK_REPLY,
+                            isChatReply = true,
+                            isStreaming = false,
+                            tamilAccuracyNotice = shouldShowNotice,
+                        )
+                    )
+                    _uiState.update {
+                        it.copy(
+                            replyLanguage = effectiveLang,
+                            hasShownTamilNotice = it.hasShownTamilNotice || shouldShowNotice,
+                            phase = idlePhase(info),
+                        )
+                    }
+                    return
+                }
+                _uiState.update { it.copy(replyLanguage = effectiveLang) }
+                launchGeneralChat(text, forceTamilNotice = isTamil)
                 return
             }
         }
@@ -813,7 +882,10 @@ class StudioViewModel(
         _uiState.update { it.copy(phase = StudioPhase.Ready(info)) }
     }
 
-    private fun launchGeneralChat(userText: String) {
+    private fun launchGeneralChat(
+        userText: String,
+        forceTamilNotice: Boolean = false,
+    ) {
         val session = chatSession
         val info = _uiState.value.activeFile
         if (session == null) {
@@ -850,10 +922,11 @@ class StudioViewModel(
         activeChatJob?.cancel()
         val messageId = newId("chat")
         val needsModelLoad = !session.isModelLoaded
-        val shouldShowTamilNotice = !_uiState.value.hasShownTamilNotice && (
-            ReplyLanguageDetector.isTamilOrTanglish(_uiState.value.replyLanguage) ||
-                ReplyLanguageDetector.containsTamilScript(userText)
-            )
+        val isTamilPrompt = forceTamilNotice || ReplyLanguageDetector.containsTamilScript(userText)
+        if (isTamilPrompt) {
+            session.setReplyLanguage(SIMPLE_ENGLISH_LANGUAGE)
+        }
+        val shouldShowTamilNotice = !_uiState.value.hasShownTamilNotice && isTamilPrompt
         appendTimeline(
             TimelineItem.AssistantMessage(
                 id = messageId,
@@ -867,6 +940,7 @@ class StudioViewModel(
         _uiState.update {
             it.copy(
                 phase = StudioPhase.Chatting(messageId = messageId, loadingModel = needsModelLoad),
+                replyLanguage = if (isTamilPrompt) SIMPLE_ENGLISH_LANGUAGE else it.replyLanguage,
                 hasShownTamilNotice = it.hasShownTamilNotice || shouldShowTamilNotice,
             )
         }
@@ -1099,7 +1173,9 @@ class StudioViewModel(
             return
         }
 
-        cancelFlag.set(false)
+        activeCancelFlag?.set(true)
+        val jobCancelFlag = AtomicBoolean(false)
+        activeCancelFlag = jobCancelFlag
         activeJob?.cancel()
         clearProgress()
         val skillDisplayName = SkillRegistry.findById(routing.skillId)?.displayName ?: routing.skillId
@@ -1123,7 +1199,7 @@ class StudioViewModel(
                         filePath = filePath,
                         routing = routing,
                         modelState = _uiState.value.modelState,
-                        isCancelled = { cancelFlag.get() },
+                        isCancelled = { jobCancelFlag.get() },
                         onProgress = { update -> emitProgress(update) },
                     )
                 }
@@ -1158,6 +1234,16 @@ class StudioViewModel(
                             summary = outcome.summary,
                             beforePreviewPath = outcome.beforePreviewPath,
                             afterPreviewPath = outcome.afterPreviewPath,
+                            stagedOutputPath = outcome.stagedOutputPath,
+                            outputExtension = outcome.outputExtension,
+                            outputMimeType = outcome.outputMimeType,
+                            outputWidthPx = outcome.outputWidthPx,
+                            outputHeightPx = outcome.outputHeightPx,
+                            outputSizeKb = outcome.outputSizeKb,
+                            targetMaxKb = outcome.targetMaxKb,
+                            withinTargetBudget = outcome.withinTargetBudget,
+                            passportInfo = outcome.passportInfo,
+                            refinementChips = imageRefinementChipsFor(outcome.skillId, commandText),
                             warnings = outcome.warnings,
                             notices = outcome.notices,
                             accepted = false,
@@ -1188,6 +1274,7 @@ class StudioViewModel(
                             summaryText = outcome.summaryText,
                             sourceRangeLabel = outcome.sourceRangeLabel,
                             usedMapReduce = outcome.usedMapReduce,
+                            refinementChips = summaryRefinementChips(),
                             warnings = outcome.warnings,
                             notices = outcome.notices,
                         )
@@ -1207,6 +1294,7 @@ class StudioViewModel(
                             warnings = outcome.warnings,
                             notices = outcome.notices,
                             accepted = false,
+                            rejected = false,
                         )
                     )
                     _uiState.update {
@@ -1215,9 +1303,11 @@ class StudioViewModel(
                 }
                 is StudioDispatchOutcome.RefusedOcrOnly -> {
                     appendTimeline(
-                        TimelineItem.AssistantMessage(
-                            id = newId("msg"),
-                            text = outcome.reason,
+                        TimelineItem.OcrCopyOnlyCard(
+                            id = newId("ocr_copy"),
+                            locationLabel = outcome.locationLabel,
+                            reason = outcome.reason,
+                            suggestedText = outcome.suggestedText,
                             notices = outcome.notices,
                         )
                     )
@@ -1241,8 +1331,11 @@ class StudioViewModel(
                     )
                 }
                 is StudioDispatchOutcome.Cancelled -> {
-                    _uiState.update { it.copy(phase = StudioPhase.Ready(info)) }
-                    appendTimeline(TimelineItem.AssistantMessage(newId("msg"), outcome.message))
+                    val alreadyCancelled = jobCancelFlag.get()
+                    if (!alreadyCancelled) {
+                        _uiState.update { it.copy(phase = StudioPhase.Ready(info)) }
+                        appendTimeline(TimelineItem.AssistantMessage(newId("msg"), outcome.message))
+                    }
                 }
                 is StudioDispatchOutcome.Failed -> {
                     setErrorState(
@@ -1256,66 +1349,212 @@ class StudioViewModel(
         }
     }
 
-    private fun handleAccept() {
-        val phase = _uiState.value.phase as? StudioPhase.HasResult ?: return
+    private fun handleAccept(cardId: String?) {
         val snapshot = currentSnapshot ?: return
-        when (val preview = phase.preview) {
-            is PendingResultPreview.Image -> {
-                val commit = sessionPort.commitVersionFile(
-                    sessionId = snapshot.sessionId,
-                    sourcePath = preview.stagedOutputPath,
+        val fileInfo = _uiState.value.activeFile ?: buildActiveFileInfo(snapshot)
+        if (cardId != null) {
+            val targetCard = _uiState.value.timeline.firstOrNull { it.id == cardId }
+            when (targetCard) {
+                is TimelineItem.ImageResultCard -> {
+                    val stagedPath = targetCard.stagedOutputPath ?: return
+                    acceptImageVersion(
+                        snapshot = snapshot,
+                        fileInfo = fileInfo,
+                        stagedOutputPath = stagedPath,
+                        label = targetCard.summary,
+                        extension = targetCard.outputExtension,
+                        mimeType = targetCard.outputMimeType,
+                        cardId = targetCard.id,
+                    )
+                    return
+                }
+                is TimelineItem.PatchProposalCard -> {
+                    acceptPatchProposal(
+                        snapshot = snapshot,
+                        fileInfo = fileInfo,
+                        proposal = targetCard.proposal,
+                        cardId = targetCard.id,
+                    )
+                    return
+                }
+                else -> Unit
+            }
+        }
+        val phase = _uiState.value.phase as? StudioPhase.HasResult
+        if (phase != null) {
+            when (val preview = phase.preview) {
+                is PendingResultPreview.Image -> acceptImageVersion(
+                    snapshot = snapshot,
+                    fileInfo = phase.fileInfo,
+                    stagedOutputPath = preview.stagedOutputPath,
                     label = preview.summary,
                     extension = preview.outputExtension,
                     mimeType = preview.outputMimeType,
+                    cardId = null,
                 )
-                when (commit) {
-                    is VersionCommitResult.Success -> {
-                        currentSnapshot = commit.snapshot
-                        val updatedInfo = buildActiveFileInfo(commit.snapshot)
-                        _uiState.update { state ->
-                            state.copy(
-                                activeFile = updatedInfo,
-                                phase = StudioPhase.Ready(updatedInfo),
-                                canUndo = computeCanUndo(commit.snapshot),
-                                canRedo = computeCanRedo(commit.snapshot),
-                                hasUnsavedEdits = true,
-                                timeline = markLastPendingCardAccepted(state.timeline),
-                            )
-                        }
-                        _effects.tryEmit(StudioEffect.ShowMessage("Edit accepted."))
-                    }
-                    is VersionCommitResult.Failure -> {
-                        setErrorState(
-                            fileInfo = phase.fileInfo,
-                            message = commit.reason.message,
-                            recoveryAction = StudioErrorRecovery.RETRY,
-                            retryEvent = StudioEvent.Accept,
-                        )
-                    }
-                }
+                is PendingResultPreview.Patch -> acceptPatchProposal(
+                    snapshot = snapshot,
+                    fileInfo = phase.fileInfo,
+                    proposal = preview.proposal,
+                    cardId = null,
+                )
             }
-            is PendingResultPreview.Patch -> {
-                val session = patchSession ?: patchSessionFactory(sessionPort.getPatchSessionFile(snapshot.sessionId)).also {
-                    patchSession = it
-                }
-                val accepted = session.accept(preview.proposal)
-                if (!accepted) {
-                    _effects.tryEmit(StudioEffect.ShowMessage("Patch limit reached. Export before adding more edits."))
-                    return
-                }
+            return
+        }
+        // Fallback when phase is Ready (e.g. legacy Accept event after Undo): accept latest unaccepted card.
+        val fallback = _uiState.value.timeline.lastOrNull {
+            if (fileInfo.fileKind == SessionFileKind.DOCUMENT) {
+                it is TimelineItem.PatchProposalCard && !it.accepted && !it.rejected
+            } else {
+                it is TimelineItem.ImageResultCard && !it.accepted && it.stagedOutputPath != null
+            }
+        } ?: return
+        handleAccept(cardId = fallback.id)
+    }
+
+    private fun acceptImageVersion(
+        snapshot: SessionSnapshot,
+        fileInfo: ActiveFileInfo,
+        stagedOutputPath: String,
+        label: String,
+        extension: String,
+        mimeType: String,
+        cardId: String?,
+    ) {
+        val commit = sessionPort.commitVersionFile(
+            sessionId = snapshot.sessionId,
+            sourcePath = stagedOutputPath,
+            label = label,
+            extension = extension,
+            mimeType = mimeType,
+        )
+        when (commit) {
+            is VersionCommitResult.Success -> {
+                currentSnapshot = commit.snapshot
+                val updatedInfo = buildActiveFileInfo(commit.snapshot)
                 _uiState.update { state ->
                     state.copy(
-                        phase = StudioPhase.Ready(phase.fileInfo),
-                        canUndo = computeCanUndo(snapshot),
-                        canRedo = computeCanRedo(snapshot),
+                        activeFile = updatedInfo,
+                        phase = StudioPhase.Ready(updatedInfo),
+                        canUndo = computeCanUndo(commit.snapshot),
+                        canRedo = computeCanRedo(commit.snapshot),
                         hasUnsavedEdits = true,
-                        timeline = markLastPendingCardAccepted(state.timeline),
+                        timeline = if (cardId != null) {
+                            markCardAcceptedById(state.timeline, cardId)
+                        } else {
+                            markLastPendingCardAccepted(state.timeline)
+                        },
                     )
                 }
-                _effects.tryEmit(StudioEffect.ShowMessage("Patch added to edited copy."))
+                _effects.tryEmit(StudioEffect.ShowMessage("Edit accepted."))
+            }
+            is VersionCommitResult.Failure -> {
+                setErrorState(
+                    fileInfo = fileInfo,
+                    message = commit.reason.message,
+                    recoveryAction = StudioErrorRecovery.RETRY,
+                    retryEvent = if (cardId != null) StudioEvent.AcceptCard(cardId) else StudioEvent.Accept,
+                )
             }
         }
     }
+
+    private fun acceptPatchProposal(
+        snapshot: SessionSnapshot,
+        fileInfo: ActiveFileInfo,
+        proposal: PatchProposal,
+        cardId: String?,
+    ) {
+        val session = patchSession ?: patchSessionFactory(sessionPort.getPatchSessionFile(snapshot.sessionId)).also {
+            patchSession = it
+        }
+        val accepted = session.accept(proposal)
+        if (!accepted) {
+            _effects.tryEmit(StudioEffect.ShowMessage("Patch limit reached. Export before adding more edits."))
+            return
+        }
+        _uiState.update { state ->
+            state.copy(
+                phase = StudioPhase.Ready(fileInfo),
+                canUndo = computeCanUndo(snapshot),
+                canRedo = computeCanRedo(snapshot),
+                hasUnsavedEdits = true,
+                timeline = if (cardId != null) {
+                    markCardAcceptedById(state.timeline, cardId)
+                } else {
+                    markLastPendingCardAccepted(state.timeline)
+                },
+            )
+        }
+        _effects.tryEmit(StudioEffect.ShowMessage("Patch added to edited copy."))
+    }
+
+    private fun handleRejectPatch(cardId: String) {
+        val info = _uiState.value.activeFile
+        _uiState.update { state ->
+            val updatedTimeline = state.timeline.map { item ->
+                if (item is TimelineItem.PatchProposalCard && item.id == cardId && !item.accepted) {
+                    item.copy(rejected = true)
+                } else {
+                    item
+                }
+            }
+            val nextPhase = if (state.phase is StudioPhase.HasResult && info != null) {
+                StudioPhase.Ready(info)
+            } else {
+                state.phase
+            }
+            state.copy(
+                phase = nextPhase,
+                timeline = updatedTimeline,
+            )
+        }
+        _effects.tryEmit(StudioEffect.ShowMessage("Proposal discarded."))
+    }
+
+    private fun imageRefinementChipsFor(
+        skillId: String,
+        commandText: String = "",
+    ): List<ClarificationChip> = when (skillId) {
+        SkillRegistry.ID_PASSPORT_PHOTO -> listOf(
+            ClarificationChip("ref_blue_bg", "Light blue bg", "passport photo light blue background"),
+            ClarificationChip("ref_smaller", "Smaller size", "compress photo under 50kb"),
+        )
+        SkillRegistry.ID_RECOLOR_GARMENT -> {
+            val lower = commandText.lowercase()
+            when {
+                lower.contains("navy") -> listOf(
+                    ClarificationChip("ref_maroon", "Maroon", "change shirt color to maroon"),
+                    ClarificationChip("ref_green", "Forest green", "change shirt color to forest green"),
+                )
+                lower.contains("maroon") -> listOf(
+                    ClarificationChip("ref_navy", "Navy blue", "change shirt color to navy blue"),
+                    ClarificationChip("ref_green", "Forest green", "change shirt color to forest green"),
+                )
+                else -> listOf(
+                    ClarificationChip("ref_navy", "Navy blue", "change shirt color to navy blue"),
+                    ClarificationChip("ref_maroon", "Maroon", "change shirt color to maroon"),
+                )
+            }
+        }
+        SkillRegistry.ID_RESIZE_COMPRESS_PHOTO -> listOf(
+            ClarificationChip("ref_smaller_50", "Under 50 KB", "compress photo under 50kb"),
+            ClarificationChip("ref_passport", "Passport photo", "US visa photo white background"),
+        )
+        SkillRegistry.ID_REMOVE_BACKGROUND -> listOf(
+            ClarificationChip("ref_white_bg", "White bg", "replace background with white"),
+            ClarificationChip("ref_grey_bg", "Light grey bg", "replace background with light grey"),
+        )
+        else -> listOf(
+            ClarificationChip("ref_diff_color", "Different colour", "change shirt color to navy blue"),
+            ClarificationChip("ref_smaller", "Smaller size", "compress photo under 50kb"),
+        )
+    }
+
+    private fun summaryRefinementChips(): List<ClarificationChip> = listOf(
+        ClarificationChip("sum_detailed", "Detailed summary", "detailed summary"),
+        ClarificationChip("sum_range", "Summarize another range", "summarize pages 1-2"),
+    )
 
     private fun handleUndo() {
         val snapshot = currentSnapshot ?: return
@@ -1328,6 +1567,7 @@ class StudioViewModel(
                     canUndo = computeCanUndo(snapshot),
                     canRedo = computeCanRedo(snapshot),
                     hasUnsavedEdits = hasEdits,
+                    timeline = markLastAcceptedCard(it.timeline, accepted = false, isDocument = true),
                 )
             }
             return
@@ -1342,6 +1582,7 @@ class StudioViewModel(
                 canUndo = computeCanUndo(updated),
                 canRedo = computeCanRedo(updated),
                 hasUnsavedEdits = updated.activeVersionIndex > 0,
+                timeline = markLastAcceptedCard(it.timeline, accepted = false, isDocument = false),
             )
         }
     }
@@ -1356,6 +1597,7 @@ class StudioViewModel(
                     canUndo = computeCanUndo(snapshot),
                     canRedo = computeCanRedo(snapshot),
                     hasUnsavedEdits = patchSession?.acceptedPatches?.isNotEmpty() == true,
+                    timeline = markLastAcceptedCard(it.timeline, accepted = true, isDocument = true),
                 )
             }
             return
@@ -1370,6 +1612,7 @@ class StudioViewModel(
                 canUndo = computeCanUndo(updated),
                 canRedo = computeCanRedo(updated),
                 hasUnsavedEdits = updated.activeVersionIndex > 0,
+                timeline = markLastAcceptedCard(it.timeline, accepted = true, isDocument = false),
             )
         }
     }
@@ -1450,7 +1693,8 @@ class StudioViewModel(
     }
 
     private fun handleCancel() {
-        cancelFlag.set(true)
+        activeCancelFlag?.set(true)
+        activeCancelFlag = null
         activeJob?.cancel()
         activeJob = null
         clearProgress()
@@ -1504,7 +1748,8 @@ class StudioViewModel(
     }
 
     private fun closeCurrentSessionInternal(clearTimeline: Boolean = true) {
-        cancelFlag.set(true)
+        activeCancelFlag?.set(true)
+        activeCancelFlag = null
         activeJob?.cancel()
         activeJob = null
         clearProgress()
@@ -1717,6 +1962,39 @@ class StudioViewModel(
         _uiState.update { it.copy(timeline = it.timeline + item) }
     }
 
+    private fun markLastAcceptedCard(
+        items: List<TimelineItem>,
+        accepted: Boolean,
+        isDocument: Boolean,
+    ): List<TimelineItem> {
+        val idx = items.indexOfLast {
+            if (isDocument) {
+                it is TimelineItem.PatchProposalCard && it.accepted != accepted && !it.rejected
+            } else {
+                it is TimelineItem.ImageResultCard && it.accepted != accepted
+            }
+        }
+        if (idx < 0) return items
+        return items.toMutableList().apply {
+            val target = this[idx]
+            this[idx] = when (target) {
+                is TimelineItem.ImageResultCard -> target.copy(accepted = accepted)
+                is TimelineItem.PatchProposalCard -> target.copy(accepted = accepted)
+                else -> target
+            }
+        }
+    }
+
+    private fun markCardAcceptedById(items: List<TimelineItem>, cardId: String): List<TimelineItem> =
+        items.map { item ->
+            if (item.id != cardId) return@map item
+            when (item) {
+                is TimelineItem.ImageResultCard -> item.copy(accepted = true)
+                is TimelineItem.PatchProposalCard -> item.copy(accepted = true, rejected = false)
+                else -> item
+            }
+        }
+
     private fun markLastPendingCardAccepted(items: List<TimelineItem>): List<TimelineItem> {
         val idx = items.indexOfLast {
             (it is TimelineItem.ImageResultCard && !it.accepted) ||
@@ -1754,6 +2032,9 @@ class StudioViewModel(
         const val INTERNAL_EXPORT_ID = "internal_export"
         const val PROGRESS_THROTTLE_MS = 100L
         const val LARGE_AREA_SIDE_FRACTION = 0.15f
+        const val SIMPLE_ENGLISH_LANGUAGE = "simple English"
+        const val TAMIL_ENGLISH_FALLBACK_REPLY =
+            "Okay, I'll answer in simple English. What would you like help with?"
         const val UNSUPPORTED_WEB_OR_LIVE_ID = "web_or_live_info"
         const val ASK_AI_CHIP_LABEL = "Ask AI"
         const val ATTACH_REQUIRED_MESSAGE = "Attach a photo or document first, and I'll run this right away."

@@ -26,8 +26,8 @@ class LlmChatSession(
     private val engine: LlmEngine,
     private val modelPathProvider: () -> String?,
     private val config: LlmChatConfig = LlmChatConfig(),
-    private val systemPromptProvider: (replyLanguage: String?) -> String = { lang ->
-        ChatSystemPromptBuilder.build(replyLanguage = lang)
+    private val systemPromptProvider: () -> String = {
+        ChatSystemPromptBuilder.build()
     },
     private val clockMs: () -> Long = { System.currentTimeMillis() },
 ) : ChatSession {
@@ -59,11 +59,12 @@ class LlmChatSession(
         _lastTurnStats.value = null
     }
 
+    /**
+     * Stores a per-conversation reply-language hint that travels inside each user turn
+     * instead of rewriting the system prompt, preserving the KV cache and chat memory.
+     */
     override fun setReplyLanguage(language: String?) {
-        val normalized = language?.trim()?.takeIf { it.isNotEmpty() }
-        if (normalized == activeReplyLanguage && activeSystemPrompt != null) return
-        activeReplyLanguage = normalized
-        activeSystemPrompt = systemPromptProvider(normalized)
+        activeReplyLanguage = language?.trim()?.takeIf { it.isNotEmpty() }
     }
 
     override suspend fun preload(): Result<Unit> = runCatching {
@@ -79,6 +80,9 @@ class LlmChatSession(
         ensureReadyAndPrepared()
 
         val turnNumber = ++turnCount
+        val effectiveUserText = activeReplyLanguage?.let { lang ->
+            "[Please reply in $lang.]\n$text"
+        } ?: text
         val params = config.toGenerateParams(activeSystemPrompt)
         val startedAt = clockMs()
         var firstTokenAt: Long? = null
@@ -87,7 +91,7 @@ class LlmChatSession(
         var contextShifted = false
 
         try {
-            engine.sendChatTurn(text, params).collect { token ->
+            engine.sendChatTurn(effectiveUserText, params).collect { token ->
                 if (stopRequested.get()) {
                     stopReason = ChatStopReason.STOPPED
                     throw CancellationException("Stopped by user")
@@ -252,7 +256,7 @@ class LlmChatSession(
                 _isLoadingModel.value = false
             }
         }
-        val sysPrompt = activeSystemPrompt ?: systemPromptProvider(activeReplyLanguage).also {
+        val sysPrompt = activeSystemPrompt ?: systemPromptProvider().also {
             activeSystemPrompt = it
         }
         // prepareChatSession is idempotent when the chat KV cache is already active;

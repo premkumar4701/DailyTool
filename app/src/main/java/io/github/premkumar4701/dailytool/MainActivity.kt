@@ -1,6 +1,7 @@
 package io.github.premkumar4701.dailytool
 
 import android.content.Intent
+import android.graphics.drawable.ColorDrawable
 import android.net.Uri
 import android.os.Build
 import android.os.Bundle
@@ -15,13 +16,17 @@ import androidx.core.content.FileProvider
 import java.io.File
 import androidx.compose.foundation.isSystemInDarkTheme
 import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.Surface
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.SideEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.graphics.toArgb
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.ViewModelProvider
 import androidx.lifecycle.lifecycleScope
@@ -33,7 +38,11 @@ import io.github.premkumar4701.dailytool.data.preferences.ThemePreferences
 import io.github.premkumar4701.dailytool.feature.studio.StudioEffect
 import io.github.premkumar4701.dailytool.feature.studio.StudioEvent
 import io.github.premkumar4701.dailytool.feature.studio.StudioExportFormat
+import io.github.premkumar4701.dailytool.ui.util.shareFileViaProvider
+import io.github.premkumar4701.dailytool.ui.util.sharePlainText
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 
 class MainActivity : ComponentActivity() {
 
@@ -41,6 +50,9 @@ class MainActivity : ComponentActivity() {
     private lateinit var themePreferences: ThemePreferences
 
     private var pendingExportFormat: StudioExportFormat? = null
+    private var pendingSaveSourcePath: String? = null
+    private var pendingSaveSummaryText: String? = null
+    private var pendingSaveSuggestedName: String? = null
     private var pendingCameraFile: File? = null
     private var pendingCameraUri: Uri? = null
 
@@ -88,14 +100,58 @@ class MainActivity : ComponentActivity() {
         ActivityResultContracts.CreateDocument("*/*")
     ) { uri: Uri? ->
         val format = pendingExportFormat
+        val sourcePath = pendingSaveSourcePath
+        val summaryText = pendingSaveSummaryText
+        val suggested = pendingSaveSuggestedName ?: "export"
         pendingExportFormat = null
-        if (uri != null && format != null) {
-            sessionHolder.studioViewModel.onEvent(
-                StudioEvent.ExportDestinationSelected(
-                    destinationUri = uri.toString(),
-                    format = format,
+        pendingSaveSourcePath = null
+        pendingSaveSummaryText = null
+        pendingSaveSuggestedName = null
+        if (uri == null) return@registerForActivityResult
+        when {
+            sourcePath != null -> {
+                lifecycleScope.launch {
+                    val ok = withContext(Dispatchers.IO) {
+                        runCatching {
+                            val src = File(sourcePath)
+                            contentResolver.openOutputStream(uri)?.use { out ->
+                                src.inputStream().use { input -> input.copyTo(out) }
+                            } != null
+                        }.getOrDefault(false)
+                    }
+                    val msg = if (ok) {
+                        getString(R.string.card_file_saved, suggested)
+                    } else {
+                        getString(R.string.card_file_save_failed)
+                    }
+                    Toast.makeText(this@MainActivity, msg, Toast.LENGTH_SHORT).show()
+                }
+            }
+            summaryText != null -> {
+                lifecycleScope.launch {
+                    val ok = withContext(Dispatchers.IO) {
+                        runCatching {
+                            contentResolver.openOutputStream(uri)?.use { out ->
+                                out.write(summaryText.toByteArray(Charsets.UTF_8))
+                            } != null
+                        }.getOrDefault(false)
+                    }
+                    val msg = if (ok) {
+                        getString(R.string.card_file_saved, suggested)
+                    } else {
+                        getString(R.string.card_file_save_failed)
+                    }
+                    Toast.makeText(this@MainActivity, msg, Toast.LENGTH_SHORT).show()
+                }
+            }
+            format != null -> {
+                sessionHolder.studioViewModel.onEvent(
+                    StudioEvent.ExportDestinationSelected(
+                        destinationUri = uri.toString(),
+                        format = format,
+                    )
                 )
-            )
+            }
         }
     }
 
@@ -161,7 +217,39 @@ class MainActivity : ComponentActivity() {
                         }
                         is StudioEffect.OpenSaveAs -> {
                             pendingExportFormat = effect.format
+                            pendingSaveSuggestedName = effect.suggestedFileName
                             createDocumentLauncher.launch(effect.suggestedFileName)
+                        }
+                        is StudioEffect.OpenSaveFile -> {
+                            pendingSaveSourcePath = effect.sourcePath
+                            pendingSaveSuggestedName = effect.suggestedFileName
+                            createDocumentLauncher.launch(effect.suggestedFileName)
+                        }
+                        is StudioEffect.OpenSaveSummary -> {
+                            pendingSaveSummaryText = effect.text
+                            pendingSaveSuggestedName = effect.suggestedFileName
+                            createDocumentLauncher.launch(effect.suggestedFileName)
+                        }
+                        is StudioEffect.ShareFile -> {
+                            val ok = shareFileViaProvider(
+                                context = this@MainActivity,
+                                sourcePath = effect.filePath,
+                                mimeType = effect.mimeType,
+                                displayName = effect.displayName,
+                            )
+                            if (!ok) {
+                                Toast.makeText(this@MainActivity, R.string.card_share_failed, Toast.LENGTH_SHORT).show()
+                            }
+                        }
+                        is StudioEffect.ShareText -> {
+                            val ok = sharePlainText(
+                                context = this@MainActivity,
+                                text = effect.text,
+                                subject = effect.subject,
+                            )
+                            if (!ok) {
+                                Toast.makeText(this@MainActivity, R.string.card_share_failed, Toast.LENGTH_SHORT).show()
+                            }
                         }
                         is StudioEffect.ShowMessage -> {
                             Toast.makeText(this@MainActivity, effect.message, Toast.LENGTH_SHORT).show()
@@ -181,18 +269,27 @@ class MainActivity : ComponentActivity() {
             }
 
             DailyToolTheme(darkTheme = isDarkTheme) {
-                AppRootContent(
-                    uiState = uiState,
-                    onEvent = sessionHolder.studioViewModel::onEvent,
-                    llmEngine = sessionHolder.llmEngine,
-                    modelDeliveryManager = sessionHolder.modelDeliveryManager,
-                    imageSegmenterEngine = sessionHolder.imageSegmenterEngine,
-                    isDarkTheme = isDarkTheme,
-                    themeMode = themeMode,
-                    onToggleTheme = { updateThemeMode(themeMode.toggledFrom(isDarkTheme)) },
-                    onThemeModeChange = updateThemeMode,
+                val bgColor = MaterialTheme.colorScheme.background
+                SideEffect {
+                    window.setBackgroundDrawable(ColorDrawable(bgColor.toArgb()))
+                }
+                Surface(
+                    color = bgColor,
                     modifier = Modifier.fillMaxSize(),
-                )
+                ) {
+                    AppRootContent(
+                        uiState = uiState,
+                        onEvent = sessionHolder.studioViewModel::onEvent,
+                        llmEngine = sessionHolder.llmEngine,
+                        modelDeliveryManager = sessionHolder.modelDeliveryManager,
+                        imageSegmenterEngine = sessionHolder.imageSegmenterEngine,
+                        isDarkTheme = isDarkTheme,
+                        themeMode = themeMode,
+                        onToggleTheme = { updateThemeMode(themeMode.toggledFrom(isDarkTheme)) },
+                        onThemeModeChange = updateThemeMode,
+                        modifier = Modifier.fillMaxSize(),
+                    )
+                }
             }
         }
     }
